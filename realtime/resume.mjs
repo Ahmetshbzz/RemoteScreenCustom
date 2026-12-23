@@ -7,7 +7,12 @@ export function followSession({ open, report, end, dismiss }) {
     attempts = 0,
     stopped = false,
     away = false;
-  let grace, hiddenAt;
+  // Keep a short switch fast, but give Safari a fresh media connection
+  // after longer suspensions without navigating or reloading the document.
+  const mobile = navigator.maxTouchPoints > 0;
+  const graceMs = mobile ? 3000 : 12000;
+  let grace, hiddenAt, leftAt;
+  let lastTick = Date.now();
   function pause() {
     clearTimeout(grace);
     hiddenAt = null;
@@ -87,11 +92,18 @@ export function followSession({ open, report, end, dismiss }) {
   const hide = () => {
     if (away) return;
     away = true;
-    if (dispose?.suspend?.()) {
+    leftAt = Date.now();
+    let held = false;
+    try {
+      held = dispose?.suspend?.();
+    } catch {
+      // Safari may already have torn down the WebSocket.
+    }
+    if (held) {
       hiddenAt = Date.now();
       grace = setTimeout(() => {
         if (away) pause();
-      }, 12000);
+      }, graceMs);
       return;
     }
     pause();
@@ -106,9 +118,14 @@ export function followSession({ open, report, end, dismiss }) {
       retry = setTimeout(show, 50);
       return;
     }
+    lastTick = Date.now();
+    if (mobile && away && leftAt != null && lastTick - leftAt >= graceMs) {
+      pause();
+    }
+    leftAt = null;
     away = false;
     if (hiddenAt != null) {
-      const recent = Date.now() - hiddenAt < 12000;
+      const recent = Date.now() - hiddenAt < graceMs;
       hiddenAt = null;
       try {
         if (recent && dispose?.wake?.()) return;
@@ -120,6 +137,19 @@ export function followSession({ open, report, end, dismiss }) {
     resume();
   };
   const visibility = () => (document.hidden ? hide() : show());
+  // Some iOS restores skip pageshow or visibilitychange. Detect a frozen
+  // event loop and recheck connectivity only when the page is visible.
+  const heartbeat = mobile && setInterval(() => {
+    const now = Date.now();
+    if (!document.hidden) {
+      if (!away && dispose && now - lastTick >= 4500) {
+        away = true;
+        leftAt = lastTick;
+      }
+      if (away) show();
+    }
+    lastTick = now;
+  }, 1000);
   const listeners = [
     [document, "visibilitychange", visibility],
     [window, "pagehide", hide],
@@ -133,6 +163,7 @@ export function followSession({ open, report, end, dismiss }) {
   resume(true);
   return () => {
     stopped = true;
+    if (heartbeat) clearInterval(heartbeat);
     for (const [target, event, fn] of listeners)
       target.removeEventListener(event, fn);
     pause();

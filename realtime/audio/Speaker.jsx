@@ -3,17 +3,19 @@ import { Volume2, VolumeX } from "lucide-react";
 
 export default function Speaker({ connected }) {
   const session = useRef(null);
+  const muted = useRef(false);
   const [on, setOn] = useState(false);
   const [error, setError] = useState("");
 
   function stop(message = "") {
     const current = session.current;
     session.current = null;
+    if (current?.resume) window.removeEventListener("pointerdown", current.resume);
     current?.socket?.close();
     current?.node?.disconnect();
     current?.context?.close().catch(() => {});
     setOn(false);
-    setError(message);
+    setError(typeof message === "string" ? message : "");
   }
 
   async function start() {
@@ -64,22 +66,24 @@ export default function Speaker({ connected }) {
       stop();
       return;
     }
-    start();
+    // DOM listeners receive an Event. Never pass it to stop(message):
+    // rendering the Event as a React child unmounts the entire panel.
+    const disconnect = () => stop();
     const hide = () => {
-      if (document.hidden) stop();
+      if (document.hidden) disconnect();
     };
-    const show = () => {
-      if (!document.hidden && connected) start();
+    const ready = () => {
+      if (!document.hidden && !muted.current) start();
     };
     document.addEventListener("visibilitychange", hide);
-    window.addEventListener("pageshow", show);
-    window.addEventListener("remote-disconnect", stop);
+    window.addEventListener("pagehide", disconnect);
+    window.addEventListener("remote-ready", ready);
+    window.addEventListener("remote-disconnect", disconnect);
     return () => {
       document.removeEventListener("visibilitychange", hide);
-      window.removeEventListener("pageshow", show);
-      window.removeEventListener("remote-disconnect", stop);
-      const resume = session.current?.resume;
-      if (resume) window.removeEventListener("pointerdown", resume);
+      window.removeEventListener("pagehide", disconnect);
+      window.removeEventListener("remote-ready", ready);
+      window.removeEventListener("remote-disconnect", disconnect);
       stop();
     };
   }, [connected]);
@@ -91,7 +95,11 @@ export default function Speaker({ connected }) {
         id="speaker"
         aria-label={on ? "Mac sesini kapat" : "Mac sesini aç"}
         aria-pressed={on}
-        onClick={() => (session.current ? stop() : start())}
+        onClick={() => {
+          muted.current = Boolean(session.current);
+          if (muted.current) stop();
+          else start();
+        }}
       >
         {on ? <Volume2 /> : <VolumeX />}
       </button>

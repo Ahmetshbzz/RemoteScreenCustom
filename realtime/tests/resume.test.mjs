@@ -142,3 +142,52 @@ test("focus recovers a failed Safari wake even without pageshow", async () => {
   assert.deepEqual([opens, closes], [2, 1]);
   stop();
 });
+
+test("mobile return after suspension verifies once and reopens only a valid session", async () => {
+  const now = Date.now;
+  const prior = Object.getOwnPropertyDescriptor(navigator, "maxTouchPoints");
+  Object.defineProperty(navigator, "maxTouchPoints", { value: 5, configurable: true });
+  let time = now();
+  Date.now = () => time;
+  try {
+    for (const status of [200, 401]) {
+      let opens = 0, checks = 0, ended = 0, closes = 0;
+      globalThis.window = new EventTarget();
+      globalThis.document = Object.assign(new EventTarget(), {
+        body: { classList: { add() {} } }, hidden: false,
+      });
+      globalThis.fetch = async () => {
+        checks++;
+        return { ok: status === 200, status };
+      };
+      const stop = followSession({
+        open() {
+          opens++;
+          const dispose = () => closes++;
+          dispose.suspend = () => true;
+          dispose.wake = () => assert.fail();
+          return dispose;
+        },
+        report() {}, dismiss() {}, end() { ended++; },
+      });
+      try {
+        document.hidden = true;
+        document.dispatchEvent(new Event("visibilitychange"));
+        time += 7000;
+        document.hidden = false;
+        document.dispatchEvent(new Event("visibilitychange"));
+        window.dispatchEvent(new Event("pageshow"));
+        await new Promise((resolve) => setImmediate(resolve));
+        window.dispatchEvent(new Event("pageshow"));
+        assert.deepEqual([checks, closes, opens, ended],
+          [1, 1, 1 + Number(status === 200), Number(status === 401)]);
+      } finally {
+        stop();
+      }
+    }
+  } finally {
+    Date.now = now;
+    if (prior) Object.defineProperty(navigator, "maxTouchPoints", prior);
+    else delete navigator.maxTouchPoints;
+  }
+});

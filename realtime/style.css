@@ -35,9 +35,13 @@
 [hidden] {
   display: none !important;
 }
+html {
+  overflow: hidden;
+  overscroll-behavior: none;
+}
 body {
   margin: 0;
-  position: fixed;
+  position: absolute;
   inset: var(--app-top, 0px) 0 auto;
   height: var(--app-height, 100dvh);
   overflow: hidden;

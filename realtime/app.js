@@ -46,6 +46,21 @@ export function bindSurface() {
   const player = $("player"),
     canvas = $("canvas"),
     screenBox = $("screen");
+  // Retain only geometry, never pixels or typed text, across a mobile reload.
+  const viewKey = "rs-resume-view";
+  function rememberView() {
+    try {
+      const rect = $("viewport").getBoundingClientRect();
+      const anchor = norm({
+        clientX: rect.left + rect.width / 2,
+        clientY: rect.top + rect.height / 2,
+      }, true);
+      const scale = restoreZoom ?? zoomScale;
+      if (anchor && scale > 1)
+        sessionStorage.setItem(viewKey, JSON.stringify({ anchor, scale, at: Date.now() }));
+      else sessionStorage.removeItem(viewKey);
+    } catch {}
+  }
   function dimensions(w, h) {
     if (
       !w ||
@@ -53,9 +68,19 @@ export function bindSurface() {
       (screenBox.naturalWidth === w && screenBox.naturalHeight === h)
     )
       return;
+    const first = !screenBox.naturalWidth;
     screenBox.naturalWidth = w;
     screenBox.naturalHeight = h;
     fitKeyboardFrame();
+    if (first) {
+      try {
+        const view = JSON.parse(sessionStorage.getItem(viewKey));
+        sessionStorage.removeItem(viewKey);
+        if (view && Date.now() - view.at < 300000 &&
+            [view.scale, view.anchor.x, view.anchor.y].every(Number.isFinite))
+          applyZoom(view.scale, null, view.anchor);
+      } catch {}
+    }
   }
   function send(data) {
     return live ? live.input(data) : false;
@@ -289,6 +314,7 @@ export function bindSurface() {
       if (closed || suspended || document.hidden) return;
       if (!frameWait.hidden) {
         frameWait.hidden = true;
+        window.dispatchEvent(new Event("remote-ready"));
         clearTimeout(refreshTimer);
         clearTimeout(frameDeadline);
         report({ status: video ? "WS · Bağlı" : "RTC · Bağlı" });
@@ -693,6 +719,7 @@ export function bindSurface() {
       suspended = false;
     function suspend() {
       if (closed || !frames || control.readyState !== 1) return false;
+      rememberView();
       suspended = true;
       trustedTap = -Infinity;
       clearTimeout(refreshTimer);
@@ -713,6 +740,7 @@ export function bindSurface() {
         (!video && pc?.connectionState !== "connected")
       )
         return false;
+      try { sessionStorage.removeItem(viewKey); } catch {}
       suspended = false;
       awaitFrame(3500);
       lastReply = performance.now();
