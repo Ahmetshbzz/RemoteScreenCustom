@@ -13,6 +13,8 @@ Derleme React paketini yerelde oluşturur ve Rust ikilisine gömer. Panel çalı
 
 En az 16 karakterlik benzersiz bir geçici parola girin. Parola terminalde görünmez. Yerel adres http://127.0.0.1:8790 yalnızca aynı Mac’te açılır. macOS Ekran Kaydı ve Erişilebilirlik izinlerini denetler. İzin yoksa canlı oturum başlamaz. Terminalde Ctrl+C sunucuyu durdurur. Eski Python uygulaması kendi portunda bağımsız kalabilir.
 
+Mevcut tünelin portunu korumak için önce o porttaki eski sunucuyu kapatın. Örneğin RS_PORT=8768 ile başlatabilirsiniz. Sunucu her durumda yalnızca loopback üzerinde dinler.
+
 ## iPhone ve uzak ağ
 
 1. Ayrı bir Cloudflare Tunnel ana makine adını Mac'teki http://127.0.0.1:8790 servisine yönlendirin. Mevcut çalışan yönlendirmeyi koruyun. Host başlığını değiştirmeyin. Önbelleği kapatın ve WebSocket yükseltmesine izin verin.

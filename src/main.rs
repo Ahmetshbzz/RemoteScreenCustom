@@ -207,6 +207,12 @@ async fn guard(State(app): State<App>, req: Request<Body>, next: Next) -> Respon
 }
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    let port = match std::env::var("RS_PORT") {
+        Ok(value) => value.parse::<u16>()?,
+        Err(std::env::VarError::NotPresent) => 8790,
+        Err(error) => return Err(error.into()),
+    };
+    anyhow::ensure!(port >= 1024, "Choose an unprivileged TCP port");
     let external = std::env::var("RS_ORIGIN").ok();
     if let Some(ref o) = external {
         let host = o.strip_prefix("https://").unwrap_or("");
@@ -239,7 +245,7 @@ async fn main() -> anyhow::Result<()> {
         } else {
             "rs_session"
         },
-        origin: external.unwrap_or_else(|| "http://127.0.0.1:8790".into()),
+        origin: external.unwrap_or_else(|| format!("http://127.0.0.1:{port}")),
         salt,
         hash: digest,
         login: Semaphore::new(1),
@@ -282,8 +288,8 @@ async fn main() -> anyhow::Result<()> {
         .layer(DefaultBodyLimit::max(2048))
         .layer(middleware::from_fn_with_state(state.clone(), guard))
         .with_state(state);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:8790").await?;
-    eprintln!("Listening on loopback port 8790");
+    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).await?;
+    eprintln!("Listening on loopback port {port}");
     axum::serve(
         listener.tap_io(|s| {
             let _ = s.set_nodelay(true);
