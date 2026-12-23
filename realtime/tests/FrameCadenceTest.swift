@@ -52,7 +52,7 @@ import VideoToolbox
     let width = 128, height = 80
     let encoder = try Capture.encoder(width, height, 60, 2_000_000, false)
     defer { VTCompressionSessionInvalidate(encoder) }
-    func makeBuffer(_ y: UInt8) -> CVPixelBuffer {
+    func makeBuffer(_ y: UInt8, _ width: Int = 128, _ height: Int = 80) -> CVPixelBuffer {
       var pixel: CVPixelBuffer?
       precondition(CVPixelBufferCreate(kCFAllocatorDefault, width, height,
         kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, nil, &pixel) == kCVReturnSuccess)
@@ -66,6 +66,66 @@ import VideoToolbox
       CVPixelBufferUnlockBaseAddress(pixel, [])
       return pixel
     }
+    // Inject complete callbacks at 60 Hz even on unchanged pixels, as
+    // observed on the Mac compositor. Exercise the exact production gate.
+    let still = makeBuffer(48), other = makeBuffer(184), tiny = makeBuffer(48)
+    CVPixelBufferLockBaseAddress(tiny, [])
+    let tinyY = CVPixelBufferGetBaseAddressOfPlane(tiny, 0)!.assumingMemoryBound(to: UInt8.self)
+    let tinyPitch = CVPixelBufferGetBytesPerRowOfPlane(tiny, 0)
+    tinyY[4 * tinyPitch + 4] = 184
+    CVPixelBufferUnlockBaseAddress(tiny, [])
+    let color = makeBuffer(48)
+    CVPixelBufferLockBaseAddress(color, [])
+    memset(CVPixelBufferGetBaseAddressOfPlane(color, 1), 200,
+      CVPixelBufferGetBytesPerRowOfPlane(color, 1) * CVPixelBufferGetHeightOfPlane(color, 1))
+    CVPixelBufferUnlockBaseAddress(color, [])
+    let gate = FrameMotion()
+    var compositor = FrameCadence()
+    var emitted = [(Double, CVPixelBuffer)]()
+    func callback(_ image: CVPixelBuffer, at t: Double, force: Bool = false) {
+      guard !compositor.suspended else { return }
+      let changed = gate.changed(image)
+      if compositor.shouldSubmitSample(at: t, meaningful: changed, force: force) {
+        compositor.submitted(at: t)
+        emitted.append((t, image))
+      }
+    }
+    for i in 0..<300 { callback(still, at: Double(i) / 60) }
+    let completeIdle = emitted.filter { $0.0 >= 1 && $0.0 < 5 }.count
+    precondition((14...17).contains(completeIdle))
+    let completeBefore = emitted.count
+    for i in 0..<120 { callback(i % 2 == 0 ? other : still, at: 5 + Double(i) / 60) }
+    precondition(emitted.count - completeBefore == 120)
+    let beforeTiny = emitted.count
+    for i in 0..<180 { callback(i % 2 == 0 ? tiny : still, at: 7 + Double(i) / 60) }
+    let tinyIdle = emitted.filter { $0.0 >= 8 && $0.0 < 10 }.count
+    precondition((7...9).contains(tinyIdle))
+    precondition(emitted.dropFirst(beforeTiny).contains { $0.1 === tiny },
+      "Small changes must still reach a full-frame heartbeat")
+    compositor.interacted(at: 10)
+    let beforeInputTiny = emitted.count
+    callback(tiny, at: 10.001)
+    precondition(emitted.count == beforeInputTiny + 1,
+      "Input must bypass the quiet-image gate immediately")
+    compositor.suspend()
+    let beforeHiddenComplete = emitted.count
+    callback(other, at: 10.02, force: true)
+    precondition(emitted.count == beforeHiddenComplete)
+    compositor.resume(at: 10.03)
+    callback(other, at: 10.03, force: true)
+    precondition(emitted.count == beforeHiddenComplete + 1)
+    gate.reset()
+    precondition(gate.changed(still))
+    precondition(!gate.changed(still))
+    precondition(gate.changed(color), "Isoluminant color changes must count")
+    let hd = makeBuffer(48, 1920, 1200)
+    precondition(gate.changed(hd), "Size changes must reset comparison")
+    let compareStart = DispatchTime.now().uptimeNanoseconds
+    for _ in 0..<120 { precondition(!gate.changed(hd)) }
+    let perFrame = Double(DispatchTime.now().uptimeNanoseconds - compareStart) / 120 / 1e6
+    print("Synthetic 1920×1200 comparison average: \(String(format: "%.3f", perFrame)) ms")
+    print("PASS 60 Hz complete callbacks: unchanged image \(completeIdle)/4s; real movement 120/2s; tiny changes \(tinyIdle)/2s; input and resume immediate")
+
     let buffers = [makeBuffer(48), makeBuffer(184)]
     final class Results: @unchecked Sendable {
       let lock = NSLock()
@@ -99,5 +159,30 @@ import VideoToolbox
     precondition(results.idle == idle && results.moving == 120)
     precondition(results.keys == 3)
     print("PASS VideoToolbox synthetic AVC: \(results.count) real packets; idle \(results.idle) /4s; motion \(results.moving) /2s; all 3 requested IDRs encoded")
+
+    let gatedEncoder = try Capture.encoder(width, height, 60, 2_000_000, false)
+    defer { VTCompressionSessionInvalidate(gatedEncoder) }
+    let gated = Results()
+    for (t, image) in emitted {
+      let isIdle = (t >= 1 && t < 5) || (t >= 8 && t < 10)
+      try check(VTCompressionSessionEncodeFrame(gatedEncoder, imageBuffer: image,
+        presentationTimeStamp: CMTime(seconds: t, preferredTimescale: 1_000_000),
+        duration: .invalid, frameProperties: nil, infoFlagsOut: nil
+      ) { code, _, sample in
+        guard code == 0, let sample,
+          let encoded = packet(sample, now(), false, 0, 0, idle: isIdle),
+          encoded.count > 25
+        else { return }
+        gated.lock.lock()
+        gated.count += 1
+        if t >= 1 && t < 5 && encoded[15] & 8 != 0 { gated.idle += 1 }
+        if t >= 5 && t < 7 && encoded[15] & 8 == 0 { gated.moving += 1 }
+        gated.lock.unlock()
+      })
+    }
+    try check(VTCompressionSessionCompleteFrames(gatedEncoder, untilPresentationTimeStamp: .invalid))
+    precondition(gated.count == emitted.count)
+    precondition(gated.idle == completeIdle && gated.moving == 120)
+    print("PASS complete callback → VideoToolbox packets: \(gated.count) total, idle \(gated.idle)/4s and moving \(gated.moving)/2s; cadence flags verified")
   }
 }

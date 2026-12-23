@@ -389,7 +389,8 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
                     let stats = s.frames.borrow().as_ref().map(|f| json!({
                         "capture": word(&f.data,0), "encode": word(&f.data,4),
                         "hw": word(&f.data,8) & 1, "hevc": word(&f.data,8) & 2 != 0, "drops": word(&f.data,16),
-                        "seq": f.seq, "time": s.born.elapsed().as_millis()
+                        "seq": f.seq, "time": s.born.elapsed().as_millis(),
+                        "idle": word(&f.data,8) & 8 != 0
                     }));
                     send(&mut ws, json!({"pong":v["ping"], "stats":stats})).await?;
                     continue

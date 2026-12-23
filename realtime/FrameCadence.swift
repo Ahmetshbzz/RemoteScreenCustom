@@ -18,10 +18,19 @@ struct FrameCadence {
     interacted(at: time)
   }
 
+  func isActive(at time: Double) -> Bool {
+    !suspended && time - max(lastChange, lastInput) < Self.activeTail
+  }
+  mutating func shouldSubmitSample(at time: Double, meaningful: Bool, force: Bool) -> Bool {
+    guard !suspended else { return false }
+    if meaningful { changed(at: time) }
+    return force || isActive(at: time) || time - lastSubmit >= Self.idleInterval
+  }
+
   func shouldRepeat(at time: Double, force: Bool) -> Bool {
     guard !suspended else { return false }
     if force { return true }
-    let active = time - max(lastChange, lastInput) < Self.activeTail
+    let active = isActive(at: time)
     let interval = active ? Self.activeInterval * 0.85 : Self.idleInterval
     return time - lastChange > Self.activeInterval * 1.45
       && time - lastSubmit >= interval

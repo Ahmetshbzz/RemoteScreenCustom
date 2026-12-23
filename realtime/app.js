@@ -851,6 +851,7 @@ export function bindSurface() {
             (screenBox.naturalHeight || 0),
           rows: [
             ["Bit hızı hedefi", "%" + budget],
+            ["Akış", stats?.idle == null ? "—" : stats.idle ? "Durgun · 4 FPS hedefi" : "Hareket · 60 FPS hedefi"],
             [
               "Giriş",
               route === control || wsOnly
@@ -860,7 +861,7 @@ export function bindSurface() {
                   : "WebSocket",
             ],
             ["Veri hızı", fmt(mbps) + " Mb/s"],
-            ["Kaynak / sunum", fmt(captureFPS) + " / " + fmt(fps) + " fps"],
+            ["Kodlanan / sunum", fmt(captureFPS) + " / " + fmt(fps) + " fps"],
             [
               "RTT kontrol / ICE",
               fmt(rtt) + " / " + fmt(video ? NaN : mediaRTT) + " ms",

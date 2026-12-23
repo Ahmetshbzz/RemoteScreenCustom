@@ -15,7 +15,7 @@ extension Data {
 
 // Length prefix, capture age / encoder latency in us, encoder mode, PTS in us,
 // capture drops, then one Annex B access unit.
-func packet(_ sample: CMSampleBuffer, _ start: Double, _ hardware: Bool, _ drops: Int, _ age: Int)
+func packet(_ sample: CMSampleBuffer, _ start: Double, _ hardware: Bool, _ drops: Int, _ age: Int, idle: Bool = false)
   -> Data?
 {
   guard let block = sample.dataBuffer, let format = sample.formatDescription else { return nil }
@@ -28,8 +28,8 @@ func packet(_ sample: CMSampleBuffer, _ start: Double, _ hardware: Bool, _ drops
   let attachments =
     CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false) as? [[String: Any]]
   let key = attachments?.first?[kCMSampleAttachmentKey_NotSync as String] as? Bool != true
-  // Flag bits: hardware, HEVC, independently decodable frame.
-  data.word((hardware ? 1 : 0) | (hevc ? 2 : 0) | (key ? 4 : 0))
+  // Flag bits: hardware, HEVC, independently decodable frame, idle cadence.
+  data.word((hardware ? 1 : 0) | (hevc ? 2 : 0) | (key ? 4 : 0) | (idle ? 8 : 0))
   data.word(Int(pts * 1e6))
   data.word(drops)
   if key {
@@ -90,6 +90,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
   var drops = 0
   var latest: CMSampleBuffer?
   var cadence = FrameCadence()
+  let motion = FrameMotion()
   var activeSize: CGSize = .zero
   var pacer: DispatchSourceTimer?
   func refresh() {
@@ -169,7 +170,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
     activeSize = nextSize
     queue.sync {
       if let old = session { VTCompressionSessionInvalidate(old) }
-      if resized { latest = nil }
+      if resized { latest = nil; motion.reset() }
       session = next
       hardware = accelerated != nil
       refresh()
@@ -203,13 +204,18 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
   func stream(
     _ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType
   ) {
-    guard sample.imageBuffer != nil,
+    guard let image = sample.imageBuffer,
       let a = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false)
         as? [[SCStreamFrameInfo: Any]],
       a.first?[.status] as? Int == SCFrameStatus.complete.rawValue
     else { return }
-    cadence.changed(at: now())
     latest = sample
+    // A real compositor callback need not contain visible motion. Save the
+    // most recent full sample even when quiet so small changes are shown on
+    // the next heartbeat. No comparison/encoding work while suspended.
+    guard !cadence.suspended else { return }
+    let changed = motion.changed(image)
+    guard cadence.shouldSubmitSample(at: now(), meaningful: changed, force: force) else { return }
     let displayTime = a.first?[.displayTime] as? UInt64 ?? mach_absolute_time()
     let stamp = CMClockMakeHostTimeFromSystemUnits(displayTime).seconds
     submit(sample, age: Int(max(0, now() - stamp) * 1e6))
@@ -224,6 +230,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
     force = false
     let start = now()
     cadence.submitted(at: start)
+    let idle = !cadence.isActive(at: start)
     // Live frames and repeated idle frames must share one clock. Mixing the
     // ScreenCaptureKit stamp with the host clock makes the phone drop frames
     // and the displayed rate falls into the single digits.
@@ -233,7 +240,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
       duration: .invalid, frameProperties: options, infoFlagsOut: nil
     ) { [slots, hardware, drops] code, _, encoded in
       defer { slots.signal() }
-      guard code == 0, let encoded, let data = packet(encoded, start, hardware, drops, age) else {
+      guard code == 0, let encoded, let data = packet(encoded, start, hardware, drops, age, idle: idle) else {
         return
       }
       do { try FileHandle.standardOutput.write(contentsOf: data) } catch { return }
