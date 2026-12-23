@@ -114,6 +114,17 @@ fire("pointerdown", 120, 110);
 fire("pointerup", 122, 112);
 assert.equal(sends.length, 1);
 assert.equal(sends[0].kind, "tap");
+assert.equal(sends[0].x, 0.25);
+assert.equal(sends[0].y, 0.24);
+// Safari may reposition the video while a finger is still on the glass.
+sends = [];
+fire("pointerdown", 220, 175);
+elem("viewport").scrollTop = 180;
+fire("pointerup", 222, 176);
+elem("viewport").scrollTop = 0;
+assert.equal(sends.length, 1);
+assert.equal(sends[0].x, 0.5);
+assert.equal(sends[0].y, 0.5);
 sends = [];
 vm.runInContext('mode="drag"', sandbox);
 fire("pointerdown", 100, 110);
@@ -143,6 +154,48 @@ console.log(
   "PASS: swipe up/down, anchored coordinates, tap, explicit drag, mouse and cancel",
 );
 
+sends = [];
+fire("pointerdown", 120, 175);
+timer();
+assert.equal(elem("screen").classList.contains("holding"), true);
+fire("pointermove", 210, 175);
+fire("pointerup", 250, 175);
+assert.deepEqual(sends.map(x => x.kind), ["dragStart", "dragMove", "dragMove"]);
+assert.equal(sends[2].x, 0.575);
+repeat();
+assert.equal(sends.at(-1).kind, "dragHold");
+fire("pointerdown", 240, 170);
+fire("pointermove", 300, 180);
+fire("pointerup", 310, 180);
+assert.equal(sends.filter(x => x.kind === "dragStart").length, 1);
+assert.equal(sends.at(-1).kind, "dragMove");
+fire("pointerdown", 120, 150);
+fire("pointerup", 120, 150);
+assert.deepEqual(sends.at(-1), {kind: "dragEnd", x: 0.725, y: 0.52});
+assert.equal(sends.filter(x => x.kind === "dragEnd").length, 1);
+assert.equal(repeat, null);
+assert.equal(elem("screen").classList.contains("holding"), false);
+sends = [];
+fire("pointerdown", 120, 175);
+timer();
+fire("pointercancel", 120, 175);
+assert.deepEqual(sends.map(x => x.kind), ["dragStart", "dragEnd"]);
+assert.equal(repeat, null);
+sends = [];
+fire("pointerdown", 120, 175);
+fire("pointermove", 120, 120);
+assert.equal(timer, null);
+fire("pointerup", 120, 120);
+assert.ok(sends.every(x => x.kind === "scroll"));
+sends = [];
+fire("pointerdown", 120, 175);
+timer();
+fire("pointerdown", 220, 175, "touch", 2);
+assert.deepEqual(sends.map(x => x.kind), ["dragStart", "dragEnd"]);
+fire("pointercancel", 120, 175);
+fire("pointercancel", 220, 175, "touch", 2);
+assert.equal(repeat, null);
+console.log("PASS: hold to drag, cancel, quick scroll and second finger");
 sends = [];
 fire("pointerdown", 170, 175, "touch", 1);
 fire("pointerdown", 270, 175, "touch", 2);
@@ -224,6 +277,20 @@ elem("typing").offsetHeight = 70;
 elem(".bottom").offsetHeight = 18;
 const stored = {};
 elem("viewport").style.setProperty = (k, v) => (stored[k] = v);
+body.style.setProperty = (key, value) => (stored[key] = value);
+sandbox.innerHeight = 844;
+sandbox.visualViewport = { height: 452, offsetTop: 318 };
+elem("typing").hidden = false;
+vm.runInContext("syncVisualViewport()", sandbox);
+assert.equal(stored["--app-top"], "318px");
+assert.equal(stored["--app-height"], "452px");
+sandbox.visualViewport.offsetTop = 1200;
+vm.runInContext("syncVisualViewport()", sandbox);
+assert.equal(stored["--app-top"], "392px");
+elem("typing").hidden = true;
+vm.runInContext("syncVisualViewport()", sandbox);
+assert.equal(stored["--app-top"], "0px");
+
 vm.runInContext("fitKeyboardFrame()", sandbox);
 assert.equal(stored["--keyboard-frame-height"], "92px");
 elem("remote").clientHeight = 470;
@@ -349,7 +416,7 @@ for (const [dx, dy] of [
     { kind: "scroll", x: 0.425, y: 0.4, dx: dx * 1.8, dy: dy * 1.8 },
   ]);
 }
-assert.equal(swipe(0, 0).length, 0);
+assert.deepEqual(swipe(0, 0), [{kind: "right", x: 0.425, y: 0.4}]);
 // iPhone Safari can move the second finger without a matching pointermove.
 sends = [];
 const touch = (x1, y1, x2, y2) => ({
@@ -407,6 +474,14 @@ surface.touchmove(touch(140, 150, 270, 150));
 surface.touchmove(touch(110, 150, 270, 150));
 assert.equal(vm.runInContext("zoomScale", sandbox), 1.6);
 surface.touchend({ touches: [] });
+assert.deepEqual(sends, []);
+const target = vm.runInContext("norm({clientX:190,clientY:150})", sandbox);
+surface.touchstart(touch(140, 150, 240, 150));
+surface.touchend({ touches: [] });
+assert.deepEqual(sends, [{kind: "right", ...target}]);
+sends = [];
+surface.touchstart(touch(140, 150, 240, 150));
+surface.touchcancel({ touches: [] });
 assert.deepEqual(sends, []);
 vm.runInContext("applyZoom(1)", sandbox);
 console.log(

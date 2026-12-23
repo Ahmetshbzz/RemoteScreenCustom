@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect } from "react";
+import { audioEnabled, saveAudio } from "./preferences.js";
 import { Mic, MicOff } from "lucide-react";
 
 import { createPortal } from "react-dom";
@@ -13,6 +14,7 @@ export default function Microphone({ surface }) {
     return () => clearTimeout(id);
   }, [ask]);
   const session = useRef(null);
+  const enabled = useRef(audioEnabled("mic", false));
   const [state, setState] = useState("off"),
     [error, setError] = useState("");
   function stop(message = "") {
@@ -30,11 +32,29 @@ export default function Microphone({ surface }) {
     setError(message);
   }
   useEffect(() => {
+    let generation = 0;
     const hide = () => {
       if (document.hidden) end();
     };
     const end = () => {
+      generation++;
       stop();
+    };
+    const restore = async () => {
+      if (!enabled.current || document.hidden || session.current) return;
+      const id = ++generation;
+      // A saved preference cannot grant access. Do not generate prompts on
+      // reconnect if Safari needs a user gesture or a new permission.
+      let permission;
+      try {
+        permission = await navigator.permissions.query({ name: "microphone" });
+      } catch {}
+      if (id !== generation || !enabled.current || document.hidden || session.current) return;
+      if (permission?.state !== "granted") {
+        setError("Mikrofonu sürdürmek için mikrofon simgesine dokun.");
+        return;
+      }
+      toggle(false, false, true);
     };
     const stopAutomatic = () => {
       if (session.current?.auto) stop();
@@ -66,6 +86,7 @@ export default function Microphone({ surface }) {
       if (detail.recent && surface.current.prefs.autoMic) toggle(true);
       else setAsk(true);
     }
+    window.addEventListener("remote-ready", restore);
     window.addEventListener("dictation", dictation);
     window.addEventListener("mic-request", prompt);
     window.addEventListener("mic-tap", micTap);
@@ -75,6 +96,8 @@ export default function Microphone({ surface }) {
     window.addEventListener("remote-disconnect", end);
     return () => {
       document.removeEventListener("visibilitychange", hide);
+      generation++;
+      window.removeEventListener("remote-ready", restore);
       window.removeEventListener("dictation", dictation);
       window.removeEventListener("mic-request", prompt);
       window.removeEventListener("mic-tap", micTap);
@@ -84,9 +107,15 @@ export default function Microphone({ surface }) {
       stop();
     };
   }, []);
-  async function toggle(auto = false, save = false) {
+  async function toggle(auto = false, save = false, restoring = false) {
     setAsk(false);
-    if (session.current) return stop();
+    if (session.current) {
+      if (!auto) {
+        enabled.current = false;
+        saveAudio("mic", false);
+      }
+      return stop();
+    }
     const current = { auto };
     session.current = current;
     setError("");
@@ -104,7 +133,7 @@ export default function Microphone({ surface }) {
       );
       current.timer = setTimeout(
         () => fail("Mikrofon başlatılamadı. Tekrar dokun."),
-        20000,
+        restoring ? 5000 : 20000,
       );
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
@@ -153,6 +182,10 @@ export default function Microphone({ surface }) {
               () => fail("Otomatik mikrofon süresi doldu"),
               120000,
             );
+          if (!auto && !restoring) {
+            enabled.current = true;
+            saveAudio("mic", true);
+          }
           setState("on");
         } catch {
           fail("Mikrofon akışı başlatılamadı");
@@ -218,9 +251,16 @@ export default function Microphone({ surface }) {
         {state === "waiting" ? "…" : ""}
       </button>
       {error && (
-        <button className="micError" onClick={() => setError("")}>
-          {error} ×
-        </button>
+        <div className="micError" role="status">
+          <button onClick={() => setError("")}>{error} ×</button>
+          {enabled.current && (
+            <button onClick={() => {
+              enabled.current = false;
+              saveAudio("mic", false);
+              stop();
+            }}>Kapalı tut</button>
+          )}
+        </div>
       )}
     </>
   );

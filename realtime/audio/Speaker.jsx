@@ -1,9 +1,10 @@
 import React, { useEffect, useRef, useState } from "react";
+import { audioEnabled, saveAudio } from "./preferences.js";
 import { Volume2, VolumeX } from "lucide-react";
 
 export default function Speaker({ connected }) {
   const session = useRef(null);
-  const muted = useRef(false);
+  const muted = useRef(!audioEnabled("speaker", true));
   const [on, setOn] = useState(false);
   const [error, setError] = useState("");
 
@@ -97,6 +98,7 @@ export default function Speaker({ connected }) {
         aria-pressed={on}
         onClick={() => {
           muted.current = Boolean(session.current);
+          saveAudio("speaker", !muted.current);
           if (muted.current) stop();
           else start();
         }}

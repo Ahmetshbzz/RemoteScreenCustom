@@ -31,8 +31,10 @@ Benzersiz bir parola oluşturun ve aynı Mac’te [yerel paneli](http://127.0.0.
 
 - **Görüntü** otomatik kalitede 1920×1200 ve 60 FPS hedefiyle başlar. Sonuç ekran, kodlayıcı ve ağ koşullarına bağlıdır.
 - **Trackpad ve pano** ile iki parmak hareketlerini ayarlayabilir, düz metni iki yönde aktarabilirsiniz. **Kopyala** seçimi iki panoya taşır. Mac’te ayrıca kopyalanan metin için tek dokunuşluk bir bildirim görünür.
+- **Sağ tık** için iki parmakla aynı anda kısa dokunun. Yakınlaştırılmış görüntüde iki parmağınızı birlikte kaydırarak gezinin.
+- **Seçimi sürdürmek** için normal modda 400 ms basılı tutup sürükleyin. Parmağınızı kaldırıp yeniden sürükleyebilirsiniz. Kısa bir dokunuş veya **Bırak** düğmesi fare tuşunu bırakır. Arka plana geçince seçim tutma sona erer.
 - **Klavye** Türkçe karakterleri, metin seçimini, düzenlemeyi ve basılı tutarak silmeyi destekler.
-- **Mikrofon** isteğe bağlı olarak telefondan Mac’teki BlackHole 2ch girişine ses gönderir. Tanınan dikte düğmelerinde otomatik açmayı panelden etkinleştirebilirsiniz.
+- **Mikrofon** isteğe bağlı olarak telefondan Mac’teki BlackHole 2ch girişine ses gönderir. Tanınan dikte düğmelerinde otomatik açmayı panelden etkinleştirebilirsiniz. Hoparlör ve mikrofon için elle yaptığınız seçimler bu tarayıcıda ayrı ayrı saklanır. Mikrofonu açık bırakırsanız, panel yeniden bağlandığında tarayıcı izni varsa ses iletimi otomatik başlayabilir. Arka planda iletim durur.
 
 Yalnızca kontrol etmeye yetkili olduğunuz cihazlarda kullanın. Oturum sahibi Mac’i kontrol edebilir ve pano metnini okuyabilir.
 

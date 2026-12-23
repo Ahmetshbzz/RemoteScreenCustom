@@ -201,6 +201,7 @@ function Surface({ connected, metrics, toggle }) {
             <canvas id="canvas" hidden />
           </div>
         </div>
+        <button id="releaseDrag" hidden type="button">Bırak</button>
         <div id="frameWait" role="status" aria-live="polite">
           <span aria-hidden="true" />
           Görüntü bekleniyor…
@@ -247,7 +248,7 @@ function Surface({ connected, metrics, toggle }) {
         </div>
       </div>
       <div className="bottom">
-        <span id="hint">Dokunarak tıkla · Kaydır · İki parmakla büyüt</span>
+        <span id="hint">Dokun: tıkla · Basılı tut: sürükle · Kaydır: gez</span>
         <span id="feedback" aria-live="polite" />
       </div>
     </section>

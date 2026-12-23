@@ -375,6 +375,7 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
                     continue
                 }
                 if let Some(hidden)=v["suspend"].as_bool(){
+                    if hidden { drag = None; }
                     paused.store(hidden,std::sync::atomic::Ordering::Relaxed);
                     heartbeat=Instant::now();
                     input.write_all(if hidden{b"release\n"}else{b"idr\n"}).await?;
@@ -417,7 +418,16 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
         } else {
             ensure!(v["kind"].is_string());
             match v["kind"].as_str() {
-                Some("dragStart" | "dragMove") => drag = Some(Instant::now()),
+                // Refresh a held press without sending fake motion to macOS.
+                // An expired or suspended drag can never be revived this way.
+                Some("dragHold") => {
+                    if let Some(t) = drag.as_mut() {
+                        *t = Instant::now();
+                    }
+                    continue;
+                }
+                Some("dragStart") => drag = Some(Instant::now()),
+                Some("dragMove") if drag.is_some() => drag = Some(Instant::now()),
                 Some("dragEnd") => drag = None,
                 _ => {}
             }

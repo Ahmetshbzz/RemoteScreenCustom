@@ -48,13 +48,25 @@ export function bindSurface() {
     screenBox = $("screen");
   // Retain only geometry, never pixels or typed text, across a mobile reload.
   const viewKey = "rs-resume-view";
+  // Keep the user's chosen center separate from transient Safari layout.
+  // A keyboard or address-bar resize can clamp scrollTop before pagehide.
+  let viewCenter = null;
+  function recordCenter() {
+    if (zoomScale <= 1) {
+      viewCenter = null;
+      return;
+    }
+    const r = $("viewport").getBoundingClientRect();
+    if (!r.width || !r.height) return;
+    viewCenter = norm({
+      clientX: r.left + r.width / 2,
+      clientY: r.top + r.height / 2,
+    }, true);
+  }
   function rememberView() {
     try {
-      const rect = $("viewport").getBoundingClientRect();
-      const anchor = norm({
-        clientX: rect.left + rect.width / 2,
-        clientY: rect.top + rect.height / 2,
-      }, true);
+      if (!viewCenter) recordCenter();
+      const anchor = viewCenter;
       const scale = restoreZoom ?? zoomScale;
       if (anchor && scale > 1)
         sessionStorage.setItem(viewKey, JSON.stringify({ anchor, scale, at: Date.now() }));
@@ -77,10 +89,13 @@ export function bindSurface() {
         const view = JSON.parse(sessionStorage.getItem(viewKey));
         sessionStorage.removeItem(viewKey);
         if (view && Date.now() - view.at < 300000 &&
-            [view.scale, view.anchor.x, view.anchor.y].every(Number.isFinite))
-          applyZoom(view.scale, null, view.anchor);
+            [view.scale, view.anchor.x, view.anchor.y].every(Number.isFinite)) {
+          viewCenter = view.anchor;
+          zoomScale = clamp(view.scale, 1, 5);
+        }
       } catch {}
     }
+    if (zoomScale > 1) applyZoom(zoomScale, null, viewCenter);
   }
   function send(data) {
     return live ? live.input(data) : false;
@@ -129,6 +144,8 @@ export function bindSurface() {
   }
   const frameWait = $("frameWait");
   function reset() {
+    dropSelection(false);
+    clearHold(gesture);
     frameWait.hidden = false;
     screenBox.naturalWidth = screenBox.naturalHeight = 0;
     pointers.clear();
@@ -139,6 +156,7 @@ export function bindSurface() {
     trustedTap = -Infinity;
     tapID++;
     restoreZoom = undefined;
+    viewCenter = null;
     zoomScale = 1;
     screenBox.style.width = screenBox.style.height = "";
     $("viewport").classList.remove("zoom");
@@ -718,8 +736,8 @@ export function bindSurface() {
     let watchdog,
       suspended = false;
     function suspend() {
+      if (frames) rememberView();
       if (closed || !frames || control.readyState !== 1) return false;
-      rememberView();
       suspended = true;
       trustedTap = -Infinity;
       clearTimeout(refreshTimer);
@@ -773,8 +791,7 @@ export function bindSurface() {
     };
   }
   const clamp = (n, min, max) => Math.max(min, Math.min(max, n));
-  function norm(e, clamped = false) {
-    const r = imageGeometry();
+  function norm(e, clamped = false, r = imageGeometry()) {
     if (!r) return null;
     let x = (e.clientX - r.left) / r.width,
       y = (e.clientY - r.top) / r.height;
@@ -833,7 +850,7 @@ export function bindSurface() {
     $("zoomValue").textContent = zoom ? zoomScale.toFixed(1) + "×" : "2×";
     $("hint").textContent = zoom
       ? "Yana sürükle: gez · Dikey: kaydır · İki parmak: serbest gez"
-      : "Dokun: tıkla · Kaydır: scroll · İki parmak: zoom";
+      : "Dokun: tıkla · Basılı tut: sürükle · Kaydır: gez";
     if (zoom) {
       const baseWidth = Math.min(
         viewport.clientWidth || rect.width,
@@ -853,18 +870,68 @@ export function bindSurface() {
       viewport.scrollTop = 0;
     }
   }
+  let selection = null;
+  function clearHold(g) {
+    if (!g) return;
+    clearTimeout(g.hold);
+    g.hold = null;
+  }
+  function dropSelection(release = true) {
+    const held = selection;
+    if (!held) return;
+    selection = null;
+    clearInterval(held.timer);
+    screenBox.classList.toggle("holding", false);
+    $("releaseDrag").hidden = true;
+    if (release) send({ kind: "dragEnd", ...held.point });
+  }
+  $("releaseDrag").onclick = () => cancelAll();
+  document.addEventListener("pointerdown", (e) => {
+    if (selection && !screenBox.contains(e.target)) cancelAll();
+  }, true);
+  function armHold(g) {
+    if (g.mode !== "tap" || g.type !== "touch") return;
+    if (selection) {
+      g.mode = "drag";
+      g.dragging = true;
+      return;
+    }
+    g.hold = setTimeout(() => {
+      if (gesture !== g || g.scrolling || document.hidden || blockSingle ||
+          pointers.size !== 1 || !pointers.has(g.id)) return;
+      if (send({ kind: "dragStart", ...g.point }) === false) return;
+      g.mode = "drag";
+      g.dragging = true;
+      screenBox.classList.toggle("holding", true);
+      $("releaseDrag").hidden = false;
+      selection = {
+        point: g.point,
+        timer: setInterval(() => {
+          if (document.hidden || send({ kind: "dragHold" }) === false)
+            cancelAll();
+        }, 1000),
+      };
+    }, 400);
+  }
   function finishDrag(g, point) {
+    clearHold(g);
+    if (selection) {
+      dropSelection();
+      return;
+    }
     if (!g?.dragging) return;
     g.dragging = false;
     send({ kind: "dragEnd", ...(point || g.current || g.point) });
   }
   function beginPinch() {
+    const releasing = Boolean(selection || gesture?.dragging);
     finishDrag(gesture);
     const p = pair();
     if (!p) return;
     gesture = null;
     blockSingle = true;
     pinch = {
+      moved: releasing,
       start: p.mid,
       prev: p.mid,
       started: performance.now(),
@@ -910,10 +977,12 @@ export function bindSurface() {
     }
     if (g.kind === "pinch") {
       applyZoom((g.scale * p.distance) / g.distance, p.mid, g.anchor);
+      recordCenter();
     } else if (g.kind === "pan") {
       $("viewport").scrollLeft -= p.mid.clientX - g.prev.clientX;
       $("viewport").scrollTop -= p.mid.clientY - g.prev.clientY;
       g.prev = p.mid;
+      recordCenter();
     } else if (g.kind === "scroll") {
       const now = performance.now();
       if (!finish && now - g.sentAt < MOVE_INTERVAL) return;
@@ -975,6 +1044,7 @@ export function bindSurface() {
     }
     if (g.pan) {
       $("viewport").scrollLeft -= e.clientX - g.sentX;
+      recordCenter();
       g.sentX = e.clientX;
       return true;
     }
@@ -1001,16 +1071,18 @@ export function bindSurface() {
     e.preventDefault();
     if (pointers.size >= 2) {
       if (pointers.size > 2) {
-        pinch = null;
+        if (pinch) pinch.moved = true;
         return;
       }
       if (!pinch) beginPinch();
       return;
     }
     if (blockSingle) return;
-    const point = norm(e);
+    const geometry = imageGeometry();
+    const point = norm(e, false, geometry);
     if (!point) return;
     gesture = {
+      geometry,
       id: e.pointerId,
       x: e.clientX,
       y: e.clientY,
@@ -1023,6 +1095,7 @@ export function bindSurface() {
       sentY: e.clientY,
       sentAt: -Infinity,
     };
+    armHold(gesture);
   });
   $("screen").addEventListener("pointermove", (e) => {
     if (!pointers.has(e.pointerId)) return;
@@ -1038,7 +1111,13 @@ export function bindSurface() {
     }
     if (blockSingle || !gesture || gesture.id !== e.pointerId) return;
     const g = gesture;
+    if (g.hold && !g.dragging && Math.hypot(e.clientX - g.x, e.clientY - g.y) >= SWIPE_THRESHOLD)
+      clearHold(g);
     if (g.mode === "drag") {
+      if (selection && !g.moved) {
+        if (Math.hypot(e.clientX - g.x, e.clientY - g.y) < 6) return;
+        g.moved = true;
+      }
       const t = performance.now();
       if (!g.dragging) {
         if (Math.hypot(e.clientX - g.x, e.clientY - g.y) < 3) return;
@@ -1047,6 +1126,8 @@ export function bindSurface() {
       }
       if (t - g.sentAt >= MOVE_INTERVAL) {
         g.current = norm(e, true);
+        if (!g.current) return;
+        if (selection) selection.point = g.current;
         g.sentAt = t;
         send({ kind: "dragMove", ...g.current });
       }
@@ -1063,11 +1144,11 @@ export function bindSurface() {
     blockSingle = false;
   }
   function finishTouchPinch(e) {
+    if (!e.touches.length && !pointers.size) blockSingle = false;
     if (!touchPairState && !pinch) return;
     if (pinch) {
       updatePinch(true);
       if (
-        mode === "right" &&
         !pinch.kind &&
         !pinch.moved &&
         performance.now() - pinch.started < 350 &&
@@ -1085,6 +1166,10 @@ export function bindSurface() {
     "touchstart",
     (e) => {
       if (e.touches.length < 2) return;
+      if (e.touches.length > 2) {
+        if (pinch) pinch.moved = true;
+        return;
+      }
       touchPairState = pairFromTouches(e.touches);
       if (!pinch) beginPinch();
       e.preventDefault();
@@ -1095,6 +1180,10 @@ export function bindSurface() {
     "touchmove",
     (e) => {
       if (e.touches.length < 2) return;
+      if (e.touches.length > 2) {
+        if (pinch) pinch.moved = true;
+        return;
+      }
       touchPairState = pairFromTouches(e.touches);
       if (!pinch) beginPinch();
       updatePinch();
@@ -1103,8 +1192,9 @@ export function bindSurface() {
     { passive: false },
   );
   $("viewport").addEventListener("touchend", finishTouchPinch);
-  $("viewport").addEventListener("touchcancel", finishTouchPinch);
+  $("viewport").addEventListener("touchcancel", cancelAll);
   globalThis.addEventListener?.("blur", cancelAll);
+  globalThis.addEventListener?.("pagehide", cancelAll);
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) cancelAll();
   });
@@ -1134,7 +1224,6 @@ export function bindSurface() {
       pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
       updatePinch(true);
       if (
-        mode === "right" &&
         !pinch.kind &&
         !pinch.moved &&
         performance.now() - pinch.started < 350 &&
@@ -1153,16 +1242,26 @@ export function bindSurface() {
       return;
     }
     if (!g || g.id !== e.pointerId) return;
+    clearHold(g);
     if (scrollGesture(e, true)) {
       gesture = null;
       last = g.point;
       return;
     }
     gesture = null;
-    const end =
-      e.clientX === g.x && e.clientY === g.y && !g.dragging
-        ? g.point
-        : norm(e, g.mode === "drag");
+    // A keyboard animation can move the screen between down and up. Use
+    // the original contact for touch clicks, but keep drag endpoints live.
+    const touchClick = g.type === "touch" && g.mode !== "drag";
+    const end = touchClick ? g.point : norm(e, g.mode === "drag");
+    if (g.dragging && selection && end &&
+        (g.moved || Math.hypot(e.clientX - g.x, e.clientY - g.y) >= 6)) {
+      // Lift to reposition the finger. A later swipe continues the same
+      // mouse-down; a tap releases at the previous endpoint without clicking.
+      selection.point = end;
+      if (g.current?.x !== end.x || g.current?.y !== end.y)
+        send({ kind: "dragMove", ...end });
+      return;
+    }
     if (g.dragging) {
       finishDrag(g, end);
       return;
@@ -1188,7 +1287,7 @@ export function bindSurface() {
             e.isTrusted &&
             !document.hidden &&
             tappedAt - fieldsAt < 1100 &&
-            underTapPoint(button, g.point)
+            underTapPoint(button, norm(e, true, g.geometry))
           )
             window.dispatchEvent(
               new CustomEvent(prefs.autoMic ? "mic-tap" : "mic-request", {
@@ -1208,13 +1307,17 @@ export function bindSurface() {
     });
   }
   function setMode(m) {
+    if (gesture || selection) cancelAll();
     mode = mode === m ? "tap" : m;
     $("right").classList.toggle("active", mode === "right");
     $("drag").classList.toggle("active", mode === "drag");
   }
   $("right").onclick = () => setMode("right");
   $("drag").onclick = () => setMode("drag");
-  $("zoom").onclick = () => applyZoom(zoomScale > 1 ? 1 : 2);
+  $("zoom").onclick = () => {
+    applyZoom(zoomScale > 1 ? 1 : 2);
+    recordCenter();
+  };
   function fitKeyboardFrame() {
     const body = document.body,
       viewport = $("viewport"),
@@ -1245,16 +1348,16 @@ export function bindSurface() {
     const measured = Math.floor(v?.height || 0);
     const fallback = Math.floor(globalThis.innerHeight || 0);
     const height = measured >= 120 ? measured : fallback;
-    const top = measured >= 120 && keyboardOpen() ? Math.floor(v.offsetTop) : 0;
+    // The connected panel is fixed to the layout viewport. Safari pans its
+    // visual viewport to reveal the editor, sometimes by a full keyboard height.
+    const maxTop = Math.max(0, fallback - height);
+    const top = measured >= 120 && keyboardOpen()
+      ? clamp(Math.round(v.offsetTop || 0), 0, maxTop)
+      : 0;
     document.body.classList.toggle("short-view", height > 0 && height < 300);
     if (height >= 120) {
       document.body.style.setProperty("--app-height", height + "px");
-      // A stale offset after Safari returns from the background can push the
-      // whole panel below the visible screen and leave a blank page.
-      document.body.style.setProperty(
-        "--app-top",
-        (top >= 0 && top < 160 ? top : 0) + "px",
-      );
+      document.body.style.setProperty("--app-top", top + "px");
     } else {
       document.body.style.removeProperty("--app-height");
       document.body.style.removeProperty("--app-top");
@@ -1281,13 +1384,22 @@ export function bindSurface() {
     } else if (restoreZoom !== undefined) {
       const original = restoreZoom;
       restoreZoom = undefined;
-      applyZoom(original, null, last);
-    } else if (zoomScale > 1) applyZoom(zoomScale);
+      applyZoom(original, null, viewCenter ?? last);
+    } else if (zoomScale > 1) applyZoom(zoomScale, null, viewCenter);
+  }
+  if (globalThis.ResizeObserver) {
+    // Header and controls may finish layout after the first decoded frame.
+    new ResizeObserver(() => {
+      if (!document.hidden && zoomScale > 1 && !pinch) syncVisualViewport();
+    }).observe($("viewport"));
   }
   $("screen").addEventListener("load", fitKeyboardFrame);
   globalThis.visualViewport?.addEventListener("resize", syncVisualViewport);
   globalThis.visualViewport?.addEventListener("scroll", syncVisualViewport);
   globalThis.addEventListener?.("resize", syncVisualViewport);
+  globalThis.addEventListener?.("scroll", () => {
+    if (keyboardOpen()) syncVisualViewport();
+  }, { passive: true });
   // Safari can finish restoring its keyboard and viewport after pageshow.
   let settle;
   function restoreViewport() {
@@ -1350,7 +1462,7 @@ export function bindSurface() {
     resetTextBuffer();
     if (visible) refocus();
     else editor.blur();
-    globalThis.requestAnimationFrame?.(syncVisualViewport);
+    restoreViewport();
   }
   $("keyboard").onclick = () => toggleTyping(!keyboardOpen());
   $("hideKeyboard").onclick = () => toggleTyping(false);
@@ -1381,7 +1493,10 @@ export function bindSurface() {
         toggleTyping(false);
     }, 160);
   });
-  editor.addEventListener("focus", () => clearTimeout(blurTimer));
+  editor.addEventListener("focus", () => {
+    clearTimeout(blurTimer);
+    restoreViewport();
+  });
   function fieldChanged() {
     if (!keyboardOpen()) return;
     resetTextBuffer();
