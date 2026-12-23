@@ -28,6 +28,11 @@ import {
 import { followSession } from "./resume.mjs";
 import { post, bindSurface } from "./app.js";
 
+// Remove screenshots left by older builds, including before login.
+try {
+  sessionStorage.removeItem("rs-last-frame");
+} catch {}
+
 function Login({ onSuccess, message, canRemember }) {
   const [shown, reveal] = useState(false),
     [busy, setBusy] = useState(false),

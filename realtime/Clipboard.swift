@@ -98,8 +98,11 @@ func shortcut(_ action: String) -> Bool {
     let modUp = CGEvent(keyboardEventSource: source, virtualKey: modifier, keyDown: false)
   else { return false }
   modDown.flags = flags
-  keyDown.flags = flags
-  keyUp.flags = flags
+  // Physical arrow keys also carry the numeric pad and function flags.
+  let keyFlags = (123...126).contains(key)
+    ? flags.union([.maskNumericPad, .maskSecondaryFn]) : flags
+  keyDown.flags = keyFlags
+  keyUp.flags = keyFlags
   modUp.flags = []
   for event in [modDown, keyDown, keyUp, modUp] {
     event.post(tap: .cghidEventTap)

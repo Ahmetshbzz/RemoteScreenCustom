@@ -61,8 +61,9 @@ export function bindSurface() {
     return live ? live.input(data) : false;
   }
   const prefs = {
-    horizontal: "scroll",
-    vertical: "scroll",
+    horizontal: "spaces",
+    vertical: "windows",
+    gestureVersion: 2,
     speed: 1.8,
     natural: true,
     autoMic: false,
@@ -88,10 +89,13 @@ export function bindSurface() {
     }
   }
   try {
-    for (const [key, val] of Object.entries(
-      JSON.parse(localStorage.getItem("trackpad") || "{}"),
-    ))
-      preference(key, val, false);
+    const saved = JSON.parse(localStorage.getItem("trackpad") || "{}");
+    // Older builds saved the default pair even for unrelated speed changes.
+    if (!saved.gestureVersion && saved.horizontal === "scroll" && saved.vertical === "scroll") {
+      delete saved.horizontal;
+      delete saved.vertical;
+    }
+    for (const [key, val] of Object.entries(saved)) preference(key, val, false);
   } catch {}
   const sensitivity = () => prefs.speed * (prefs.natural ? 1 : -1);
   function shortcut(key) {
@@ -697,6 +701,7 @@ export function bindSurface() {
       fields = [];
       tapID++;
       if (keyboardOpen()) toggleTyping(false);
+      if (player.srcObject) player.pause();
       signal({ suspend: true });
       return true;
     }
@@ -709,7 +714,7 @@ export function bindSurface() {
       )
         return false;
       suspended = false;
-      awaitFrame(6000);
+      awaitFrame(3500);
       lastReply = performance.now();
       signal({ suspend: false });
       signal({ ping: lastReply });
@@ -799,7 +804,7 @@ export function bindSurface() {
     $("zoom").classList.toggle("active", zoom);
     $("zoomValue").textContent = zoom ? zoomScale.toFixed(1) + "×" : "2×";
     $("hint").textContent = zoom
-      ? "Tek parmak: kaydır · İki parmak: gez · Aç/kapa: zoom"
+      ? "Yana sürükle: gez · Dikey: kaydır · İki parmak: serbest gez"
       : "Dokun: tıkla · Kaydır: scroll · İki parmak: zoom";
     if (zoom) {
       const baseWidth = Math.min(
@@ -865,24 +870,22 @@ export function bindSurface() {
       // A two-finger swipe on a phone almost always changes finger spacing a
       // little. Wait until the gesture is clear, and scroll unless the fingers
       // are plainly opening or closing.
-      if (travel < 16 && spread < 20) return;
+      if (travel < 12 && spread < 20) return;
       if (spread >= 20 && spread > travel * 1.6) g.kind = "pinch";
-      else if (travel >= 16) {
+      else if (travel >= 12) {
         g.horizontal = Math.abs(dx) > Math.abs(dy);
-        g.kind = g.horizontal ? prefs.horizontal : prefs.vertical;
+        g.kind = g.scale > 1
+          ? "pan"
+          : g.horizontal ? prefs.horizontal : prefs.vertical;
       } else return;
     }
     if (g.kind === "pinch") {
       applyZoom((g.scale * p.distance) / g.distance, p.mid, g.anchor);
+    } else if (g.kind === "pan") {
+      $("viewport").scrollLeft -= p.mid.clientX - g.prev.clientX;
+      $("viewport").scrollTop -= p.mid.clientY - g.prev.clientY;
+      g.prev = p.mid;
     } else if (g.kind === "scroll") {
-      // While the panel is zoomed, two fingers move the enlarged view.
-      // One finger scrolls the Mac content under the finger.
-      if (zoomScale > 1) {
-        $("viewport").scrollLeft -= p.mid.clientX - g.prev.clientX;
-        $("viewport").scrollTop -= p.mid.clientY - g.prev.clientY;
-        g.prev = { clientX: p.mid.clientX, clientY: p.mid.clientY };
-        return;
-      }
       const now = performance.now();
       if (!finish && now - g.sentAt < MOVE_INTERVAL) return;
       const speed = sensitivity();
@@ -903,7 +906,7 @@ export function bindSurface() {
         clientY: g.prev.clientY + y / speed,
       };
       g.sentAt = now;
-    } else if (!g.triggered && Math.abs(g.horizontal ? dx : dy) >= 48) {
+    } else if (!g.triggered && Math.abs(g.horizontal ? dx : dy) >= 36) {
       g.triggered = true;
       shortcut(
         g.kind === "windows"
@@ -920,10 +923,6 @@ export function bindSurface() {
       );
     }
   }
-  // A short tap clicks; a touch swipe scrolls the Mac under the initial
-  // finger location. While zoomed, the same one-finger swipe still scrolls
-  // the app, including sideways. CSS-pixel deltas keep sensitivity independent
-  // of the remote display resolution and image scaling.
   const SWIPE_THRESHOLD = 10,
     MOVE_INTERVAL = 1000 / 65;
   let gesture = null;
@@ -938,15 +937,23 @@ export function bindSurface() {
         if (Math.hypot(dx, dy) < SWIPE_THRESHOLD) return false;
       } else if (Math.abs(dy) < SWIPE_THRESHOLD || Math.abs(dy) < Math.abs(dx))
         return false;
+      // Lock the axis for the whole swipe, even after reaching an edge.
+      g.canPan = g.zoom && $("viewport").scrollWidth > $("viewport").clientWidth;
+      g.pan = g.canPan && Math.abs(dx) > Math.abs(dy);
       g.scrolling = true;
       g.sentX = g.x;
       g.sentY = g.y;
+    }
+    if (g.pan) {
+      $("viewport").scrollLeft -= e.clientX - g.sentX;
+      g.sentX = e.clientX;
+      return true;
     }
     const now = performance.now();
     if (finish || now - g.sentAt >= MOVE_INTERVAL) {
       const speed = sensitivity();
       const pixelsY = clamp(Math.round((e.clientY - g.sentY) * speed), -720, 720);
-      const pixelsX = g.zoom
+      const pixelsX = g.zoom && !g.canPan
         ? clamp(Math.round((e.clientX - g.sentX) * speed), -720, 720)
         : 0;
       if (pixelsX || pixelsY) {
@@ -1209,13 +1216,19 @@ export function bindSurface() {
     const measured = Math.floor(v?.height || 0);
     const fallback = Math.floor(globalThis.innerHeight || 0);
     const height = measured >= 120 ? measured : fallback;
+    const top = measured >= 120 && keyboardOpen() ? Math.floor(v.offsetTop) : 0;
     document.body.classList.toggle("short-view", height > 0 && height < 300);
     if (height >= 120) {
       document.body.style.setProperty("--app-height", height + "px");
+      // A stale offset after Safari returns from the background can push the
+      // whole panel below the visible screen and leave a blank page.
       document.body.style.setProperty(
         "--app-top",
-        (measured >= 120 ? Math.floor(v.offsetTop) : 0) + "px",
+        (top >= 0 && top < 160 ? top : 0) + "px",
       );
+    } else {
+      document.body.style.removeProperty("--app-height");
+      document.body.style.removeProperty("--app-top");
     }
     fitKeyboardFrame();
     const viewport = $("viewport");
@@ -1246,16 +1259,18 @@ export function bindSurface() {
   globalThis.visualViewport?.addEventListener("resize", syncVisualViewport);
   globalThis.visualViewport?.addEventListener("scroll", syncVisualViewport);
   globalThis.addEventListener?.("resize", syncVisualViewport);
-  function resyncViewport() {
+  // Safari can finish restoring its keyboard and viewport after pageshow.
+  let settle;
+  function restoreViewport() {
+    if (document.hidden) return;
+    clearTimeout(settle);
     syncVisualViewport();
-    setTimeout(syncVisualViewport, 50);
-    setTimeout(syncVisualViewport, 300);
-    setTimeout(syncVisualViewport, 1000);
+    globalThis.requestAnimationFrame?.(syncVisualViewport);
+    settle = setTimeout(syncVisualViewport, 350);
   }
-  globalThis.addEventListener?.("pageshow", resyncViewport);
-  document.addEventListener("visibilitychange", () => {
-    if (!document.hidden) resyncViewport();
-  });
+  globalThis.addEventListener?.("pageshow", restoreViewport);
+  globalThis.addEventListener?.("focus", restoreViewport);
+  document.addEventListener("visibilitychange", restoreViewport);
 
   const editor = $("text");
   const segments =

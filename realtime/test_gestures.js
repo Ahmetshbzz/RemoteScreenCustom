@@ -157,7 +157,7 @@ fire("pointerup", 320, 175, "touch", 2);
 fire("pointermove", 135, 195, "touch", 1);
 fire("pointerup", 135, 195, "touch", 1);
 assert.deepEqual(sends, []);
-// A zoomed one-finger swipe scrolls the Mac, including sideways.
+// Without horizontal overflow, the Mac still receives sideways scrolling.
 const oldScroll = elem("viewport").scrollLeft;
 fire("pointerdown", 220, 175);
 fire("pointermove", 190, 175);
@@ -167,7 +167,22 @@ assert.equal(sends.at(-1).kind, "scroll");
 assert.ok(sends.some((item) => item.kind === "scroll" && item.dx));
 assert.ok(sends.some((item) => item.kind === "scroll" && item.dy));
 sends = [];
-// Two fingers move the zoomed view instead of scrolling the Mac.
+elem("viewport").scrollWidth = 800;
+fire("pointerdown", 220, 175);
+fire("pointermove", 190, 178);
+fire("pointerup", 170, 200);
+assert.equal(elem("viewport").scrollLeft, oldScroll + 50);
+assert.deepEqual(sends, []);
+fire("pointerdown", 170, 175);
+fire("pointerup", 220, 175);
+assert.equal(elem("viewport").scrollLeft, oldScroll);
+fire("pointerdown", 220, 175);
+fire("pointerup", 225, 120);
+assert.equal(sends.length, 1);
+assert.equal(sends[0].dx, 0);
+assert.ok(sends[0].dy < 0);
+sends = [];
+// Two fingers move the zoomed view even with Spaces selected.
 fire("pointerdown", 170, 175, "touch", 1);
 fire("pointerdown", 270, 175, "touch", 2);
 fire("pointermove", 150, 175, "touch", 1);
@@ -320,6 +335,10 @@ function swipe(dx, dy) {
   }
   return sends;
 }
+for (const [dx, dy, key] of [[-42,0,"right"],[42,0,"left"],[0,-42,"mission"],[0,42,"windows"]]) {
+  assert.deepEqual(swipe(dx, dy), [{ kind: "shortcut", key }]);
+}
+vm.runInContext('preference("horizontal","scroll"); preference("vertical","scroll")', sandbox);
 for (const [dx, dy] of [
   [60, 0],
   [-60, 0],

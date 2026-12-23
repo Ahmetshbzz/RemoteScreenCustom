@@ -384,8 +384,9 @@ export default function Tools({ surface, closeStats }) {
               />
             </label>
             <p>
-              Parmaklarını açıp kapatarak yakınlaştır. İki parmakla dokunarak
-              sağ tıkla.
+              Bu ayarlar tam görünümde geçerli. Masaüstü geçişi için Mac’te
+              en az iki alan aç. Yakınlaştırınca iki parmakla görüntüyü taşı,
+              tek parmakla yukarı veya aşağı kaydır.
             </p>
           </aside>
         </div>

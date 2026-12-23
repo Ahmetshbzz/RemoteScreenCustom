@@ -116,3 +116,29 @@ test("a failed socket constructor retries without an extra login", async () => {
   assert.equal(attempts, 2);
   stop();
 });
+
+test("focus recovers a failed Safari wake even without pageshow", async () => {
+  globalThis.window = new EventTarget();
+  globalThis.document = Object.assign(new EventTarget(), {
+    body: { classList: { add() {} } },
+    hidden: false,
+  });
+  globalThis.fetch = async () => ({ ok: true, status: 200 });
+  let opens = 0, closes = 0;
+  const stop = followSession({
+    open() {
+      opens++;
+      const dispose = () => closes++;
+      dispose.suspend = () => true;
+      dispose.wake = () => { throw new Error("socket closed"); };
+      return dispose;
+    },
+    report() {}, dismiss() {}, end() { assert.fail(); },
+  });
+  window.dispatchEvent(new Event("pagehide"));
+  window.dispatchEvent(new Event("focus"));
+  window.dispatchEvent(new Event("pageshow"));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual([opens, closes], [2, 1]);
+  stop();
+});

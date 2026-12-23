@@ -40,8 +40,6 @@ body {
   position: fixed;
   inset: var(--app-top, 0px) 0 auto;
   height: var(--app-height, 100dvh);
-  min-height: 100svh;
-  min-height: -webkit-fill-available;
   overflow: hidden;
   padding: env(safe-area-inset-top) env(safe-area-inset-right)
     env(safe-area-inset-bottom) env(safe-area-inset-left);
@@ -696,6 +694,9 @@ form [type="submit"] {
   isolation: isolate;
 }
 #frameWait {
+  z-index: 1;
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
   position: absolute;
   inset: 0;
   display: flex;

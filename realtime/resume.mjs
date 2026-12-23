@@ -98,7 +98,7 @@ export function followSession({ open, report, end, dismiss }) {
     report({ status: "Yeniden bağlanıyor…" });
   };
   const show = () => {
-    away = false;
+    if (stopped) return;
     clearTimeout(grace);
     // pageshow can arrive before Safari clears document.hidden.
     if (document.hidden) {
@@ -106,10 +106,15 @@ export function followSession({ open, report, end, dismiss }) {
       retry = setTimeout(show, 50);
       return;
     }
+    away = false;
     if (hiddenAt != null) {
       const recent = Date.now() - hiddenAt < 12000;
       hiddenAt = null;
-      if (recent && dispose?.wake?.()) return;
+      try {
+        if (recent && dispose?.wake?.()) return;
+      } catch {
+        // A socket may close between readyState and send on iOS.
+      }
       pause();
     }
     resume();
@@ -119,6 +124,7 @@ export function followSession({ open, report, end, dismiss }) {
     [document, "visibilitychange", visibility],
     [window, "pagehide", hide],
     [window, "pageshow", show],
+    [window, "focus", () => { if (!document.hidden && away) show(); }],
     [window, "offline", reconnect],
     [window, "online", show],
   ];
