@@ -21,6 +21,8 @@ import {
   Delete,
   CornerDownLeft,
   ArrowLeft,
+  ArrowUp,
+  ArrowDown,
 } from "lucide-react";
 import { followSession } from "./resume.mjs";
 import { post, bindSurface } from "./app.js";
@@ -173,6 +175,8 @@ const keys = [
   ["Tab", "Tab"],
   ["Escape", "Esc"],
   ["ArrowLeft", <ArrowLeft />],
+  ["ArrowUp", <ArrowUp />],
+  ["ArrowDown", <ArrowDown />],
   ["ArrowRight", <ArrowRight />],
 ];
 function Surface({ connected, metrics, toggle }) {
