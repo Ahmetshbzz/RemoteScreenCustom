@@ -327,7 +327,9 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
                 continue
             }
             _ = &mut reader => {
-                send(&mut ws, json!({"error":"Yakalama durdu. Ekran kaydı ve Erişilebilirlik izinlerini kontrol et."})).await?;
+                // A helper exit is recoverable: the phone reconnects and a new
+                // capture starts. Do not end the login session for a restart,
+                // a display that was not ready yet, or a one-off capture stop.
                 break
             }
             _ = timer.tick() => {

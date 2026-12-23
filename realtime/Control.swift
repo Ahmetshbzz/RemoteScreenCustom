@@ -8,11 +8,21 @@ final class Input {
   private let keyboard = Keyboard()
   var dragging: CGPoint?
   func release() {
+    releaseStuckModifiers()
     guard let p = dragging else { return }
     dragging = nil
-    CGEvent(
-      mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: p, mouseButton: .left)?
-      .post(tap: .cghidEventTap)
+    postMouse(.leftMouseUp, at: p, button: .left)
+  }
+  private func postMouse(_ type: CGEventType, at point: CGPoint, button: CGMouseButton) {
+    let source = CGEventSource(stateID: .hidSystemState)
+    guard
+      let event = CGEvent(
+        mouseEventSource: source, mouseType: type, mouseCursorPosition: point, mouseButton: button)
+    else { return }
+    // HID state copies a stuck Control flag onto the click, and macOS then
+    // treats that ordinary tap as a right-click.
+    event.flags = []
+    event.post(tap: .cghidEventTap)
   }
   func handle(_ req: [String: Any]) -> [String: Any] {
     guard CGPreflightScreenCaptureAccess(), AXIsProcessTrusted() else { return ["ok": false] }
@@ -41,11 +51,13 @@ final class Input {
       press(move < 0 ? 123 : 124, abs(move))
       press(51, erase)
       if !text.isEmpty { keyboard.events(for: text) { $0.post(tap: .cghidEventTap) } }
+      releaseStuckModifiers()
     } else if kind == "text" {
       guard let text = req["text"] as? String, text.utf16.count <= 512 else {
         return ["ok": false, "error": "bad text"]
       }
       keyboard.events(for: text) { $0.post(tap: .cghidEventTap) }
+      releaseStuckModifiers()
     } else if kind == "key" {
       let codes: [String: CGKeyCode] = [
         "Backspace": 51, "Enter": 36, "Escape": 53, "Tab": 48, "ArrowLeft": 123, "ArrowRight": 124,
@@ -65,21 +77,16 @@ final class Input {
       let point = CGPoint(
         x: bounds.minX + x * max(0, bounds.width - 1),
         y: bounds.minY + y * max(0, bounds.height - 1))
-      let source = CGEventSource(stateID: .hidSystemState)
       if kind == "tap" {
+        releaseStuckModifiers()
         for type in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
-          CGEvent(
-            mouseEventSource: source, mouseType: type, mouseCursorPosition: point,
-            mouseButton: .left)?
-            .post(tap: .cghidEventTap)
+          postMouse(type, at: point, button: .left)
         }
         if let id = req["tapID"] as? Int { checkFocus(id, at: point) }
       } else if kind == "right" {
+        releaseStuckModifiers()
         for type in [CGEventType.rightMouseDown, .rightMouseUp] {
-          CGEvent(
-            mouseEventSource: source, mouseType: type, mouseCursorPosition: point,
-            mouseButton: .right
-          )?.post(tap: .cghidEventTap)
+          postMouse(type, at: point, button: .right)
         }
       } else if kind == "scroll" {
         let dx = req["dx"] as? Int ?? 0
@@ -87,25 +94,24 @@ final class Input {
         else {
           return ["ok": false, "error": "bad scroll"]
         }
-        CGEvent(
-          mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: point,
-          mouseButton: .left)?.post(tap: .cghidEventTap)
-        CGEvent(
+        let source = CGEventSource(stateID: .hidSystemState)
+        postMouse(.mouseMoved, at: point, button: .left)
+        if let scroll = CGEvent(
           scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2, wheel1: Int32(dy),
           wheel2: Int32(dx),
-          wheel3: 0)?.post(tap: .cghidEventTap)
+          wheel3: 0)
+        {
+          scroll.flags = []
+          scroll.post(tap: .cghidEventTap)
+        }
       } else if kind == "dragStart" {
         release()
         dragging = point
-        CGEvent(
-          mouseEventSource: source, mouseType: .leftMouseDown, mouseCursorPosition: point,
-          mouseButton: .left)?.post(tap: .cghidEventTap)
+        postMouse(.leftMouseDown, at: point, button: .left)
       } else if kind == "dragMove" || kind == "dragEnd" {
         if dragging != nil {
           dragging = point
-          CGEvent(
-            mouseEventSource: source, mouseType: .leftMouseDragged, mouseCursorPosition: point,
-            mouseButton: .left)?.post(tap: .cghidEventTap)
+          postMouse(.leftMouseDragged, at: point, button: .left)
           if kind == "dragEnd" { release() }
         }
       } else {

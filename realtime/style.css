@@ -222,6 +222,7 @@ form [type="submit"] {
   min-height: 0;
   flex: 1;
   background: #030406;
+  touch-action: none;
 }
 #screen {
   width: 100%;

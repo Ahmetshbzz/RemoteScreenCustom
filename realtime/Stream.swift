@@ -207,15 +207,27 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
       exit(transferClipboard(op) ? 0 : 2)
     }
     let bench = CommandLine.arguments.contains("--bench")
-    guard CGPreflightScreenCaptureAccess(), bench || AXIsProcessTrusted() else {
+    // After login the display and TCC grants can lag the panel for a few seconds.
+    var ready = CGPreflightScreenCaptureAccess() && (bench || AXIsProcessTrusted())
+    var permissionWaits = 0
+    while !ready && permissionWaits < 40 {
+      try await Task.sleep(for: .milliseconds(500))
+      ready = CGPreflightScreenCaptureAccess() && (bench || AXIsProcessTrusted())
+      permissionWaits += 1
+    }
+    guard ready else {
       fputs("Screen Recording / Accessibility permission required\n", stderr)
       exit(2)
     }
-    let content = try await SCShareableContent.excludingDesktopWindows(
-      false, onScreenWindowsOnly: true)
-    guard let display = content.displays.first(where: { $0.displayID == CGMainDisplayID() }) else {
-      exit(3)
+    var display: SCDisplay?
+    for _ in 0..<20 {
+      let content = try await SCShareableContent.excludingDesktopWindows(
+        false, onScreenWindowsOnly: true)
+      display = content.displays.first(where: { $0.displayID == CGMainDisplayID() })
+      if display != nil { break }
+      try await Task.sleep(for: .milliseconds(500))
     }
+    guard let display else { exit(3) }
     let capture = Capture(display)
     try await capture.configure(5)
     if bench {
@@ -241,6 +253,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
     }
     defer { watcher.cancel() }
     let input = Input()
+    releaseStuckModifiers()
     defer { input.release() }
     while let line = await Task.detached(operation: { readLine() }).value {
       if line == "release" {

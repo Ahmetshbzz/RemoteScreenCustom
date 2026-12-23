@@ -154,7 +154,9 @@ async fn login(State(app): State<App>, Json(data): Json<Value>) -> Result<Respon
             return Err(Code::TOO_MANY_REQUESTS);
         }
     }
-    let remember = data["remember"] == true && app.device_file.is_some();
+    // Keep the phone signed in across Safari restarts and server restarts.
+    // Only an explicit logout clears the saved device.
+    let remember = app.device_file.is_some();
     let salt = app.salt;
     let key = tokio::task::spawn_blocking(move || {
         hash(data["password"].as_str().unwrap_or_default(), &salt)

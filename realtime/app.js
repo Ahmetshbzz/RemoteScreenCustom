@@ -103,6 +103,7 @@ export function bindSurface() {
     screenBox.naturalWidth = screenBox.naturalHeight = 0;
     pointers.clear();
     pinch = gesture = null;
+    touchPairState = null;
     blockSingle = false;
     fields = [];
     trustedTap = -Infinity;
@@ -485,7 +486,8 @@ export function bindSurface() {
     control.onmessage = async (e) => {
       const m = JSON.parse(e.data);
       if (closed) return;
-      if (m.error) return fail(m.error);
+      if (m.error)
+        return fail(m.error, String(m.error).includes("Yakalama durdu"));
       if (typeof m.dictation === "boolean") {
         if (!suspended && !document.hidden)
           window.dispatchEvent(
@@ -732,9 +734,26 @@ export function bindSurface() {
   let restoreZoom,
     zoomScale = 1,
     pinch = null,
-    blockSingle = false;
+    blockSingle = false,
+    touchPairState = null;
   const pointers = new Map();
+  function pairFromTouches(list) {
+    if (!list || list.length < 2) return null;
+    const a = list[0],
+      b = list[1];
+    return {
+      distance: Math.max(
+        1,
+        Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY),
+      ),
+      mid: {
+        clientX: (a.clientX + b.clientX) / 2,
+        clientY: (a.clientY + b.clientY) / 2,
+      },
+    };
+  }
   function pair() {
+    if (touchPairState) return touchPairState;
     const [a, b] = [...pointers.values()];
     return a && b
       ? {
@@ -808,20 +827,29 @@ export function bindSurface() {
   function updatePinch(finish = false) {
     const p = pair(),
       g = pinch;
-    if (!p || !g?.anchor || pointers.size !== 2) return;
+    if (!p || !g?.anchor || (!touchPairState && pointers.size !== 2)) return;
     const dx = p.mid.clientX - g.start.clientX,
       dy = p.mid.clientY - g.start.clientY;
     const spread = Math.abs(p.distance - g.distance);
-    // Pointer events arrive one finger at a time. Wait for the other finger
-    // before classifying a parallel swipe as a change of scale.
+    // Pointer moves arrive one finger at a time. Touch moves already contain
+    // both fingers, so only the pointer path waits for the second finger.
     if (!g.kind) {
-      const [a, b] = [...pointers.values()].map((v, i) =>
-        Math.hypot(v.x - g.first[i].x, v.y - g.first[i].y),
-      );
-      if (Math.max(a, b) > 7) g.moved = true;
-      if (Math.min(a, b) < 2 && !finish) return;
-      if (spread >= 8 && spread > Math.hypot(dx, dy) * 1.25) g.kind = "pinch";
-      else if (Math.hypot(dx, dy) >= 8) {
+      if (Math.hypot(dx, dy) > 7 || spread > 7) g.moved = true;
+      if (!touchPairState && !finish) {
+        const moved = [...pointers.values()].map((v, i) =>
+          g.first[i]
+            ? Math.hypot(v.x - g.first[i].x, v.y - g.first[i].y)
+            : 0,
+        );
+        if (moved.length < 2 || Math.min(...moved) < 2) return;
+      }
+      const travel = Math.hypot(dx, dy);
+      // A two-finger swipe on a phone almost always changes finger spacing a
+      // little. Wait until the gesture is clear, and scroll unless the fingers
+      // are plainly opening or closing.
+      if (travel < 16 && spread < 20) return;
+      if (spread >= 20 && spread > travel * 1.6) g.kind = "pinch";
+      else if (travel >= 16) {
         g.horizontal = Math.abs(dx) > Math.abs(dy);
         g.kind = g.horizontal ? prefs.horizontal : prefs.vertical;
       } else return;
@@ -937,6 +965,10 @@ export function bindSurface() {
   $("screen").addEventListener("pointermove", (e) => {
     if (!pointers.has(e.pointerId)) return;
     pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (touchPairState) {
+      e.preventDefault();
+      return;
+    }
     if (pointers.size >= 2) {
       updatePinch();
       e.preventDefault();
@@ -976,9 +1008,52 @@ export function bindSurface() {
   function cancelAll() {
     finishDrag(gesture);
     gesture = pinch = null;
+    touchPairState = null;
     pointers.clear();
     blockSingle = false;
   }
+  function finishTouchPinch(e) {
+    if (!touchPairState && !pinch) return;
+    if (pinch) {
+      updatePinch(true);
+      if (
+        mode === "right" &&
+        !pinch.kind &&
+        !pinch.moved &&
+        performance.now() - pinch.started < 350 &&
+        pinch.anchor
+      ) {
+        send({ kind: "right", ...pinch.anchor });
+        fieldChanged();
+      }
+    }
+    touchPairState = null;
+    pinch = null;
+    if (!e.touches.length) blockSingle = false;
+  }
+  $("viewport").addEventListener(
+    "touchstart",
+    (e) => {
+      if (e.touches.length < 2) return;
+      touchPairState = pairFromTouches(e.touches);
+      if (!pinch) beginPinch();
+      e.preventDefault();
+    },
+    { passive: false },
+  );
+  $("viewport").addEventListener(
+    "touchmove",
+    (e) => {
+      if (e.touches.length < 2) return;
+      touchPairState = pairFromTouches(e.touches);
+      if (!pinch) beginPinch();
+      updatePinch();
+      e.preventDefault();
+    },
+    { passive: false },
+  );
+  $("viewport").addEventListener("touchend", finishTouchPinch);
+  $("viewport").addEventListener("touchcancel", finishTouchPinch);
   globalThis.addEventListener?.("blur", cancelAll);
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) cancelAll();
@@ -990,6 +1065,7 @@ export function bindSurface() {
       finishDrag(gesture);
       gesture = null;
     }
+    if (touchPairState) return;
     if (pointers.size < 2) pinch = null;
     if (!pointers.size) blockSingle = false;
   }
@@ -999,10 +1075,16 @@ export function bindSurface() {
     refocus();
     const g = gesture;
     const blocked = blockSingle || pointers.size >= 2;
-    if (pinch && pointers.size === 2 && pointers.has(e.pointerId)) {
+    if (
+      !touchPairState &&
+      pinch &&
+      pointers.size === 2 &&
+      pointers.has(e.pointerId)
+    ) {
       pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
       updatePinch(true);
       if (
+        mode === "right" &&
         !pinch.kind &&
         !pinch.moved &&
         performance.now() - pinch.started < 350 &&
@@ -1013,6 +1095,7 @@ export function bindSurface() {
       }
     }
     pointers.delete(e.pointerId);
+    if (touchPairState) return;
     if (pointers.size < 2) pinch = null;
     if (!pointers.size) blockSingle = false;
     if (blocked) {
@@ -1070,7 +1153,7 @@ export function bindSurface() {
     }
   });
   for (const event of ["gesturestart", "gesturechange", "gestureend"]) {
-    $("screen").addEventListener(event, (e) => e.preventDefault(), {
+    $("viewport").addEventListener(event, (e) => e.preventDefault(), {
       passive: false,
     });
   }

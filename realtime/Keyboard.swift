@@ -47,11 +47,23 @@ final class Keyboard {
     }
   }
 
+  private func shiftEvent(down: Bool) -> CGEvent? {
+    guard let event = CGEvent(keyboardEventSource: nil, virtualKey: 56, keyDown: down) else {
+      return nil
+    }
+    event.flags = down ? .maskShift : []
+    return event
+  }
+
   func events(for text: String, emit: (CGEvent) -> Void) {
     refreshLayout()
     for scalar in text.unicodeScalars {
       let stroke = strokes[scalar] ?? Stroke(code: 0, flags: [])
       var units = Array(String(scalar).utf16)
+      let shifted = stroke.flags.contains(.maskShift)
+      // A letter posted with the Shift flag can leave Shift down. Hold and
+      // release the Shift key around that letter instead.
+      if shifted, let down = shiftEvent(down: true) { emit(down) }
       for down in [true, false] {
         guard let event = CGEvent(keyboardEventSource: nil, virtualKey: stroke.code, keyDown: down)
         else { continue }
@@ -59,6 +71,7 @@ final class Keyboard {
         event.keyboardSetUnicodeString(stringLength: units.count, unicodeString: &units)
         emit(event)
       }
+      if shifted, let up = shiftEvent(down: false) { emit(up) }
     }
   }
 }

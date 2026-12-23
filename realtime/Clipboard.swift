@@ -64,34 +64,46 @@ import ApplicationServices
   return true
 }
 
+// Posting a key with Command/Control/Shift flags can leave that modifier down.
+// A stuck Control turns the next ordinary tap into a macOS right-click.
+func releaseStuckModifiers() {
+  let modifiers: [CGKeyCode] = [54, 55, 56, 58, 59, 60, 61, 62]
+  for key in modifiers {
+    let down =
+      CGEventSource.keyState(.hidSystemState, key: key)
+      || CGEventSource.keyState(.combinedSessionState, key: key)
+    guard down,
+      let up = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: false)
+    else { continue }
+    up.flags = []
+    up.post(tap: .cghidEventTap)
+  }
+}
+
 func shortcut(_ action: String) -> Bool {
-  let keys: [String: (CGKeyCode, CGEventFlags)] = [
-    "copy": (8, .maskCommand), "paste": (9, .maskCommand),
-    "selectAll": (0, .maskCommand), "undo": (6, .maskCommand),
-    "back": (33, .maskCommand), "forward": (30, .maskCommand),
-    "left": (123, .maskControl), "right": (124, .maskControl),
-    "mission": (126, .maskControl), "windows": (125, .maskControl),
+  let keys: [String: (CGKeyCode, CGKeyCode, CGEventFlags)] = [
+    "copy": (8, 55, .maskCommand), "paste": (9, 55, .maskCommand),
+    "selectAll": (0, 55, .maskCommand), "undo": (6, 55, .maskCommand),
+    "back": (33, 55, .maskCommand), "forward": (30, 55, .maskCommand),
+    "left": (123, 59, .maskControl), "right": (124, 59, .maskControl),
+    "mission": (126, 59, .maskControl), "windows": (125, 59, .maskControl),
   ]
-  guard let (key, flags) = keys[action] else { return false }
-  if action == "paste" || action == "copy" {
-    // Send the complete modifier sequence for apps that track Command separately.
-    let source = CGEventSource(stateID: .combinedSessionState)
-    guard let cmdDown = CGEvent(keyboardEventSource: source, virtualKey: 55, keyDown: true),
-      let vDown = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: true),
-      let vUp = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: false),
-      let cmdUp = CGEvent(keyboardEventSource: source, virtualKey: 55, keyDown: false)
-    else { return false }
-    for event in [cmdDown, vDown, vUp, cmdUp] {
-      event.flags = event === cmdUp ? [] : .maskCommand
-      event.post(tap: .cghidEventTap)
-    }
-    return true
+  guard let (key, modifier, flags) = keys[action] else { return false }
+  // Press and release the modifier itself. Flag-only events leave Control down,
+  // and the next tap then opens a context menu.
+  let source = CGEventSource(stateID: .hidSystemState)
+  guard let modDown = CGEvent(keyboardEventSource: source, virtualKey: modifier, keyDown: true),
+    let keyDown = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: true),
+    let keyUp = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: false),
+    let modUp = CGEvent(keyboardEventSource: source, virtualKey: modifier, keyDown: false)
+  else { return false }
+  modDown.flags = flags
+  keyDown.flags = flags
+  keyUp.flags = flags
+  modUp.flags = []
+  for event in [modDown, keyDown, keyUp, modUp] {
+    event.post(tap: .cghidEventTap)
   }
-  for down in [true, false] {
-    guard let e = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: down)
-    else { return false }
-    e.flags = flags
-    e.post(tap: .cghidEventTap)
-  }
+  releaseStuckModifiers()
   return true
 }

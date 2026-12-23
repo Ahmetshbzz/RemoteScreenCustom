@@ -318,7 +318,37 @@ for (const [dx, dy] of [
     { kind: "scroll", x: 0.425, y: 0.4, dx: dx * 1.8, dy: dy * 1.8 },
   ]);
 }
+assert.equal(swipe(0, 0).length, 0);
+// iPhone Safari can move the second finger without a matching pointermove.
+sends = [];
+const touch = (x1, y1, x2, y2) => ({
+  touches: [
+    { clientX: x1, clientY: y1 },
+    { clientX: x2, clientY: y2 },
+  ],
+  preventDefault() {},
+});
+elem("viewport").listeners.touchstart(touch(140, 150, 240, 150));
+elem("viewport").listeners.touchmove(touch(140, 90, 240, 90));
+assert.equal(sends[0]?.kind, "scroll");
+assert.ok(sends[0].dy < 0);
+elem("viewport").listeners.touchcancel({ touches: [], preventDefault() {} });
+sends = [];
+elem("viewport").listeners.touchstart(touch(140, 150, 240, 150));
+elem("viewport").listeners.touchmove(touch(200, 150, 300, 150));
+assert.equal(sends[0]?.kind, "scroll");
+assert.ok(sends[0].dx > 0);
+elem("viewport").listeners.touchcancel({ touches: [], preventDefault() {} });
+// Finger spacing can drift during a swipe. That should still scroll.
+sends = [];
+elem("viewport").listeners.touchstart(touch(140, 150, 240, 150));
+elem("viewport").listeners.touchmove(touch(132, 100, 252, 104));
+assert.equal(sends[0]?.kind, "scroll");
+assert.equal(vm.runInContext("zoomScale", sandbox), 1);
+elem("viewport").listeners.touchcancel({ touches: [], preventDefault() {} });
+vm.runInContext('mode="right"', sandbox);
 assert.equal(swipe(0, 0)[0].kind, "right");
+vm.runInContext('mode="tap"', sandbox);
 vm.runInContext(
   'preference("horizontal","spaces"); preference("vertical","windows")',
   sandbox,
