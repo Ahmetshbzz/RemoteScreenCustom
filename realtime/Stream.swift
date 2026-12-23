@@ -192,27 +192,6 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
     }
   }
 }
-// Opt-in for a virtual Mac. Never persist a display change across logout.
-@MainActor func setHiDPI() async throws {
-  let id = CGMainDisplayID()
-  guard let current = CGDisplayCopyDisplayMode(id), current.pixelWidth < 1920,
-    let modes = CGDisplayCopyAllDisplayModes(
-      id, [kCGDisplayShowDuplicateLowResolutionModes: true] as CFDictionary) as? [CGDisplayMode],
-    let mode = modes.first(where: {
-      $0.pixelWidth == 1920 && $0.pixelHeight == 1200 && $0.width == 960
-        && $0.isUsableForDesktopGUI()
-    })
-  else { return }
-  var config: CGDisplayConfigRef?
-  guard CGBeginDisplayConfiguration(&config) == .success else { return }
-  guard CGConfigureDisplayWithDisplayMode(config, id, mode, nil) == .success else {
-    CGCancelDisplayConfiguration(config)
-    return
-  }
-  if CGCompleteDisplayConfiguration(config, .forSession) == .success {
-    try await Task.sleep(for: .milliseconds(400))
-  }
-}
 @main struct Main {
   static func main() async {
     do { try await run() } catch {
@@ -230,7 +209,6 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
       fputs("Screen Recording / Accessibility permission required\n", stderr)
       exit(2)
     }
-    if CommandLine.arguments.contains("--hidpi") { try await setHiDPI() }
     let content = try await SCShareableContent.excludingDesktopWindows(
       false, onScreenWindowsOnly: true)
     guard let display = content.displays.first(where: { $0.displayID == CGMainDisplayID() }) else {
@@ -243,6 +221,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
       try await capture.stream.stopCapture()
       return
     }
+    watchFields()
     let input = Input()
     defer { input.release() }
     while let line = await Task.detached(operation: { readLine() }).value {

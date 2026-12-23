@@ -25,8 +25,14 @@ import ApplicationServices
     return true
   }
   guard operation == "--paste",
+    let target = NSWorkspace.shared.frontmostApplication?.processIdentifier,
     writePlainText(FileHandle.standardInput.readDataToEndOfFile(), to: .general)
   else { return false }
+  // Give the pasteboard server time to publish the new item before ⌘V.
+  let change = NSPasteboard.general.changeCount
+  Thread.sleep(forTimeInterval: 0.045)
+  guard target == NSWorkspace.shared.frontmostApplication?.processIdentifier,
+    change == NSPasteboard.general.changeCount else { return false }
   return shortcut("paste")
 }
 
@@ -39,6 +45,20 @@ func shortcut(_ action: String) -> Bool {
     "mission": (126, .maskControl), "windows": (125, .maskControl),
   ]
   guard let (key, flags) = keys[action] else { return false }
+  if action == "paste" {
+    // Send the complete modifier sequence for apps that track Command separately.
+    let source = CGEventSource(stateID: .combinedSessionState)
+    guard let cmdDown = CGEvent(keyboardEventSource: source, virtualKey: 55, keyDown: true),
+      let vDown = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: true),
+      let vUp = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: false),
+      let cmdUp = CGEvent(keyboardEventSource: source, virtualKey: 55, keyDown: false)
+    else { return false }
+    for event in [cmdDown, vDown, vUp, cmdUp] {
+      event.flags = event === cmdUp ? [] : .maskCommand
+      event.post(tap: .cghidEventTap)
+    }
+    return true
+  }
   for down in [true, false] {
     guard let e = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: down)
     else { return false }

@@ -16,11 +16,14 @@ export default function Tools({ surface, closeStats }) {
     [msg, setMsg] = useState(""),
     [busy, setBusy] = useState(false);
   const request = useRef(null);
+  const manual = useRef(null);
+  const [expanded, expand] = useState(false);
   const close = () => {
     request.current?.abort();
     request.current = null;
     setBusy(false);
     setMsg("");
+    expand(false);
     show(false);
   };
   useEffect(() => {
@@ -35,7 +38,7 @@ export default function Tools({ surface, closeStats }) {
       request.current?.abort();
     };
   }, []);
-  async function transfer(operation) {
+  async function transfer(operation, supplied) {
     if (request.current) return;
     const abort = (request.current = new AbortController());
     const { signal } = abort;
@@ -43,14 +46,33 @@ export default function Tools({ surface, closeStats }) {
     setMsg("");
     try {
       if (operation === "paste") {
-        const text = await navigator.clipboard.readText();
+        let text = supplied;
+        if (text === undefined) {
+          try {
+            text = await navigator.clipboard.readText();
+          } catch {
+            if (!signal.aborted) {
+              expand(true);
+              setMsg(
+                "Safari panoyu okuyamadı. Aşağıdaki alana basılı tutup Yapıştır’ı seç.",
+              );
+            }
+            return;
+          }
+        }
         if (signal.aborted || document.hidden) return;
         if (!text || new Blob([text]).size > 16384) {
+          expand(true);
           setMsg("En fazla 16 KB düz metin kopyala.");
           return;
         }
         await post("clipboard", { operation, text }, signal);
-        if (!signal.aborted) setMsg("Mac’e yapıştırma komutu gönderildi.");
+        if (!signal.aborted) {
+          expand(false);
+          setMsg(
+            "⌘V gönderildi. Metin görünmediyse Elle aktar ile doğrudan yazabilirsin.",
+          );
+        }
       } else {
         // Safari requires write() inside the original activation. Resolve data later.
         if (!navigator.clipboard?.write || !window.ClipboardItem) throw Error();
@@ -66,8 +88,14 @@ export default function Tools({ surface, closeStats }) {
         if (!signal.aborted) setMsg("iPhone panosuna kopyalandı.");
       }
     } catch {
-      if (!signal.aborted)
-        setMsg("Düz metin, bağlantı ve pano iznini kontrol et.");
+      if (!signal.aborted) {
+        if (operation === "paste") expand(true);
+        setMsg(
+          operation === "paste"
+            ? "Mac’e aktarılamadı. Bağlantıyı kontrol et veya doğrudan yaz."
+            : "Düz metin, bağlantı ve pano iznini kontrol et.",
+        );
+      }
     } finally {
       if (request.current === abort) {
         request.current = null;
@@ -117,6 +145,53 @@ export default function Tools({ surface, closeStats }) {
               {msg ||
                 "Düz metin · En fazla 16 KB. Yapıştırma Mac panosunu değiştirir."}
             </p>
+            <button
+              className="manualToggle"
+              aria-expanded={expanded}
+              onClick={() => expand(!expanded)}
+            >
+              {expanded ? "Elle aktarımı kapat" : "Elle aktar"}
+            </button>
+            {expanded && (
+              <div className="manualPaste">
+                <textarea
+                  ref={manual}
+                  rows={2}
+                  autoComplete="off"
+                  autoCorrect="off"
+                  autoCapitalize="off"
+                  spellCheck={false}
+                  aria-label="Telefondan aktarılacak metin"
+                  placeholder="Basılı tut ve Yapıştır’ı seç"
+                />
+                <div className="clipActions">
+                  <button
+                    disabled={busy}
+                    onClick={() => transfer("paste", manual.current.value)}
+                  >
+                    ⌘V ile yapıştır
+                  </button>
+                  <button
+                    disabled={busy}
+                    onClick={() => {
+                      const text = manual.current.value;
+                      if (
+                        !text ||
+                        text.length > 512 ||
+                        /[\x00-\x1f\x7f]/.test(text)
+                      )
+                        return setMsg(
+                          "Doğrudan yazma için en fazla 512 karakterlik tek satır kullan.",
+                        );
+                      if (surface.current.typeText(text)) close();
+                      else setMsg("Bağlantı hazır değil.");
+                    }}
+                  >
+                    Doğrudan yaz
+                  </button>
+                </div>
+              </div>
+            )}
             <div className="shortcuts">
               {[
                 [Scan, "selectAll", "Tümünü seç"],

@@ -79,7 +79,7 @@ vm.runInContext(
   fs
     .readFileSync("app.js", "utf8")
     .split(/export function bindSurface\(\)\s*\{/)[1]
-    .split(/return \{\s*open, prefs, preference, shortcut\s*\}/)[0] +
+    .split(/return \{\s*open, prefs, preference, shortcut, typeText\s*\}/)[0] +
     "\nsend=(data)=>globalThis.capture(data);",
   sandbox,
 );
@@ -328,3 +328,16 @@ assert.deepEqual(swipe(0, -66), [{ kind: "shortcut", key: "mission" }]);
 console.log(
   "PASS: two-finger horizontal/vertical scroll, secondary click, Spaces and Mission Control",
 );
+
+sends = [];
+text.focus = () => (sandbox.document.activeElement = text);
+vm.runInContext('fields = [[0.35,0.35,0.3,0.3,1]]; fieldsAt=performance.now();', sandbox);
+fire("pointerdown", 80, 80);
+fire("pointerup", 80, 80);
+assert.equal(elem("typing").hidden, true);
+fire("pointerdown", 220, 175);
+fire("pointerup", 220, 175);
+assert.equal(elem("typing").hidden, false);
+assert.equal(sandbox.document.activeElement, text);
+assert.ok(sends.at(-1).tapID);
+console.log("PASS: touch focuses a mapped text field, not an unrelated target");

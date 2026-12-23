@@ -29,7 +29,15 @@ export function bindSurface() {
       $("feedback").textContent = "";
     }, 4000);
   }
-  let live;
+  let live,
+    fields = [],
+    fieldsAt = 0,
+    tapID = 0,
+    tappedAt = 0;
+  function focusField(type) {
+    if (type === 2 && !privateMode) $("privacy").onclick();
+    if (!keyboardOpen()) toggleTyping(true);
+  }
   const player = $("player"),
     canvas = $("canvas"),
     screenBox = $("screen");
@@ -45,7 +53,7 @@ export function bindSurface() {
     fitKeyboardFrame();
   }
   function send(data) {
-    return live?.input(data);
+    return live ? live.input(data) : false;
   }
   const prefs = {
     horizontal: "scroll",
@@ -87,6 +95,8 @@ export function bindSurface() {
     pointers.clear();
     pinch = gesture = null;
     blockSingle = false;
+    fields = [];
+    tapID++;
     restoreZoom = undefined;
     zoomScale = 1;
     screenBox.style.width = screenBox.style.height = "";
@@ -225,6 +235,7 @@ export function bindSurface() {
         return fail("Giriş kuyruğu doldu");
       }
       route.send(JSON.stringify(data));
+      return true;
     }
     function presented(display) {
       if (!frames) {
@@ -440,6 +451,20 @@ export function bindSurface() {
       const m = JSON.parse(e.data);
       if (closed) return;
       if (m.error) return fail(m.error);
+      if (m.fields) {
+        fields = m.fields;
+        fieldsAt = performance.now();
+        return;
+      }
+      if (
+        m.fieldTap === tapID &&
+        performance.now() - tappedAt < 900 &&
+        !document.hidden &&
+        !suspended
+      ) {
+        focusField(m.fieldType);
+        return;
+      }
       if (m.ice) {
         try {
           await start(m.ice);
@@ -587,6 +612,8 @@ export function bindSurface() {
     function suspend() {
       if (closed || !frames || control.readyState !== 1) return false;
       suspended = true;
+      fields = [];
+      tapID++;
       if (keyboardOpen()) toggleTyping(false);
       signal({ suspend: true });
       return true;
@@ -947,8 +974,18 @@ export function bindSurface() {
       send({ kind: "dragStart", ...g.point });
       send({ kind: "dragEnd", ...end });
     } else if (distance < SWIPE_THRESHOLD) {
-      send({ kind: g.mode, ...end });
+      const tap = g.mode === "tap" && g.type === "touch";
+      tapID++;
+      tappedAt = performance.now();
+      const sent = send({ kind: g.mode, ...end, ...(tap ? { tapID } : {}) });
       fieldChanged();
+      if (tap && sent && tappedAt - fieldsAt < 1800) {
+        const match = fields.find(
+          ([x, y, w, h]) =>
+            end.x >= x && end.x <= x + w && end.y >= y && end.y <= y + h,
+        );
+        if (match) focusField(match[4]);
+      }
     }
   });
   for (const event of ["gesturestart", "gesturechange", "gestureend"]) {
@@ -1064,6 +1101,7 @@ export function bindSurface() {
       editor.focus({ preventScroll: true });
   }
   function toggleTyping(visible) {
+    if (!visible) tapID++;
     clearTimeout(blurTimer);
     $("typing").hidden = !visible;
     document.body.classList.toggle("typing-open", visible);
@@ -1312,5 +1350,8 @@ export function bindSurface() {
   });
 
   if (globalThis.visualViewport) syncVisualViewport();
-  return { open, prefs, preference, shortcut };
+  function typeText(text) {
+    return send({ kind: "text", text }) === true;
+  }
+  return { open, prefs, preference, shortcut, typeText };
 }

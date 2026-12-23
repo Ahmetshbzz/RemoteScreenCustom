@@ -649,3 +649,31 @@ form [type="submit"] {
     flex-direction: column;
   }
 }
+.manualToggle {
+  color: var(--accent);
+  font-size: 13px;
+  padding: 0;
+  min-height: 38px;
+}
+.manualPaste {
+  margin-bottom: 10px;
+}
+.manualPaste textarea {
+  width: 100%;
+  font-size: 16px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  -webkit-user-select: text;
+}
+.checking {
+  margin: auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--muted);
+  font-size: 14px;
+}
+.checking svg {
+  color: var(--accent);
+}

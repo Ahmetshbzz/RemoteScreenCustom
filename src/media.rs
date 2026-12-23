@@ -269,14 +269,14 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
         .join("../capture");
     let mut helper = Command::new(path);
     helper.env_clear();
-    if std::env::var("RS_HIDPI").as_deref() == Ok("1") {
-        helper.arg("--hidpi");
-    }
     let mut child = helper
+        .stderr(Stdio::piped())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .kill_on_drop(true)
         .spawn()?;
+    let mut events =
+        tokio::io::AsyncBufReadExt::lines(tokio::io::BufReader::new(child.stderr.take().unwrap()));
     let mut input = child.stdin.take().unwrap();
     let paused = std::sync::atomic::AtomicBool::new(false);
     let reader = read_frames(child.stdout.take().unwrap(), s, &paused);
@@ -294,6 +294,15 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
     let mut timer = tokio::time::interval(Duration::from_millis(250));
     loop {
         let v = tokio::select! {
+            Ok(Some(line)) = events.next_line() => {
+                if let Some(payload)=line.strip_prefix("fields:")
+                    && !paused.load(std::sync::atomic::Ordering::Relaxed)
+                    && let Ok(value)=serde_json::from_str::<Value>(payload)
+                    && (value["fields"].is_array() || value["fieldTap"].is_number()) {
+                    send(&mut ws,value).await?;
+                }
+                continue
+            }
             _ = &mut reader => {
                 send(&mut ws, json!({"error":"Yakalama durdu. Ekran kaydı ve Erişilebilirlik izinlerini kontrol et."})).await?;
                 break

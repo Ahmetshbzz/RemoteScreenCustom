@@ -127,7 +127,7 @@ function Performance({ data, visible, dismiss }) {
       <label className="quality">
         Görüntü
         <select id="quality" defaultValue="auto">
-          <option value="auto">Otomatik · 1920×1200</option>
+          <option value="auto">Otomatik · En çok 1920×1200</option>
           <option value="5">1920×1200</option>
           <option value="4">1600×1000</option>
           <option value="3">1280×800</option>
@@ -230,18 +230,31 @@ function Surface({ connected, metrics, toggle }) {
 const Controls = React.memo(Surface);
 function App() {
   const surface = useRef(null);
-  const [connected, setConnected] = useState(false),
+  const [connected, setConnected] = useState(null),
     [message, setMessage] = useState(""),
     [metrics, setMetrics] = useState(false),
     [data, report] = useState(null);
   const toggle = React.useCallback(() => setMetrics((x) => !x), []);
   useLayoutEffect(() => {
     surface.current = bindSurface();
-    fetch("/api/status", { cache: "no-store" })
-      .then((r) => {
-        if (r.ok) setConnected(true);
-      })
-      .catch(() => {});
+    let retry;
+    async function verify() {
+      try {
+        const r = await fetch("/api/status", {
+          cache: "no-store",
+          signal: AbortSignal.timeout(6000),
+        });
+        if (r.ok || r.status === 401) {
+          setMessage("");
+          setConnected(r.ok);
+          return;
+        }
+      } catch {}
+      setMessage("Bağlantı bekleniyor…");
+      retry = setTimeout(verify, 1500);
+    }
+    verify();
+    return () => clearTimeout(retry);
   }, []);
   function end(error = "") {
     setConnected(false);
@@ -286,7 +299,13 @@ function App() {
         )}
       </header>
       <main>
-        {!connected && (
+        {connected === null && (
+          <div className="checking" role="status">
+            <Monitor size={24} />
+            {message || "Oturum kontrol ediliyor…"}
+          </div>
+        )}
+        {connected === false && (
           <Login message={message} onSuccess={() => setConnected(true)} />
         )}
         <Controls connected={connected} metrics={metrics} toggle={toggle} />

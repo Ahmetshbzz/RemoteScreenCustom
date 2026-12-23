@@ -73,6 +73,7 @@ final class Input {
             mouseButton: .left)?
             .post(tap: .cghidEventTap)
         }
+        if let id = req["tapID"] as? Int { checkFocus(id, at: point) }
       } else if kind == "right" {
         for type in [CGEventType.rightMouseDown, .rightMouseUp] {
           CGEvent(
