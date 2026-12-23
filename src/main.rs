@@ -46,6 +46,7 @@ struct Session {
     video: Arc<Semaphore>,
     mic: Arc<Semaphore>,
     clipboard: Semaphore,
+    refresh: tokio::sync::Notify,
     frames: watch::Sender<Option<Frame>>,
 }
 impl Session {
@@ -60,6 +61,7 @@ impl Session {
             video: Arc::new(Semaphore::new(1)),
             mic: Arc::new(Semaphore::new(1)),
             clipboard: Semaphore::new(1),
+            refresh: tokio::sync::Notify::new(),
             frames: watch::channel(None).0,
         }
     }

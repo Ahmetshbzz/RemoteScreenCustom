@@ -68,8 +68,22 @@ struct Continuity {
     last: u64,
     waiting: bool,
     skipped: u64,
+    requested: Option<Instant>,
 }
 impl Continuity {
+    // Ask for one recovery frame immediately on a gap. Bound repeated requests
+    // while the encoder is still producing the first one.
+    fn refresh_due(&mut self, now: Instant) -> bool {
+        if !self.waiting
+            || self
+                .requested
+                .is_some_and(|t| now.duration_since(t) < Duration::from_millis(350))
+        {
+            return false;
+        }
+        self.requested = Some(now);
+        true
+    }
     fn accept(&mut self, f: &Frame) -> bool {
         if self.last == 0 || self.last + 1 != f.seq {
             if self.last > 0 {
@@ -96,7 +110,13 @@ pub async fn fallback(mut ws: WebSocket, s: &Session) -> Result<()> {
                 let Some(f) = frames.borrow_and_update().clone() else {return Ok(())};
                 if c.accept(&f) {
                     timeout(Duration::from_millis(300), ws.send(Message::Binary(f.data))).await??;
+                } else if c.refresh_due(Instant::now()){
+                    s.refresh.notify_one();
                 }
+            }
+            // A static desktop may not produce another frame after a gap.
+            _ = tokio::time::sleep(Duration::from_millis(350)), if c.waiting => {
+                if c.refresh_due(Instant::now()) { s.refresh.notify_one(); }
             }
             msg = ws.recv() => if !matches!(msg, Some(Ok(Message::Pong(_)))) {return Ok(())}
         }
@@ -132,8 +152,8 @@ impl RtpClock {
 }
 async fn rtc(
     offer: Value,
-    ice: &[RTCIceServer],
-    s: &Session,
+    ice: Vec<RTCIceServer>,
+    mut frames: watch::Receiver<Option<Frame>>,
     tx: mpsc::Sender<Value>,
     commands: mpsc::Sender<Bytes>,
 ) -> Result<()> {
@@ -160,7 +180,7 @@ async fn rtc(
         .build();
     let peer = Peer(Arc::new(
         api.new_peer_connection(RTCConfiguration {
-            ice_servers: ice.to_vec(),
+            ice_servers: ice,
             ..Default::default()
         })
         .await?,
@@ -193,7 +213,6 @@ async fn rtc(
     let _ = timeout(Duration::from_secs(5), gathered.recv()).await;
     tx.send(json!({"answer":pc.local_description().await}))
         .await?;
-    let mut frames = s.frames.subscribe();
     let mut c = Continuity::default();
     let mut clock = RtpClock {
         previous: None,
@@ -204,7 +223,7 @@ async fn rtc(
     let mut payloader = H264Payloader::default();
     let mut connected = false;
     let mut interval = tokio::time::interval(Duration::from_millis(100));
-    let mut requested = Instant::now() - Duration::from_secs(1);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         tokio::select! {
             _ = interval.tick() => {
@@ -212,10 +231,7 @@ async fn rtc(
                     connected = true;
                     c.waiting = true;
                 }
-                if connected && c.waiting && requested.elapsed().as_millis() > 350 {
-                    tx.send(json!("idr")).await?;
-                    requested = Instant::now();
-                }
+                if matches!(pc.connection_state(),RTCPeerConnectionState::Failed | RTCPeerConnectionState::Closed){break}
             }
             packets = sender.read_rtcp() => {
                 if packets?.0.iter().any(|p| p.as_any().is::<PictureLossIndication>()) {
@@ -224,19 +240,23 @@ async fn rtc(
             }
             _ = frames.changed(), if connected => {
                 let Some(f) = frames.borrow_and_update().clone() else {break};
-                if !c.accept(&f) {continue}
-                let timestamp = clock.stamp(f.pts);
-                let fragments = payloader.payload(1180, &f.data.slice(20..))?;
-                let count = fragments.len();
-                for (index, payload) in fragments.into_iter().enumerate() {
-                    let header = Header {
-                        version: 2, marker: index + 1 == count, sequence_number: sequence,
-                        timestamp, ..Default::default()
-                    };
-                    track.write_rtp(&Packet {header, payload}).await?;
-                    sequence = sequence.wrapping_add(1);
+                if c.accept(&f) {
+                    let timestamp = clock.stamp(f.pts);
+                    let fragments = payloader.payload(1180, &f.data.slice(20..))?;
+                    let count = fragments.len();
+                    for (index, payload) in fragments.into_iter().enumerate() {
+                        let header = Header {
+                            version: 2, marker: index + 1 == count, sequence_number: sequence,
+                            timestamp, ..Default::default()
+                        };
+                        track.write_rtp(&Packet {header, payload}).await?;
+                        sequence = sequence.wrapping_add(1);
+                    }
                 }
             }
+        }
+        if connected && c.refresh_due(Instant::now()) {
+            tx.send(json!("idr")).await?;
         }
     }
     Ok(())
@@ -285,7 +305,10 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
     let mut drag: Option<Instant> = None;
     tokio::pin!(reader);
     let (tx, mut rx) = mpsc::channel(8);
-    let mut stream = None;
+    // Poll packetization and ICE separately from the input loop. Dropping
+    // the JoinSet on logout also cancels a pending offer or RTP write.
+    let mut stream = tokio::task::JoinSet::new();
+    let mut offered = false;
     send(&mut ws, json!({"ice":ice})).await?;
     let mut window = Instant::now();
     let mut count = 0;
@@ -315,8 +338,10 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
                 }
                 continue
             }
-            _ = async {stream.as_mut().unwrap().await}, if stream.is_some() => {
-                stream = None;
+            _ = s.refresh.notified() => {json!({"idr":true})}
+            _ = stream.join_next(), if !stream.is_empty() => {
+                input.write_all(b"release\n").await?;
+                drag=None;
                 send(&mut ws, json!({"fallback":true})).await?;
                 continue
             }
@@ -325,7 +350,7 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
                 else {send(&mut ws,v).await?; continue}
             }
             Some(message) = direct.recv() => {
-                if stream.is_none(){continue}
+                if stream.is_empty(){continue}
                 let v:Value=serde_json::from_slice(&message)?;
                 ensure!(v["kind"].is_string() && v.get("level").is_none() && v.get("idr").is_none());
                 v
@@ -334,14 +359,17 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
                 let Some(Ok(Message::Text(text))) = message else {break};
                 ensure!(s.valid());
                 let v: Value = serde_json::from_str(&text)?;
-                if v["offer"].is_object() && stream.is_none() {
-                    stream = Some(Box::pin(rtc(v["offer"].clone(), ice, s, tx.clone(),commands.clone())));
+                if v["offer"].is_object() {
+                    if !offered {
+                        offered=true;
+                        stream.spawn(rtc(v["offer"].clone(),ice.to_vec(),s.frames.subscribe(),tx.clone(),commands.clone()));
+                    }
                     continue
                 }
                 if v["fallback"] == true {
                     input.write_all(b"release\n").await?;
                     drag=None;
-                    stream = None;
+                    stream.shutdown().await;
                     continue
                 }
                 if let Some(hidden)=v["suspend"].as_bool(){
@@ -374,6 +402,9 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
             continue;
         }
         let line = if v["idr"] == true {
+            if paused.load(std::sync::atomic::Ordering::Relaxed) {
+                continue;
+            }
             "idr".into()
         } else if let Some(level) = v["level"].as_u64() {
             if level > 5 || last_level.elapsed().as_millis() < 250 {
@@ -466,6 +497,18 @@ mod tests {
         f.key = true;
         assert!(c.accept(&f));
         assert_eq!(c.skipped, 4);
+    }
+    #[test]
+    fn keyframe_feedback_is_immediate_and_bounded() {
+        let mut c = Continuity::default();
+        let t = Instant::now();
+        assert!(!c.refresh_due(t));
+        c.waiting = true;
+        assert!(c.refresh_due(t));
+        assert!(!c.refresh_due(t + Duration::from_millis(349)));
+        assert!(c.refresh_due(t + Duration::from_millis(350)));
+        c.waiting = false;
+        assert!(!c.refresh_due(t + Duration::from_secs(1)));
     }
     #[test]
     fn timestamps_follow_source_across_rollover() {
