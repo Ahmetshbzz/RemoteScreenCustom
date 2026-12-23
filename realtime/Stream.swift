@@ -73,6 +73,9 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
   var force = true, hardware = false
   var drops = 0
   var latest: CMSampleBuffer?
+  var lastSubmit = 0.0
+  var frameInterval = 1.0 / 60
+  var pacer: DispatchSourceTimer?
   func refresh() {
     force = true
     if let latest { submit(latest, repeatFrame: true, age: 0) }
@@ -116,10 +119,12 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
     return vt
   }
   func configure(_ level: Int) async throws {
+    // Keep motion at the Mac display rate. Lower levels only shrink the picture.
     let (w, h, fps, rate) = [
-      (768, 480, 24, 1_200_000), (1024, 640, 30, 2_600_000), (1280, 800, 45, 4_500_000),
+      (768, 480, 60, 2_000_000), (1024, 640, 60, 3_500_000), (1280, 800, 60, 5_500_000),
       (1280, 800, 60, 7_000_000), (1600, 1000, 60, 9_500_000), (1920, 1200, 60, 13_000_000),
     ][level]
+    frameInterval = 1.0 / Double(fps)
     let nativeWidth = CGDisplayCopyDisplayMode(display.displayID)?.pixelWidth ?? display.width
     let scale = min(
       Double(min(w, nativeWidth)) / Double(display.width), Double(h) / Double(display.height))
@@ -149,6 +154,22 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
       try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
       try await stream.startCapture()
     }
+    startPacer()
+  }
+  func startPacer() {
+    pacer?.cancel()
+    let timer = DispatchSource.makeTimerSource(queue: queue)
+    timer.schedule(deadline: .now() + frameInterval, repeating: frameInterval, leeway: .milliseconds(2))
+    timer.setEventHandler { [weak self] in
+      guard let self, let latest = self.latest else { return }
+      // ScreenCaptureKit goes quiet when the desktop is still. Repeat the last
+      // frame so the phone keeps receiving a steady 60 fps stream.
+      if now() - self.lastSubmit >= self.frameInterval * 0.85 {
+        self.submit(latest, repeatFrame: true, age: 0)
+      }
+    }
+    timer.resume()
+    pacer = timer
   }
   func stream(_ stream: SCStream, didStopWithError error: Error) { exit(3) }
   func stream(
@@ -173,6 +194,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
     let options = force ? [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary : nil
     force = false
     let start = now()
+    lastSubmit = start
     let code = VTCompressionSessionEncodeFrame(
       session, imageBuffer: image,
       presentationTimeStamp: repeatFrame
