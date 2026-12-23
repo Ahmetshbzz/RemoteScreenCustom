@@ -1,5 +1,6 @@
 use axum::serve::ListenerExt;
 mod clipboard;
+mod device;
 mod media;
 use axum::{
     Json, Router,
@@ -21,6 +22,7 @@ use tokio::sync::{Semaphore, watch};
 use webrtc::ice_transport::ice_server::RTCIceServer;
 type App = Arc<Config>;
 struct Config {
+    device_file: Option<std::path::PathBuf>,
     origin: String,
     cookie: &'static str,
     salt: [u8; 32],
@@ -35,7 +37,8 @@ struct Auth {
     current: Option<Arc<Session>>,
 }
 struct Session {
-    token: String,
+    verifier: [u8; 32],
+    remembered_until: Option<u64>,
     born: Instant,
     active: Mutex<Instant>,
     revoked: watch::Sender<bool>,
@@ -46,8 +49,24 @@ struct Session {
     frames: watch::Sender<Option<Frame>>,
 }
 impl Session {
+    fn new(verifier: [u8; 32], remembered_until: Option<u64>) -> Self {
+        Self {
+            verifier,
+            remembered_until,
+            born: Instant::now(),
+            active: Mutex::new(Instant::now()),
+            revoked: watch::channel(false).0,
+            control: Arc::new(Semaphore::new(1)),
+            video: Arc::new(Semaphore::new(1)),
+            mic: Arc::new(Semaphore::new(1)),
+            clipboard: Semaphore::new(1),
+            frames: watch::channel(None).0,
+        }
+    }
+
     fn valid(&self) -> bool {
         !*self.revoked.borrow()
+            && self.remembered_until.is_none_or(|end| device::now() < end)
             && self.born.elapsed().as_secs() < 14400
             && self.active.lock().unwrap().elapsed().as_secs() < 1800
     }
@@ -73,21 +92,43 @@ fn session(app: &Config, h: &HeaderMap) -> Result<Arc<Session>, Code> {
         .find(|v| v.0 == app.cookie)
         .ok_or(Code::UNAUTHORIZED)?
         .1;
-    app.auth
-        .lock()
-        .unwrap()
+    if token.len() != 64 {
+        return Err(Code::UNAUTHORIZED);
+    }
+    let key = device::verifier(app, token);
+    let mut auth = app.auth.lock().unwrap();
+    let current = auth
         .current
         .clone()
-        .filter(|s| s.valid() && bool::from(s.token.as_bytes().ct_eq(token.as_bytes())))
-        .ok_or(Code::UNAUTHORIZED)
+        .filter(|s| bool::from(s.verifier.ct_eq(&key)) && !*s.revoked.borrow())
+        .ok_or(Code::UNAUTHORIZED)?;
+    if current.valid() {
+        return Ok(current);
+    }
+    let until = current
+        .remembered_until
+        .filter(|end| device::now() < *end)
+        .ok_or(Code::UNAUTHORIZED)?;
+    // Expired media connections are disposable. A valid remembered device
+    // gets a fresh short-lived session, including after a server restart.
+    current.revoked.send_replace(true);
+    let fresh = Arc::new(Session::new(key, Some(until)));
+    auth.current = Some(fresh.clone());
+    Ok(fresh)
 }
-fn cookie(app: &Config, token: &str) -> impl IntoResponse + use<> {
+fn cookie(app: &Config, token: &str, remember: bool) -> impl IntoResponse + use<> {
     let secure = if app.origin.starts_with("https:") {
         "; Secure"
     } else {
         ""
     };
-    let end = if token.is_empty() { "; Max-Age=0" } else { "" };
+    let end = if token.is_empty() {
+        "; Max-Age=0".to_owned()
+    } else if remember {
+        format!("; Max-Age={}", device::LIFETIME)
+    } else {
+        String::new()
+    };
     (
         [(
             "set-cookie",
@@ -111,6 +152,7 @@ async fn login(State(app): State<App>, Json(data): Json<Value>) -> Result<Respon
             return Err(Code::TOO_MANY_REQUESTS);
         }
     }
+    let remember = data["remember"] == true && app.device_file.is_some();
     let salt = app.salt;
     let key = tokio::task::spawn_blocking(move || {
         hash(data["password"].as_str().unwrap_or_default(), &salt)
@@ -127,24 +169,36 @@ async fn login(State(app): State<App>, Json(data): Json<Value>) -> Result<Respon
         .iter()
         .map(|v| format!("{v:02x}"))
         .collect::<String>();
-    if let Some(old) = a.current.replace(Arc::new(Session {
-        token: token.clone(),
-        born: Instant::now(),
-        active: Mutex::new(Instant::now()),
-        revoked: watch::channel(false).0,
-        control: Arc::new(Semaphore::new(1)),
-        video: Arc::new(Semaphore::new(1)),
-        mic: Arc::new(Semaphore::new(1)),
-        clipboard: Semaphore::new(1),
-        frames: watch::channel(None).0,
-    })) {
+    let verifier = device::verifier(&app, &token);
+    let expires = remember.then(|| device::now().saturating_add(device::LIFETIME));
+    if let Some(path) = &app.device_file {
+        if let Some(until) = expires {
+            device::save(path, &verifier, until)
+        } else {
+            device::clear(path)
+        }
+        .map_err(|_| Code::INTERNAL_SERVER_ERROR)?;
+    }
+    if let Some(old) = a.current.replace(Arc::new(Session::new(verifier, expires))) {
         old.revoked.send_replace(true);
     }
-    Ok(cookie(&app, &token).into_response())
+    Ok(cookie(&app, &token, remember).into_response())
 }
 async fn logout(State(app): State<App>, h: HeaderMap) -> Result<Response, Code> {
-    session(&app, &h)?.revoked.send_replace(true);
-    Ok(cookie(&app, "").into_response())
+    let current = session(&app, &h)?;
+    let mut auth = app.auth.lock().unwrap();
+    if auth
+        .current
+        .as_ref()
+        .is_some_and(|s| Arc::ptr_eq(s, &current))
+    {
+        if let Some(path) = &app.device_file {
+            device::clear(path).map_err(|_| Code::INTERNAL_SERVER_ERROR)?;
+        }
+        current.revoked.send_replace(true);
+        auth.current = None;
+    }
+    Ok(cookie(&app, "", false).into_response())
 }
 async fn socket(
     State(app): State<App>,
@@ -286,7 +340,16 @@ async fn main() -> anyhow::Result<()> {
         vec![]
     };
     let (salt, digest) = credentials()?;
+    let device_file = std::env::var_os("RS_AUTH_FILE").map(|mut name| {
+        name.push(".device.secret");
+        std::path::PathBuf::from(name)
+    });
+    let current = device_file
+        .as_deref()
+        .and_then(device::load)
+        .map(|(key, until)| Arc::new(Session::new(key, Some(until))));
     let state = Arc::new(Config {
+        device_file,
         cookie: if external.is_some() {
             "__Host-rs_session"
         } else {
@@ -296,7 +359,10 @@ async fn main() -> anyhow::Result<()> {
         salt,
         hash: digest,
         login: Semaphore::new(1),
-        auth: Mutex::default(),
+        auth: Mutex::new(Auth {
+            current,
+            failures: vec![],
+        }),
         ice,
     });
     let routes = Router::new()
@@ -331,7 +397,13 @@ async fn main() -> anyhow::Result<()> {
         .route(
             "/api/status",
             get(|State(app): State<App>, h: HeaderMap| async move {
-                session(&app, &h).map(|_| Json(json!({"ok":true})))
+                (
+                    [(
+                        "x-remember-device",
+                        if app.device_file.is_some() { "1" } else { "0" },
+                    )],
+                    session(&app, &h).map(|_| Json(json!({"ok":true}))),
+                )
             }),
         )
         .route("/control", get(socket))
@@ -373,6 +445,7 @@ mod tests {
                 cookie: "__Host-rs_session",
                 salt,
                 hash: hash(&pass, &salt),
+                device_file: None,
                 auth: Mutex::default(),
                 login: Semaphore::new(1),
                 ice: vec![],
@@ -468,6 +541,36 @@ mod tests {
         let third = signin(&app, &p).await;
         *session(&app, &third).unwrap().active.lock().unwrap() -= Duration::from_secs(1801);
         assert!(session(&app, &third).is_err());
+    }
+    #[tokio::test]
+    async fn remembered_device_survives_refresh_and_is_revocable() {
+        let (mut app, p) = fixture();
+        let path = std::env::temp_dir().join(format!("rs-{}.secret", rand::random::<u128>()));
+        Arc::get_mut(&mut app).unwrap().device_file = Some(path.clone());
+        let r = login(
+            State(app.clone()),
+            Json(json!({"password":p,"remember":true})),
+        )
+        .await
+        .unwrap();
+        let cookie = header(r.headers(), "set-cookie");
+        assert!(cookie.contains("Max-Age=2592000"));
+        let mut h = HeaderMap::new();
+        h.insert("cookie", cookie.split(';').next().unwrap().parse().unwrap());
+        let (key, until) = device::load(&path).unwrap();
+        app.auth.lock().unwrap().current = Some(Arc::new(Session::new(key, Some(until))));
+        let restored = session(&app, &h).unwrap();
+        *restored.active.lock().unwrap() -= Duration::from_secs(1801);
+        assert!(session(&app, &h).is_ok());
+        assert!(!restored.valid());
+        Arc::get_mut(&mut app).unwrap().hash[0] ^= 1;
+        assert!(session(&app, &h).is_err());
+        Arc::get_mut(&mut app).unwrap().hash[0] ^= 1;
+        logout(State(app.clone()), h.clone()).await.unwrap();
+        assert!(!path.exists() && session(&app, &h).is_err());
+        device::save(&path, &key, device::now() - 1).unwrap();
+        assert!(device::load(&path).is_none());
+        device::clear(&path).unwrap();
     }
     #[tokio::test]
     async fn login_throttle() {

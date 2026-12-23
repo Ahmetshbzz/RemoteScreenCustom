@@ -9,7 +9,7 @@ export default function Microphone({ surface }) {
   const lastDecision = useRef(-Infinity);
   useEffect(() => {
     if (!ask) return;
-    const id = setTimeout(() => setAsk(false), 12000);
+    const id = setTimeout(() => setAsk(false), 25000);
     return () => clearTimeout(id);
   }, [ask]);
   const session = useRef(null);
@@ -159,7 +159,9 @@ export default function Microphone({ surface }) {
         }
       };
     } catch {
+      if (current !== session.current) return;
       fail("Safari’de mikrofon iznini kontrol et");
+      if (auto && !document.hidden) setAsk(true);
     }
   }
   return (

@@ -812,3 +812,22 @@ form [type="submit"] {
   background: var(--accent);
   color: var(--surface);
 }
+.remember {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 40px;
+  margin: 7px 0 0;
+  font-size: 14px;
+  color: var(--muted);
+}
+.remember input {
+  flex: none;
+  width: 19px;
+  height: 19px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+.remember + button[type="submit"] {
+  margin-top: 4px;
+}

@@ -25,7 +25,7 @@ import {
 import { followSession } from "./resume.mjs";
 import { post, bindSurface } from "./app.js";
 
-function Login({ onSuccess, message }) {
+function Login({ onSuccess, message, canRemember }) {
   const [shown, reveal] = useState(false),
     [busy, setBusy] = useState(false),
     [error, setError] = useState("");
@@ -36,7 +36,10 @@ function Login({ onSuccess, message }) {
     setBusy(true);
     setError("");
     try {
-      await post("login", { password: field.value });
+      await post("login", {
+        password: field.value,
+        remember: event.currentTarget.elements.remember?.checked === true,
+      });
       field.value = "";
       onSuccess();
     } catch (e) {
@@ -52,7 +55,7 @@ function Login({ onSuccess, message }) {
         <MousePointer2 size={24} fill="currentColor" />
       </div>
       <h1>Mac’e bağlan</h1>
-      <p>Mac’inde oluşturduğun geçici parolayı gir.</p>
+      <p>Mac’inde oluşturduğun parolayı gir.</p>
       <div className="secret">
         <LockKeyhole size={18} />
         <input
@@ -74,6 +77,12 @@ function Login({ onSuccess, message }) {
           {shown ? <EyeOff /> : <Eye />}
         </button>
       </div>
+      {canRemember && (
+        <label className="remember">
+          <input name="remember" type="checkbox" defaultChecked />
+          Bu cihazı 30 gün hatırla
+        </label>
+      )}
       <button type="submit" disabled={busy}>
         {busy ? "Bağlanıyor…" : "Bağlan"}
         <ArrowRight size={19} />
@@ -236,6 +245,7 @@ function Surface({ connected, metrics, toggle }) {
 const Controls = React.memo(Surface);
 function App() {
   const surface = useRef(null);
+  const [canRemember, allowRemember] = useState(false);
   const [connected, setConnected] = useState(null),
     [message, setMessage] = useState(""),
     [metrics, setMetrics] = useState(false),
@@ -252,6 +262,7 @@ function App() {
         });
         if (r.ok || r.status === 401) {
           setMessage("");
+          allowRemember(r.headers.get("x-remember-device") === "1");
           setConnected(r.ok);
           return;
         }
@@ -312,7 +323,11 @@ function App() {
           </div>
         )}
         {connected === false && (
-          <Login message={message} onSuccess={() => setConnected(true)} />
+          <Login
+            canRemember={canRemember}
+            message={message}
+            onSuccess={() => setConnected(true)}
+          />
         )}
         <Controls connected={connected} metrics={metrics} toggle={toggle} />
         <Performance

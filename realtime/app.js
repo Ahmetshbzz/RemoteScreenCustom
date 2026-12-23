@@ -306,7 +306,10 @@ export function bindSurface() {
       pc = new RTCPeerConnection({ iceServers: ice });
       channel = pc.createDataChannel("input", { ordered: true });
       channel.onclose = () => {
-        if (route === channel && !wsOnly) fail("Giriş kanalı kapandı", true);
+        if (route === channel && !wsOnly && !closed) {
+          if (control.readyState === 1) fallback();
+          else fail("Giriş kanalı kapandı", true);
+        }
       };
       const tr = pc.addTransceiver("video", { direction: "recvonly" });
       const codecs = RTCRtpReceiver.getCapabilities?.("video")?.codecs.filter(
@@ -484,12 +487,15 @@ export function bindSurface() {
       if (closed) return;
       if (m.error) return fail(m.error);
       if (typeof m.dictation === "boolean") {
-        if (!suspended && !document.hidden && !m.initial)
+        if (!suspended && !document.hidden)
           window.dispatchEvent(
             new CustomEvent("dictation", {
               detail: {
                 active: m.dictation,
-                recent: performance.now() - trustedTap < 1600,
+                recent:
+                  m.known === true &&
+                  !m.initial &&
+                  performance.now() - trustedTap < 1600,
               },
             }),
           );

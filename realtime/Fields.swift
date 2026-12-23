@@ -30,9 +30,11 @@ enum MicAction: Int {
         options: [.caseInsensitive, .diacriticInsensitive],
         locale: Locale(identifier: "en_US_POSIX"))
     switch key {
-    case "dictate", "dictation", "start dictation", "start dictating", "microphone",
+    case "dictate", "dictate message", "dictate text", "voice dictation", "start voice dictation",
+      "dictation", "start dictation", "start dictating", "microphone",
       "voice input", "voice typing", "start voice input", "record voice message", "use microphone",
-      "dikte", "dikte et", "dikteyi baslat", "mikrofon", "mikrofonu ac", "sesle yaz", "sesli giris":
+      "dikte", "dikte et", "dikteyi aç", "dikteyi ac", "mesaji dikte et", "sesli dikte",
+      "dikteyi baslat", "mikrofon", "mikrofonu ac", "sesle yaz", "sesli giris":
       return .start
     case "stop dictation", "stop dictating", "stop voice input", "stop recording",
       "mute microphone",
@@ -47,9 +49,9 @@ private func fieldType(_ item: AXUIElement, _ role: String) -> Int? {
   if role == "AXButton" {
     for key in ["AXTitle", "AXDescription", "AXHelp"] {
       if let title = attribute(item, key) as? String, !title.isEmpty {
-        guard let action = MicAction.match(title), attribute(item, "AXEnabled") as? Bool != false
-        else { return nil }
-        return action.rawValue
+        if let action = MicAction.match(title), attribute(item, "AXEnabled") as? Bool != false {
+          return action.rawValue
+        }
       }
     }
     return nil
