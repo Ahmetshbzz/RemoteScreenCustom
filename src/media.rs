@@ -529,7 +529,9 @@ pub async fn microphone(mut ws: WebSocket, s: &Session) -> Result<()> {
     ws.send(Message::Text("ready".into())).await?;
     let mut start = Instant::now();
     let mut packets = 0;
-    while let Some(Ok(Message::Binary(frame))) = timeout(Duration::from_secs(5), ws.recv()).await? {
+    // Phone audio can pause briefly when Safari stalls the audio thread.
+    // Closing after five seconds made a live call die in the middle.
+    while let Some(Ok(Message::Binary(frame))) = timeout(Duration::from_secs(30), ws.recv()).await? {
         if start.elapsed().as_secs() >= 1 {
             start = Instant::now();
             packets = 0

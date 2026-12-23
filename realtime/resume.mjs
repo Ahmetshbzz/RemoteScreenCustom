@@ -89,29 +89,48 @@ export function followSession({ open, report, end, dismiss }) {
       if (id === generation) reconnect();
     }
   }
+  function pictureInPictureOpen() {
+    const video = document.getElementById?.("player");
+    return !!(
+      video &&
+      (document.pictureInPictureElement === video ||
+        video.webkitPresentationMode === "picture-in-picture")
+    );
+  }
+  let pipWait;
   const hide = () => {
     if (away) return;
     away = true;
     leftAt = Date.now();
-    let held = false;
-    try {
-      held = dispose?.suspend?.();
-    } catch {
-      // Safari may already have torn down the WebSocket.
-    }
-    if (held) {
-      hiddenAt = Date.now();
-      grace = setTimeout(() => {
-        if (away) pause();
-      }, graceMs);
-      return;
-    }
-    pause();
-    report({ status: "Yeniden bağlanıyor…" });
+    clearTimeout(pipWait);
+    // Auto Picture in Picture starts just after Safari hides the page.
+    pipWait = setTimeout(() => {
+      if (!away || stopped) return;
+      if (pictureInPictureOpen()) {
+        hiddenAt = Date.now();
+        return;
+      }
+      let held = false;
+      try {
+        held = dispose?.suspend?.();
+      } catch {
+        // Safari may already have torn down the WebSocket.
+      }
+      if (held) {
+        hiddenAt = Date.now();
+        grace = setTimeout(() => {
+          if (away && !pictureInPictureOpen()) pause();
+        }, graceMs);
+        return;
+      }
+      pause();
+      report({ status: "Yeniden bağlanıyor…" });
+    }, 300);
   };
   const show = () => {
     if (stopped) return;
     clearTimeout(grace);
+    clearTimeout(pipWait);
     // pageshow can arrive before Safari clears document.hidden.
     if (document.hidden) {
       clearTimeout(retry);
@@ -119,6 +138,13 @@ export function followSession({ open, report, end, dismiss }) {
       return;
     }
     lastTick = Date.now();
+    if (document.pictureInPictureElement)
+      document.exitPictureInPicture?.().catch(() => {});
+    else {
+      const video = document.getElementById?.("player");
+      if (video?.webkitPresentationMode === "picture-in-picture")
+        video.webkitSetPresentationMode?.("inline");
+    }
     if (mobile && away && leftAt != null && lastTick - leftAt >= graceMs) {
       pause();
     }
@@ -146,7 +172,7 @@ export function followSession({ open, report, end, dismiss }) {
         away = true;
         leftAt = lastTick;
       }
-      if (away) show();
+      if (away && !pictureInPictureOpen()) show();
     }
     lastTick = now;
   }, 1000);
@@ -163,6 +189,7 @@ export function followSession({ open, report, end, dismiss }) {
   resume(true);
   return () => {
     stopped = true;
+    clearTimeout(pipWait);
     if (heartbeat) clearInterval(heartbeat);
     for (const [target, event, fn] of listeners)
       target.removeEventListener(event, fn);

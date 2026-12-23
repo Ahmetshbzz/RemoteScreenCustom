@@ -531,6 +531,69 @@ vm.runInContext("applyZoom(1)", sandbox);
 console.log(
   "PASS: two-finger horizontal/vertical scroll, secondary click, Spaces and Mission Control",
 );
+function threeFinger(dx, release = true) {
+  sends = [];
+  for (const [id, x] of [
+    [1, 120],
+    [2, 180],
+    [3, 240],
+  ])
+    fire("pointerdown", x, 150, "touch", id);
+  for (const [id, x] of [
+    [1, 120],
+    [2, 180],
+    [3, 240],
+  ])
+    fire("pointermove", x + dx, 150, "touch", id);
+  const preview = elem("viewport").style.transform || "";
+  if (release) {
+    for (const [id, x] of [
+      [1, 120],
+      [2, 180],
+      [3, 240],
+    ])
+      fire("pointerup", x + dx, 150, "touch", id);
+  }
+  return preview;
+}
+assert.equal(threeFinger(-80), "translate3d(-71.89303068751524px,0,0)");
+assert.deepEqual(sends, [{ kind: "shortcut", key: "right" }]);
+assert.match(threeFinger(80), /^translate3d\(/);
+assert.deepEqual(sends, [{ kind: "shortcut", key: "left" }]);
+threeFinger(-20);
+assert.deepEqual(sends, []);
+sends = [];
+threeFinger(-80, false);
+for (const [id, x] of [
+  [1, 120],
+  [2, 180],
+  [3, 240],
+])
+  fire("pointermove", x - 8, 150, "touch", id);
+for (const [id, x] of [
+  [1, 112],
+  [2, 172],
+  [3, 232],
+])
+  fire("pointerup", x, 150, "touch", id);
+assert.deepEqual(sends, []);
+sends = [];
+const threeTouch = (...xs) => ({
+  touches: xs.map((x) => ({ clientX: x, clientY: 150 })),
+  preventDefault() {},
+});
+surface.touchstart(threeTouch(120, 180));
+surface.touchstart(threeTouch(120, 180, 240));
+surface.touchmove(threeTouch(40, 100, 160));
+assert.deepEqual(sends, []);
+surface.touchend({ touches: [{ clientX: 100, clientY: 150 }, { clientX: 160, clientY: 150 }] });
+surface.touchend({ touches: [{ clientX: 160, clientY: 150 }] });
+surface.touchend({ touches: [] });
+assert.deepEqual(sends, [{ kind: "shortcut", key: "right" }]);
+vm.runInContext("cancelAll()", sandbox);
+console.log(
+  "PASS: three-finger desktop swipe follows the fingers and switches only on release",
+);
 
 sends = [];
 text.focus = () => (sandbox.document.activeElement = text);

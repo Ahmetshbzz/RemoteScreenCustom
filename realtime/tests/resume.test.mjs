@@ -38,12 +38,14 @@ test("Safari background, duplicate resume events, expired session and explicit l
   }
   const stop = start();
   hidden(true);
+  await new Promise((resolve) => setTimeout(resolve, 350));
   assert.equal(closed, 1);
   hidden(false);
   finish({ ok: true, status: 200 });
   await tick();
   assert.equal(count, 2);
   hidden(true);
+  await new Promise((resolve) => setTimeout(resolve, 350));
   hidden(false);
   finish({ ok: false, status: 401 });
   await tick();
@@ -52,6 +54,7 @@ test("Safari background, duplicate resume events, expired session and explicit l
   stop();
   const logout = start();
   hidden(true);
+  await new Promise((resolve) => setTimeout(resolve, 350));
   hidden(false);
   logout();
   finish({ ok: true, status: 200 });
@@ -59,7 +62,7 @@ test("Safari background, duplicate resume events, expired session and explicit l
   assert.equal(count, 3);
   assert.equal(closed, 3);
 });
-test("brief backgrounding keeps the same sockets and wakes once", () => {
+test("brief backgrounding keeps the same sockets and wakes once", async () => {
   globalThis.window = new EventTarget();
   globalThis.document = Object.assign(new EventTarget(), {
     body: { classList: { add() {} } },
@@ -86,6 +89,7 @@ test("brief backgrounding keeps the same sockets and wakes once", () => {
     },
   });
   window.dispatchEvent(new Event("pagehide"));
+  await new Promise((resolve) => setTimeout(resolve, 350));
   window.dispatchEvent(new Event("pageshow"));
   window.dispatchEvent(new Event("pageshow"));
   assert.deepEqual([opened, woke, closed], [1, 1, 0]);
@@ -136,6 +140,7 @@ test("focus recovers a failed Safari wake even without pageshow", async () => {
     report() {}, dismiss() {}, end() { assert.fail(); },
   });
   window.dispatchEvent(new Event("pagehide"));
+  await new Promise((resolve) => setTimeout(resolve, 350));
   window.dispatchEvent(new Event("focus"));
   window.dispatchEvent(new Event("pageshow"));
   await new Promise((resolve) => setImmediate(resolve));
@@ -173,6 +178,7 @@ test("mobile return after suspension verifies once and reopens only a valid sess
       try {
         document.hidden = true;
         document.dispatchEvent(new Event("visibilitychange"));
+        await new Promise((resolve) => setTimeout(resolve, 350));
         time += 7000;
         document.hidden = false;
         document.dispatchEvent(new Event("visibilitychange"));

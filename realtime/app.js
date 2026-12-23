@@ -46,6 +46,57 @@ export function bindSurface() {
   const player = $("player"),
     canvas = $("canvas"),
     screenBox = $("screen");
+  let canvasPipStream = null;
+  armPictureInPicture();
+  function pictureInPictureOpen() {
+    return !!(
+      player &&
+      (document.pictureInPictureElement === player ||
+        player.webkitPresentationMode === "picture-in-picture")
+    );
+  }
+  function armPictureInPicture() {
+    player.disablePictureInPicture = false;
+    player.autoPictureInPicture = true;
+    player.setAttribute?.("autopictureinpicture", "");
+    player.muted = true;
+    player.playsInline = true;
+    if (player.paused) player.play().catch(() => {});
+  }
+  function feedCanvasPictureInPicture() {
+    if (!canvas.width || typeof canvas.captureStream !== "function") return;
+    const track = canvasPipStream?.getVideoTracks?.()[0];
+    if (!track || track.readyState !== "live") {
+      canvasPipStream = canvas.captureStream(30);
+      player.srcObject = canvasPipStream;
+    }
+    armPictureInPicture();
+  }
+  function stopCanvasPictureInPicture() {
+    if (!canvasPipStream) return;
+    canvasPipStream.getTracks().forEach((track) => track.stop());
+    canvasPipStream = null;
+    if (!pictureInPictureOpen()) player.srcObject = null;
+  }
+  function leavePictureInPicture() {
+    if (document.pictureInPictureElement)
+      document.exitPictureInPicture?.().catch(() => {});
+    else if (player.webkitPresentationMode === "picture-in-picture")
+      player.webkitSetPresentationMode?.("inline");
+    if (!canvas.hidden) stopCanvasPictureInPicture();
+  }
+  function enterPictureInPicture() {
+    if (!canvas.hidden) feedCanvasPictureInPicture();
+    if (pictureInPictureOpen() || !player.srcObject || player.readyState < 2)
+      return;
+    armPictureInPicture();
+    try {
+      if (player.requestPictureInPicture && document.pictureInPictureEnabled)
+        player.requestPictureInPicture().catch(() => {});
+      else if (player.webkitSupportsPresentationMode?.("picture-in-picture"))
+        player.webkitSetPresentationMode("picture-in-picture");
+    } catch {}
+  }
   // Retain only geometry, never pixels or typed text, across a mobile reload.
   const MAX_ZOOM = 10;
   let priorTap = null;
@@ -161,6 +212,7 @@ export function bindSurface() {
   }
   const frameWait = $("frameWait");
   function reset() {
+    endSpaceSwipe(false);
     priorTap = null;
     dropSelection(false);
     clearHold(gesture);
@@ -425,6 +477,7 @@ export function bindSurface() {
             e.receiver.jitterBufferTarget = 0;
         } catch {}
         player.srcObject = new MediaStream([e.track]);
+        armPictureInPicture();
         player.play().catch(() => feedback("Oynatmak için dokun"));
         callback = player.requestVideoFrameCallback(frame);
       };
@@ -586,7 +639,7 @@ export function bindSurface() {
         // A 60 fps stream can briefly queue a few frames on the phone.
         // Resetting at two queued frames forces a keyframe wait and the
         // visible rate collapses until the next IDR.
-        if (decoder.decodeQueueSize > 8 || submitted.size > 16) {
+        if (decoder.decodeQueueSize > 14 || submitted.size > 24) {
           drops += submitted.size;
           decoder.reset();
           submitted.clear();
@@ -823,6 +876,9 @@ export function bindSurface() {
     function suspend() {
       if (frames) rememberView();
       if (closed || !frames || control.readyState !== 1) return false;
+      // Picture in Picture keeps showing the Mac after Safari goes back.
+      // Pausing or suspending here would freeze that window.
+      if (pictureInPictureOpen()) return true;
       suspended = true;
       trustedTap = -Infinity;
       clearTimeout(refreshTimer);
@@ -1022,6 +1078,67 @@ export function bindSurface() {
     g.dragging = false;
     send({ kind: "dragEnd", ...(point || g.current || g.point) });
   }
+  // The Mac accepts a discrete Control+arrow shortcut. Keep the drag local
+  // until the last finger lifts, so reversing or cancelling costs no round trip.
+  let spaceSwipe = null;
+  function centroid(points) {
+    let x = 0, y = 0;
+    for (const p of points) {
+      x += p.clientX ?? p.x;
+      y += p.clientY ?? p.y;
+    }
+    return { clientX: x / points.length, clientY: y / points.length };
+  }
+  function beginThree(points, native) {
+    if (spaceSwipe?.count === 3) {
+      if (native) spaceSwipe.native = true;
+      return;
+    }
+    endSpaceSwipe(false);
+    finishDrag(gesture);
+    priorTap = gesture = pinch = touchPairState = null;
+    blockSingle = true;
+    spaceSwipe = { count: 3, start: centroid(points), native };
+  }
+  function previewSpace(point) {
+    const g = spaceSwipe;
+    if (!g || g.lifting) return;
+    const dx = point.clientX - g.start.clientX;
+    const dy = point.clientY - g.start.clientY;
+    const viewport = $("viewport"), cue = $("spaceCue");
+    const threshold = clamp(viewport.clientWidth * 0.105, 36, 72);
+    const horizontal = Math.abs(dx) > Math.abs(dy) * 1.15;
+    const amount = horizontal ? Math.abs(dx) : 0;
+    g.key = amount >= threshold ? (dx < 0 ? "right" : "left") : null;
+    const limit = viewport.clientWidth * 0.34;
+    const offset = Math.sign(dx) * limit * Math.tanh(amount / limit);
+    viewport.style.transition = "none";
+    viewport.style.transform = offset ? "translate3d(" + offset + "px,0,0)" : "";
+    cue.hidden = amount < 8;
+    cue.classList.toggle("ready", !!g.key);
+    cue.style.left = dx > 0 ? "0" : "";
+    cue.style.right = dx < 0 ? "0" : "";
+    cue.style.width = Math.abs(offset) + "px";
+    cue.textContent = dx < 0 ? "→" : "←";
+  }
+  function endSpaceSwipe(commit) {
+    if (!spaceSwipe) return;
+    const { key } = spaceSwipe;
+    spaceSwipe = null;
+    const viewport = $("viewport");
+    $("spaceCue").hidden = true;
+    viewport.style.transition = "";
+    viewport.style.transform = "";
+    if (commit && key && !document.hidden) shortcut(key);
+  }
+  function liftSpaceFinger(remaining) {
+    spaceSwipe.lifting = true;
+    pinch = touchPairState = null;
+    if (!remaining) {
+      endSpaceSwipe(true);
+      blockSingle = false;
+    }
+  }
   function beginPinch() {
     priorTap = null;
     // Two fingers arriving together target the midpoint. With a deliberate
@@ -1089,7 +1206,10 @@ export function bindSurface() {
               : prefs.vertical;
       } else return;
     }
-    if (g.kind === "pinch") {
+    if (g.kind === "spaces") {
+      spaceSwipe ??= { count: 2, start: g.start, native: !!touchPairState };
+      previewSpace(p.mid);
+    } else if (g.kind === "pinch") {
       applyZoom((g.scale * p.distance) / g.distance, p.mid, g.anchor);
       recordCenter();
     } else if (g.kind === "pan") {
@@ -1125,13 +1245,7 @@ export function bindSurface() {
           ? dy < 0
             ? "mission"
             : "windows"
-          : g.kind === "history"
-            ? dx > 0
-              ? "back"
-              : "forward"
-            : dx > 0
-              ? "left"
-              : "right",
+          : dx > 0 ? "back" : "forward",
       );
     }
   }
@@ -1191,10 +1305,9 @@ export function bindSurface() {
     $("screen").setPointerCapture(e.pointerId);
     e.preventDefault();
     if (pointers.size >= 2) {
-      if (pointers.size > 2) {
-        if (pinch) pinch.moved = true;
-        return;
-      }
+      if (pointers.size > 3) return cancelAll();
+      if (pointers.size === 3) return beginThree([...pointers.values()], false);
+      if (spaceSwipe) return;
       if (!pinch) beginPinch();
       return;
     }
@@ -1222,6 +1335,12 @@ export function bindSurface() {
   $("screen").addEventListener("pointermove", (e) => {
     if (!pointers.has(e.pointerId)) return;
     pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (spaceSwipe?.count === 3 || spaceSwipe?.lifting) {
+      if (!spaceSwipe.native && pointers.size === 3)
+        previewSpace(centroid([...pointers.values()]));
+      e.preventDefault();
+      return;
+    }
     if (touchPairState) {
       e.preventDefault();
       return;
@@ -1263,6 +1382,7 @@ export function bindSurface() {
     if (scrollGesture(e)) e.preventDefault();
   });
   function cancelAll() {
+    endSpaceSwipe(false);
     priorTap = null;
     finishDrag(gesture);
     gesture = pinch = null;
@@ -1294,6 +1414,11 @@ export function bindSurface() {
     fieldChanged();
   }
   function finishTouchPinch(e) {
+    if (spaceSwipe?.native) {
+      if (e.cancelable) e.preventDefault();
+      liftSpaceFinger(e.touches.length);
+      return;
+    }
     if (!e.touches.length && !pointers.size) blockSingle = false;
     if (!touchPairState && !pinch) return;
     if (e.cancelable) e.preventDefault();
@@ -1306,10 +1431,13 @@ export function bindSurface() {
     "touchstart",
     (e) => {
       if (e.touches.length < 2) return;
-      if (e.touches.length > 2) {
-        if (pinch) pinch.moved = true;
+      if (e.touches.length > 3) return cancelAll();
+      if (e.touches.length === 3) {
+        e.preventDefault();
+        beginThree(Array.from(e.touches), true);
         return;
       }
+      if (spaceSwipe) spaceSwipe.native = true;
       touchPairState = pairFromTouches(e.touches);
       if (!pinch) beginPinch();
       e.preventDefault();
@@ -1320,10 +1448,14 @@ export function bindSurface() {
     "touchmove",
     (e) => {
       if (e.touches.length < 2) return;
-      if (e.touches.length > 2) {
-        if (pinch) pinch.moved = true;
+      if (e.touches.length > 3) return cancelAll();
+      if (spaceSwipe?.count === 3 || spaceSwipe?.lifting) {
+        e.preventDefault();
+        if (e.touches.length === 3) previewSpace(centroid(Array.from(e.touches)));
         return;
       }
+      if (e.touches.length === 3) return;
+      if (spaceSwipe) spaceSwipe.native = true;
       touchPairState = pairFromTouches(e.touches);
       if (!pinch) beginPinch();
       updatePinch();
@@ -1338,10 +1470,14 @@ export function bindSurface() {
   globalThis.addEventListener?.("blur", cancelAll);
   globalThis.addEventListener?.("pagehide", cancelAll);
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden) cancelAll();
+    if (document.hidden) {
+      cancelAll();
+      enterPictureInPicture();
+    } else leavePictureInPicture();
   });
   function cancelPointer(e) {
     if (!pointers.has(e.pointerId)) return;
+    if (spaceSwipe && !spaceSwipe.native) return cancelAll();
     pointers.delete(e.pointerId);
     if (gesture?.id === e.pointerId) {
       finishDrag(gesture);
@@ -1367,6 +1503,10 @@ export function bindSurface() {
       finishPair();
     }
     pointers.delete(e.pointerId);
+    if (spaceSwipe) {
+      if (!spaceSwipe.native) liftSpaceFinger(pointers.size);
+      return;
+    }
     if (touchPairState) return;
     if (pointers.size < 2) pinch = null;
     if (!pointers.size) blockSingle = false;

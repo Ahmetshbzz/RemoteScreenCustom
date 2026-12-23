@@ -14,6 +14,7 @@ export default function Microphone({ surface }) {
     return () => clearTimeout(id);
   }, [ask]);
   const session = useRef(null);
+  const retries = useRef(0);
   const enabled = useRef(audioEnabled("mic", false));
   const [state, setState] = useState("off"),
     [error, setError] = useState("");
@@ -25,6 +26,7 @@ export default function Microphone({ surface }) {
     current?.stream?.getTracks().forEach((t) => t.stop());
     current?.socket?.close();
     current?.node?.disconnect();
+    current?.mute?.disconnect();
     current?.context?.close().catch(() => {});
     clearTimeout(current?.timer);
     clearTimeout(current?.limit);
@@ -50,7 +52,7 @@ export default function Microphone({ surface }) {
         permission = await navigator.permissions.query({ name: "microphone" });
       } catch {}
       if (id !== generation || !enabled.current || document.hidden || session.current) return;
-      if (permission?.state !== "granted") {
+      if (permission?.state === "denied") {
         setError("Mikrofonu sürdürmek için mikrofon simgesine dokun.");
         return;
       }
@@ -133,7 +135,7 @@ export default function Microphone({ surface }) {
       );
       current.timer = setTimeout(
         () => fail("Mikrofon başlatılamadı. Tekrar dokun."),
-        restoring ? 5000 : 20000,
+        20000,
       );
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
@@ -148,7 +150,18 @@ export default function Microphone({ surface }) {
       }
       current.stream = stream;
       if (save) surface.current.preference("autoMic", true);
-      stream.getAudioTracks()[0].onended = () => fail("Mikrofon kapandı");
+      stream.getAudioTracks()[0].onended = () => {
+        if (current !== session.current) return;
+        const auto = current.auto;
+        stop();
+        if (!document.hidden && (enabled.current || auto)) {
+          setTimeout(() => {
+            if (!session.current && !document.hidden) toggle(auto, false, true);
+          }, 400);
+          return;
+        }
+        setError("Mikrofon kapandı");
+      };
       if (!(await running)) return fail("Ses başlatılamadı. Yeniden dene.");
       await context.audioWorklet.addModule("/voice.js");
       if (current !== session.current) return;
@@ -162,8 +175,20 @@ export default function Microphone({ surface }) {
         () => fail("Mikrofon bağlantısı kurulamadı"),
         8000,
       );
-      socket.onclose = () =>
-        fail("Mac’te BlackHole 2ch bağlantısını kontrol et");
+      socket.onclose = () => {
+        if (current !== session.current) return;
+        const auto = current.auto;
+        stop();
+        if (!document.hidden && retries.current < 3 && (enabled.current || auto)) {
+          retries.current += 1;
+          setTimeout(() => {
+            if (!session.current && !document.hidden) toggle(auto, false, true);
+          }, 500);
+          return;
+        }
+        retries.current = 0;
+        setError("Mac’te BlackHole 2ch bağlantısını kontrol et");
+      };
       socket.onmessage = (e) => {
         if (current !== session.current || e.data !== "ready" || current.node)
           return;
@@ -172,11 +197,16 @@ export default function Microphone({ surface }) {
           const node = (current.node = new AudioWorkletNode(context, "voice"));
           node.onprocessorerror = () => fail("Mikrofon akışı durdu");
           node.port.onmessage = ({ data }) => {
-            if (socket.readyState === 1 && socket.bufferedAmount < 4800)
+            if (socket.readyState === 1 && socket.bufferedAmount < 48000)
               socket.send(data);
           };
           context.createMediaStreamSource(stream).connect(node);
-          node.connect(context.destination);
+          // Keep the worklet alive without playing the phone microphone back
+          // through the iPhone speaker. That local monitor is heard as echo.
+          const mute = (current.mute = context.createGain());
+          mute.gain.value = 0;
+          node.connect(mute);
+          mute.connect(context.destination);
           if (auto)
             current.limit = setTimeout(
               () => fail("Otomatik mikrofon süresi doldu"),
@@ -186,6 +216,7 @@ export default function Microphone({ surface }) {
             enabled.current = true;
             saveAudio("mic", true);
           }
+          retries.current = 0;
           setState("on");
         } catch {
           fail("Mikrofon akışı başlatılamadı");

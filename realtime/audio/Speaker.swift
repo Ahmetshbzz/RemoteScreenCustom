@@ -37,10 +37,18 @@ func receiverPIDs() -> [pid_t] {
   return found.sorted()
 }
 
-func excludedProcesses() -> [AudioObjectID] {
-  var pids = receiverPIDs()
-  pids.append(getpid())
-  return pids.compactMap(processObject)
+func excludedProcesses() -> (objects: [AudioObjectID], ready: Bool) {
+  let receivers = receiverPIDs()
+  var objects: [AudioObjectID] = []
+  var ready = true
+  for pid in receivers {
+    // The receiver is not an audio process until its engine starts. Capturing
+    // before that object exists would send the phone microphone back.
+    if let object = processObject(pid) { objects.append(object) }
+    else { ready = false }
+  }
+  if let object = processObject(getpid()) { objects.append(object) }
+  return (objects.sorted(), ready)
 }
 
 func defaultOutputUID() -> String? {
@@ -165,32 +173,35 @@ final class Capture {
 signal(SIGPIPE, SIG_IGN)
 let capture = Capture()
 do {
-  try capture.start(excluding: excludedProcesses())
+  try capture.start(excluding: excludedProcesses().objects)
 } catch {
   exit(2)
 }
 FileHandle.standardOutput.write(Data([1]))
-var lastExcluded = excludedProcesses().sorted()
-var nextCheck = Date().addingTimeInterval(1)
+var lastExcluded = excludedProcesses()
+var nextCheck = Date().addingTimeInterval(0.1)
 while true {
   if Date() >= nextCheck {
-    let next = excludedProcesses().sorted()
-    if next != lastExcluded {
-      try? capture.start(excluding: next)
-      lastExcluded = next
+    let next = excludedProcesses()
+    if next.objects != lastExcluded.objects {
+      try? capture.start(excluding: next.objects)
     }
-    nextCheck = Date().addingTimeInterval(1)
+    lastExcluded = next
+    nextCheck = Date().addingTimeInterval(0.1)
   }
   guard let frame = capture.ring.pop(frameSamples) else {
     Thread.sleep(forTimeInterval: 0.005)
     continue
   }
   var pcm = Data(count: frameSamples * 2)
-  pcm.withUnsafeMutableBytes { raw in
-    let dst = raw.bindMemory(to: Int16.self)
-    for i in 0..<frameSamples {
-      let clipped = max(-1, min(1, frame[i]))
-      dst[i] = Int16(clipped * 32767).littleEndian
+  // Keep the phone stream clocked, but send silence until the receiver is excluded.
+  if lastExcluded.ready {
+    pcm.withUnsafeMutableBytes { raw in
+      let dst = raw.bindMemory(to: Int16.self)
+      for i in 0..<frameSamples {
+        let clipped = max(-1, min(1, frame[i]))
+        dst[i] = Int16(clipped * 32767).littleEndian
+      }
     }
   }
   FileHandle.standardOutput.write(pcm)

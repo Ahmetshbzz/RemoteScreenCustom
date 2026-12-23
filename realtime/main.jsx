@@ -190,6 +190,7 @@ function Surface({ connected, metrics, toggle }) {
   return (
     <section id="remote" hidden={!connected}>
       <div className="stage">
+        <span id="spaceCue" hidden aria-hidden="true" />
         <div id="viewport">
           <div id="screen">
             <video
@@ -197,7 +198,7 @@ function Surface({ connected, metrics, toggle }) {
               autoPlay
               muted
               playsInline
-              disablePictureInPicture
+              autoPictureInPicture
             />
             <canvas id="canvas" hidden />
           </div>

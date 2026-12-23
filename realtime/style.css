@@ -731,12 +731,31 @@ div.micError button:last-child {
   color: var(--accent);
 }
 .stage {
+  overflow: hidden;
+  background: #030406;
   position: relative;
   display: flex;
   flex: 1;
   min-height: 0;
   min-width: 0;
   isolation: isolate;
+}
+#spaceCue {
+  position: absolute;
+  inset-block: 0;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  font-size: 24px;
+  color: #8b969f;
+  pointer-events: none;
+}
+#spaceCue.ready {
+  color: #65e4c8;
+  background: #0a2826;
+}
+@media (prefers-reduced-motion: no-preference) {
+  #viewport { transition: transform 165ms ease-out; }
 }
 #frameWait {
   z-index: 1;
