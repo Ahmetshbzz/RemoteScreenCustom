@@ -443,7 +443,7 @@ mod tests {
             (HeaderMap::new(), Code::UNAUTHORIZED),
             (signin(&app, &p).await, Code::CONFLICT),
         ] {
-            for op in ["copy", "paste"] {
+            for op in ["copy", "paste", "selection"] {
                 let result = clipboard::transfer(
                     State(app.clone()),
                     headers.clone(),

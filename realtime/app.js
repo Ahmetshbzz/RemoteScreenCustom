@@ -34,6 +34,9 @@ export function bindSurface() {
     fieldsAt = 0,
     tapID = 0,
     tappedAt = 0;
+  function underTapPoint([x, y, w, h], p) {
+    return p.x >= x && p.x <= x + w && p.y >= y && p.y <= y + h;
+  }
   function focusField(type) {
     if (type === 2 && !privateMode) $("privacy").onclick();
     if (!keyboardOpen()) toggleTyping(true);
@@ -60,6 +63,7 @@ export function bindSurface() {
     vertical: "scroll",
     speed: 1.8,
     natural: true,
+    autoMic: false,
   };
   function preference(key, value, save = true) {
     if (
@@ -70,9 +74,11 @@ export function bindSurface() {
         Number.isFinite(value) &&
         value >= 0.5 &&
         value <= 3.5) ||
-      (key === "natural" && typeof value === "boolean")
+      (["natural", "autoMic"].includes(key) && typeof value === "boolean")
     ) {
       prefs[key] = value;
+      if (save && key === "autoMic" && !value)
+        window.dispatchEvent(new Event("auto-mic-off"));
       if (save)
         try {
           localStorage.setItem("trackpad", JSON.stringify(prefs));
@@ -130,10 +136,14 @@ export function bindSurface() {
     let lastReply = performance.now();
     let wsOnly = false,
       rtcReady = false;
-    let frameDeadline;
+    let frameDeadline, refreshTimer;
     function awaitFrame(ms) {
       frameWait.hidden = false;
       clearTimeout(frameDeadline);
+      clearTimeout(refreshTimer);
+      refreshTimer = setTimeout(() => {
+        if (!closed && !suspended && !frameWait.hidden) signal({ idr: true });
+      }, 1200);
       frameDeadline = setTimeout(() => fail("Görüntü alınamadı", true), ms);
     }
     awaitFrame(15000);
@@ -176,6 +186,7 @@ export function bindSurface() {
       clearTimeout(timeout);
       control.close();
       clearTimeout(frameDeadline);
+      clearTimeout(refreshTimer);
       stopPreview();
       pc?.close();
       if (decoder?.state === "configured") decoder.close();
@@ -237,17 +248,26 @@ export function bindSurface() {
       route ??= channel?.readyState === "open" ? channel : control;
       if (route.readyState !== "open" && route.readyState !== 1)
         return fail("Giriş bağlantısı kesildi", true);
-      if (route.bufferedAmount > 8192) {
-        if (data.kind === "dragMove" || data.kind === "scroll") return;
-        return fail("Giriş kuyruğu doldu");
+      if (
+        route.bufferedAmount > 2048 &&
+        (data.kind === "dragMove" || data.kind === "scroll")
+      )
+        return false;
+      if (route.bufferedAmount > 16384)
+        return fail("Giriş kuyruğu doldu", true);
+      try {
+        route.send(JSON.stringify(data));
+        return true;
+      } catch {
+        fail("Giriş bağlantısı kesildi", true);
+        return false;
       }
-      route.send(JSON.stringify(data));
-      return true;
     }
     function presented(display) {
       if (closed || suspended || document.hidden) return;
       if (!frameWait.hidden) {
         frameWait.hidden = true;
+        clearTimeout(refreshTimer);
         clearTimeout(frameDeadline);
         report({ status: video ? "WS · Bağlı" : "RTC · Bağlı" });
       }
@@ -461,6 +481,13 @@ export function bindSurface() {
       const m = JSON.parse(e.data);
       if (closed) return;
       if (m.error) return fail(m.error);
+      if (Number.isSafeInteger(m.clipboard)) {
+        if (!document.hidden && !suspended)
+          window.dispatchEvent(
+            new CustomEvent("clipboard-change", { detail: m }),
+          );
+        return;
+      }
       if (m.fields) {
         fields = m.fields;
         fieldsAt = performance.now();
@@ -543,8 +570,10 @@ export function bindSurface() {
       if (stats && frames && !document.hidden) {
         stalls = captureFPS > 5 && fps === 0 ? stalls + 1 : 0;
         if (stalls === 2) signal({ idr: true });
-        if (stalls >= 4 && !video) {
-          fallback();
+        if (stalls >= 4) {
+          stalls = 0;
+          if (video) fail("Video akışı durdu", true);
+          else fallback();
           return;
         }
         const congested =
@@ -622,6 +651,7 @@ export function bindSurface() {
     function suspend() {
       if (closed || !frames || control.readyState !== 1) return false;
       suspended = true;
+      clearTimeout(refreshTimer);
       clearTimeout(frameDeadline);
       frameWait.hidden = false;
       fields = [];
@@ -900,8 +930,8 @@ export function bindSurface() {
         g.dragging = true;
         send({ kind: "dragStart", ...g.point });
       }
-      g.current = norm(e, true);
       if (t - g.sentAt >= MOVE_INTERVAL) {
+        g.current = norm(e, true);
         g.sentAt = t;
         send({ kind: "dragMove", ...g.current });
       }
@@ -975,7 +1005,10 @@ export function bindSurface() {
       return;
     }
     gesture = null;
-    const end = norm(e, g.mode === "drag");
+    const end =
+      e.clientX === g.x && e.clientY === g.y && !g.dragging
+        ? g.point
+        : norm(e, g.mode === "drag");
     if (g.dragging) {
       finishDrag(g, end);
       return;
@@ -993,11 +1026,23 @@ export function bindSurface() {
       const sent = send({ kind: g.mode, ...end, ...(tap ? { tapID } : {}) });
       fieldChanged();
       if (tap && sent && tappedAt - fieldsAt < 1800) {
-        const match = fields.find(
-          ([x, y, w, h]) =>
-            end.x >= x && end.x <= x + w && end.y >= y && end.y <= y + h,
-        );
-        if (match) focusField(match[4]);
+        const underTap = (f) => underTapPoint(f, end);
+        const button = fields.find((f) => f[4] >= 3 && underTap(f));
+        if (button) {
+          if (
+            e.isTrusted &&
+            prefs.autoMic &&
+            !document.hidden &&
+            tappedAt - fieldsAt < 1100 &&
+            underTapPoint(button, g.point)
+          )
+            window.dispatchEvent(
+              new CustomEvent("mic-tap", { detail: button[4] }),
+            );
+        } else {
+          const match = fields.find(underTap);
+          if (match) focusField(match[4]);
+        }
       }
     }
   });

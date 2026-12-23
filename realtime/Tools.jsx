@@ -9,6 +9,7 @@ import {
   Scan,
   PanelsTopLeft,
 } from "lucide-react";
+import { createPortal } from "react-dom";
 import { post } from "./app.js";
 
 export default function Tools({ surface, closeStats }) {
@@ -16,6 +17,17 @@ export default function Tools({ surface, closeStats }) {
     [msg, setMsg] = useState(""),
     [busy, setBusy] = useState(false);
   const request = useRef(null);
+  const handled = useRef(null);
+  const [notice, notify] = useState(null);
+  useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => notify(null), notice.done ? 2200 : 12000);
+    return () => clearTimeout(timer);
+  }, [notice]);
+  function received(revision) {
+    handled.current = revision;
+    notify((n) => (n?.revision === revision ? null : n));
+  }
   const manual = useRef(null);
   const [expanded, expand] = useState(false);
   const close = () => {
@@ -27,21 +39,40 @@ export default function Tools({ surface, closeStats }) {
     show(false);
   };
   useEffect(() => {
-    const hide = () => {
-      if (document.hidden) close();
+    const reset = () => {
+      close();
+      notify(null);
+      handled.current = null;
     };
-    window.addEventListener("remote-disconnect", close);
+    const hide = () => {
+      if (document.hidden) reset();
+    };
+    const changed = ({ detail }) => {
+      if (document.hidden || detail.clipboard === handled.current) return;
+      notify(detail.available ? { revision: detail.clipboard } : null);
+    };
+    window.addEventListener("clipboard-change", changed);
+    window.addEventListener("pagehide", reset);
+    window.addEventListener("remote-disconnect", reset);
     document.addEventListener("visibilitychange", hide);
     return () => {
       document.removeEventListener("visibilitychange", hide);
-      window.removeEventListener("remote-disconnect", close);
+      window.removeEventListener("clipboard-change", changed);
+      window.removeEventListener("pagehide", reset);
+      window.removeEventListener("remote-disconnect", reset);
       request.current?.abort();
     };
   }, []);
-  async function transfer(operation, supplied) {
+  async function transfer(operation, supplied, revision) {
     if (request.current) return;
     const abort = (request.current = new AbortController());
     const { signal } = abort;
+    const quick = revision !== undefined;
+    const timeout = setTimeout(() => {
+      if (request.current !== abort) return;
+      close();
+      notify({ done: "Pano zaman aşımına uğradı." });
+    }, 12000);
     setBusy(true);
     setMsg("");
     try {
@@ -66,8 +97,9 @@ export default function Tools({ surface, closeStats }) {
           setMsg("En fazla 16 KB düz metin kopyala.");
           return;
         }
-        await post("clipboard", { operation, text }, signal);
+        const result = await post("clipboard", { operation, text }, signal);
         if (!signal.aborted) {
+          received(result.revision);
           expand(false);
           setMsg(
             "⌘V gönderildi. Metin görünmediyse Elle aktar ile doğrudan yazabilirsin.",
@@ -76,19 +108,51 @@ export default function Tools({ surface, closeStats }) {
       } else {
         // Safari requires write() inside the original activation. Resolve data later.
         if (!navigator.clipboard?.write || !window.ClipboardItem) throw Error();
-        const blob = post("clipboard", { operation }, signal).then(
-          ({ text }) => {
+        let copied;
+        const blob = post("clipboard", { operation, revision }, signal).then(
+          ({ text, revision: version }) => {
+            copied = version;
             if (signal.aborted || document.hidden || !text) throw Error();
             return new Blob([text], { type: "text/plain" });
           },
         );
+        // A browser may reject the write before consuming the promised Blob.
+        blob.catch(() => {});
         await navigator.clipboard.write([
           new ClipboardItem({ "text/plain": blob }),
         ]);
-        if (!signal.aborted) setMsg("iPhone panosuna kopyalandı.");
+        if (!signal.aborted) {
+          received(copied);
+          if (quick)
+            notify((n) =>
+              n?.revision && n.revision !== revision
+                ? n
+                : { done: "iPhone’a kopyalandı" },
+            );
+          else
+            setMsg(
+              operation === "selection"
+                ? "Mac ve iPhone’a kopyalandı."
+                : "iPhone panosuna kopyalandı.",
+            );
+        }
       }
     } catch {
       if (!signal.aborted) {
+        if (quick) {
+          notify((n) =>
+            n?.revision === revision
+              ? { done: "Aktarılamadı. Panoyu ve izni kontrol et." }
+              : n,
+          );
+          return;
+        }
+        if (operation === "selection") {
+          setMsg(
+            "Metni seçip tekrar dene. Mac’te kopyalandıysa Mac’ten kopyala’yı kullan.",
+          );
+          return;
+        }
         if (operation === "paste") expand(true);
         setMsg(
           operation === "paste"
@@ -97,6 +161,7 @@ export default function Tools({ surface, closeStats }) {
         );
       }
     } finally {
+      clearTimeout(timeout);
       if (request.current === abort) {
         request.current = null;
         setBusy(false);
@@ -117,6 +182,37 @@ export default function Tools({ surface, closeStats }) {
       >
         <SlidersHorizontal size={19} />
       </button>
+      {!open &&
+        notice &&
+        createPortal(
+          <div
+            className="clipNotice"
+            role="status"
+            onMouseDown={(e) => e.preventDefault()}
+          >
+            {notice.done ? (
+              <span>{notice.done}</span>
+            ) : (
+              <>
+                <button
+                  disabled={busy}
+                  onClick={() => transfer("copy", undefined, notice.revision)}
+                >
+                  <ClipboardCopy size={18} />
+                  <span>Mac’te yeni metin</span>
+                  <b>{busy ? "Aktarılıyor…" : "iPhone’a kopyala"}</b>
+                </button>
+                <button
+                  aria-label="Bildirimi kapat"
+                  onClick={() => notify(null)}
+                >
+                  <X size={16} />
+                </button>
+              </>
+            )}
+          </div>,
+          document.querySelector(".stage"),
+        )}
       {open && (
         <div className="scrim" onClick={close}>
           <aside
@@ -199,12 +295,35 @@ export default function Tools({ surface, closeStats }) {
                 [Undo2, "undo", "Geri al"],
                 [PanelsTopLeft, "mission", "Pencereler"],
               ].map(([Icon, key, name]) => (
-                <button key={key} onClick={() => surface.current.shortcut(key)}>
+                <button
+                  key={key}
+                  disabled={busy}
+                  onClick={() =>
+                    key === "copy"
+                      ? transfer("selection")
+                      : surface.current.shortcut(key)
+                  }
+                >
                   <Icon />
                   {name}
                 </button>
               ))}
             </div>
+            <label className="quality">
+              Otomatik mikrofon
+              <input
+                type="checkbox"
+                id="autoMic"
+                defaultChecked={surface.current.prefs.autoMic}
+                onChange={(e) =>
+                  surface.current.preference("autoMic", e.target.checked)
+                }
+              />
+            </label>
+            <p>
+              Mac’teki tanınan dikte veya mikrofon düğmesine dokunduğunda iPhone
+              sesi en fazla 2 dakika iletilir. Kırmızı simgeye dokunarak kapat.
+            </p>
             <h2>İki parmakla kaydır</h2>
             {[
               [

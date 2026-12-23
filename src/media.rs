@@ -295,10 +295,10 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
     loop {
         let v = tokio::select! {
             Ok(Some(line)) = events.next_line() => {
-                if let Some(payload)=line.strip_prefix("fields:")
+                if let Some(payload)=line.strip_prefix("event:")
                     && !paused.load(std::sync::atomic::Ordering::Relaxed)
                     && let Ok(value)=serde_json::from_str::<Value>(payload)
-                    && (value["fields"].is_array() || value["fieldTap"].is_number()) {
+                    && (value["fields"].is_array() || value["fieldTap"].is_number() || value["clipboard"].is_i64()) {
                     send(&mut ws,value).await?;
                 }
                 continue
@@ -368,7 +368,11 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
             window = Instant::now()
         }
         count += 1;
-        ensure!(count <= 100 && s.valid());
+        // Bursts of buffered motion should not evict a drag release or a click.
+        ensure!(count <= 240 && s.valid());
+        if count > 90 && matches!(v["kind"].as_str(), Some("scroll" | "dragMove")) {
+            continue;
+        }
         let line = if v["idr"] == true {
             "idr".into()
         } else if let Some(level) = v["level"].as_u64() {

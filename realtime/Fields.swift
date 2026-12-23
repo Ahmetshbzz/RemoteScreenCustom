@@ -1,7 +1,7 @@
 import AppKit
 import ApplicationServices
 
-// Query geometry and roles only. Never fetch field contents, labels or selections.
+// Field contents and selections are never read. Match button labels locally only.
 private func attribute(_ element: AXUIElement, _ key: String) -> CFTypeRef? {
   var value: CFTypeRef?
   return AXUIElementCopyAttributeValue(element, key as CFString, &value) == .success ? value : nil
@@ -21,7 +21,39 @@ private func bounds(_ item: AXUIElement) -> CGRect? {
   else { return nil }
   return CGRect(origin: origin, size: size)
 }
+enum MicAction: Int {
+  case start = 3
+  case stop = 4
+  static func match(_ label: String) -> MicAction? {
+    let key = label.trimmingCharacters(in: .whitespacesAndNewlines)
+      .folding(
+        options: [.caseInsensitive, .diacriticInsensitive],
+        locale: Locale(identifier: "en_US_POSIX"))
+    switch key {
+    case "dictate", "dictation", "start dictation", "start dictating", "microphone",
+      "voice input", "voice typing", "start voice input", "record voice message", "use microphone",
+      "dikte", "dikte et", "dikteyi baslat", "mikrofon", "mikrofonu ac", "sesle yaz", "sesli giris":
+      return .start
+    case "stop dictation", "stop dictating", "stop voice input", "stop recording",
+      "mute microphone",
+      "dikteyi durdur", "dikteyi bitir", "kaydı durdur", "mikrofonu kapat":
+      return .stop
+    default: return nil
+    }
+  }
+}
+
 private func fieldType(_ item: AXUIElement, _ role: String) -> Int? {
+  if role == "AXButton" {
+    for key in ["AXTitle", "AXDescription", "AXHelp"] {
+      if let title = attribute(item, key) as? String, !title.isEmpty {
+        guard let action = MicAction.match(title), attribute(item, "AXEnabled") as? Bool != false
+        else { return nil }
+        return action.rawValue
+      }
+    }
+    return nil
+  }
   guard
     ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField", "AXSecureTextField"].contains(
       role),
@@ -31,9 +63,9 @@ private func fieldType(_ item: AXUIElement, _ role: String) -> Int? {
   return role == "AXSecureTextField"
     || attribute(item, "AXSubrole") as? String == "AXSecureTextField" ? 2 : 1
 }
-private func reportFields(_ message: [String: Any]) {
+func reportEvent(_ message: [String: Any]) {
   guard let json = try? JSONSerialization.data(withJSONObject: message) else { return }
-  try? FileHandle.standardError.write(contentsOf: Data("fields:".utf8) + json + Data([10]))
+  try? FileHandle.standardError.write(contentsOf: Data("event:".utf8) + json + Data([10]))
 }
 // A small, bounded map lets Safari focus its editor during the user's tap.
 func watchFields() {
@@ -43,7 +75,7 @@ func watchFields() {
         let system = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(system, 0.05)
         var fields = [[Double]]()
-        defer { reportFields(["fields": fields]) }
+        defer { reportEvent(["fields": fields]) }
         guard let app = element(attribute(system, "AXFocusedApplication")),
           let window = element(attribute(app, "AXFocusedWindow"))
         else { return }
@@ -58,6 +90,14 @@ func watchFields() {
           if let type = fieldType(node, role), let rect = bounds(node), !rect.isEmpty {
             let center = CGPoint(x: rect.midX, y: rect.midY)
             guard display.contains(center) else { continue }
+            if type >= 3 {
+              var hit: AXUIElement?
+              guard rect.width <= 240, rect.height <= 100,
+                AXUIElementCopyElementAtPosition(system, Float(center.x), Float(center.y), &hit)
+                  == .success,
+                let hit, CFEqual(hit, node)
+              else { continue }
+            }
             fields.append([
               (rect.minX - display.minX) / display.width,
               (rect.minY - display.minY) / display.height, rect.width / display.width,
@@ -81,9 +121,9 @@ func checkFocus(_ id: Int, at point: CGPoint) {
     let system = AXUIElementCreateSystemWide()
     AXUIElementSetMessagingTimeout(system, 0.08)
     guard let node = element(attribute(system, "AXFocusedUIElement")),
-      let role = attribute(node, "AXRole") as? String, let type = fieldType(node, role),
+      let role = attribute(node, "AXRole") as? String, let type = fieldType(node, role), type <= 2,
       let rect = bounds(node), rect.contains(point)
     else { return }
-    reportFields(["fieldTap": id, "fieldType": type])
+    reportEvent(["fieldTap": id, "fieldType": type])
   }
 }

@@ -1,10 +1,17 @@
 import AppKit
 import ApplicationServices
 
-@MainActor func readPlainText(_ board: NSPasteboard) -> Data? {
+@MainActor func offersPlainText(_ board: NSPasteboard) -> Bool {
   let sensitive = ["org.nspasteboard.ConcealedType", "org.nspasteboard.TransientType"]
-  guard !(board.types ?? []).contains(where: { sensitive.contains($0.rawValue) }),
-    let value = board.string(forType: .string), (1...16384).contains(value.utf8.count)
+  let types = board.types ?? []
+  return types.contains(.string) && !types.contains(where: { sensitive.contains($0.rawValue) })
+}
+
+@MainActor func readPlainText(_ board: NSPasteboard, revision: Int? = nil) -> Data? {
+  let before = board.changeCount
+  guard revision == nil || before == revision, offersPlainText(board),
+    let value = board.string(forType: .string), (1...16384).contains(value.utf8.count),
+    board.changeCount == before
   else { return nil }
   return Data(value.utf8)
 }
@@ -19,9 +26,27 @@ import ApplicationServices
 // This helper runs only on explicit, authenticated clipboard requests.
 @MainActor func transferClipboard(_ operation: String) -> Bool {
   guard CGPreflightScreenCaptureAccess(), AXIsProcessTrusted() else { return false }
-  if operation == "--copy" {
-    guard let data = readPlainText(.general) else { return false }
-    FileHandle.standardOutput.write(data)
+  let board = NSPasteboard.general
+  if operation == "--copy" || operation == "--selection" {
+    var revision = board.changeCount
+    if operation == "--selection" {
+      guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
+        shortcut("copy")
+      else { return false }
+      // Never return the old clipboard when the app has no selected text.
+      for _ in 0..<50 {
+        Thread.sleep(forTimeInterval: 0.02)
+        if board.changeCount != revision && offersPlainText(board) { break }
+      }
+      guard board.changeCount != revision,
+        NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+      else { return false }
+      revision = board.changeCount
+    } else if let requested = CommandLine.arguments.dropFirst(2).first {
+      guard Int(requested) == revision else { return false }
+    }
+    guard let data = readPlainText(board, revision: revision) else { return false }
+    FileHandle.standardOutput.write(Data("\(revision)\n".utf8) + data)
     return true
   }
   guard operation == "--paste",
@@ -32,8 +57,11 @@ import ApplicationServices
   let change = NSPasteboard.general.changeCount
   Thread.sleep(forTimeInterval: 0.045)
   guard target == NSWorkspace.shared.frontmostApplication?.processIdentifier,
-    change == NSPasteboard.general.changeCount else { return false }
-  return shortcut("paste")
+    change == NSPasteboard.general.changeCount
+  else { return false }
+  guard shortcut("paste") else { return false }
+  FileHandle.standardOutput.write(Data("\(change)\n".utf8))
+  return true
 }
 
 func shortcut(_ action: String) -> Bool {
@@ -45,7 +73,7 @@ func shortcut(_ action: String) -> Bool {
     "mission": (126, .maskControl), "windows": (125, .maskControl),
   ]
   guard let (key, flags) = keys[action] else { return false }
-  if action == "paste" {
+  if action == "paste" || action == "copy" {
     // Send the complete modifier sequence for apps that track Command separately.
     let source = CGEventSource(stateID: .combinedSessionState)
     guard let cmdDown = CGEvent(keyboardEventSource: source, virtualKey: 55, keyDown: true),

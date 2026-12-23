@@ -6,11 +6,16 @@ import AppKit
     defer { board.releaseGlobally() }
     let text = Data("iİıI eE şğüÖç 😃\nSatır 2".utf8)
     precondition(writePlainText(text, to: board))
-    precondition(readPlainText(board) == text)
+    let firstRevision = board.changeCount
+    precondition(offersPlainText(board))
+    precondition(readPlainText(board, revision: firstRevision) == text)
+    precondition(writePlainText(text, to: board))
+    precondition(readPlainText(board, revision: firstRevision) == nil)
     precondition(!writePlainText(Data(repeating: 65, count: 16385), to: board))
     precondition(!writePlainText(Data([255]), to: board))
     precondition(readPlainText(board) == text)
     board.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
+    precondition(!offersPlainText(board))
     precondition(readPlainText(board) == nil)
     print("PASS: isolated pasteboard, Unicode, bounds, concealed content")
   }

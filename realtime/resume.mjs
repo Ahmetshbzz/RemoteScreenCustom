@@ -64,21 +64,25 @@ export function followSession({ open, report, end, dismiss }) {
     }
     if (id !== generation || unavailable()) return;
     document.body.classList.add("connected");
-    dispose = open(
-      (data) => {
-        if (id !== generation) return;
-        if (data.status.includes("fps")) attempts = 0;
-        report(data);
-      },
-      (reason, temporary) => {
-        if (id !== generation) return;
-        if (temporary) return reconnect();
-        stopped = true;
-        pause();
-        end(reason);
-      },
-      dismiss,
-    );
+    try {
+      dispose = open(
+        (data) => {
+          if (id !== generation) return;
+          if (data.status.includes("Bağlı")) attempts = 0;
+          report(data);
+        },
+        (reason, temporary) => {
+          if (id !== generation) return;
+          if (temporary) return reconnect();
+          stopped = true;
+          pause();
+          end(reason);
+        },
+        dismiss,
+      );
+    } catch {
+      if (id === generation) reconnect();
+    }
   }
   const hide = () => {
     if (away) return;

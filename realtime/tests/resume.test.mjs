@@ -91,3 +91,28 @@ test("brief backgrounding keeps the same sockets and wakes once", () => {
   assert.deepEqual([opened, woke, closed], [1, 1, 0]);
   stop();
 });
+
+test("a failed socket constructor retries without an extra login", async () => {
+  globalThis.window = new EventTarget();
+  globalThis.document = Object.assign(new EventTarget(), {
+    body: { classList: { add() {} } },
+    hidden: false,
+  });
+  let attempts = 0;
+  globalThis.fetch = async () => ({ ok: true, status: 200 });
+  const stop = followSession({
+    open() {
+      if (++attempts === 1) throw new Error("network transition");
+      return () => {};
+    },
+    report() {},
+    dismiss() {},
+    end() {
+      assert.fail();
+    },
+  });
+  window.dispatchEvent(new Event("online"));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(attempts, 2);
+  stop();
+});

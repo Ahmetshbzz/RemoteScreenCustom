@@ -331,7 +331,10 @@ console.log(
 
 sends = [];
 text.focus = () => (sandbox.document.activeElement = text);
-vm.runInContext('fields = [[0.35,0.35,0.3,0.3,1]]; fieldsAt=performance.now();', sandbox);
+vm.runInContext(
+  "fields = [[0.35,0.35,0.3,0.3,1]]; fieldsAt=performance.now();",
+  sandbox,
+);
 fire("pointerdown", 80, 80);
 fire("pointerup", 80, 80);
 assert.equal(elem("typing").hidden, true);
@@ -341,3 +344,35 @@ assert.equal(elem("typing").hidden, false);
 assert.equal(sandbox.document.activeElement, text);
 assert.ok(sends.at(-1).tapID);
 console.log("PASS: touch focuses a mapped text field, not an unrelated target");
+
+const actions = [];
+sandbox.window = { dispatchEvent: (e) => actions.push(e.detail) };
+sandbox.CustomEvent = class {
+  constructor(_, init) {
+    this.detail = init.detail;
+  }
+};
+const tapButton = (type, trusted, age) => {
+  vm.runInContext(
+    `fields=[[0.35,0.35,0.3,0.3,${type}]];fieldsAt=performance.now()-${age}`,
+    sandbox,
+  );
+  fire("pointerdown", 220, 175);
+  elem("screen").listeners.pointerup({
+    pointerId: 1,
+    clientX: 220,
+    clientY: 175,
+    isTrusted: trusted,
+  });
+};
+tapButton(3, true, 0);
+vm.runInContext('preference("autoMic",true,false)', sandbox);
+tapButton(3, false, 0);
+tapButton(3, true, 1500);
+assert.deepEqual(actions, []);
+tapButton(3, true, 0);
+tapButton(4, true, 0);
+assert.deepEqual(actions, [3, 4]);
+console.log(
+  "PASS: automatic mic requires opt-in, trusted touch and a recent target",
+);

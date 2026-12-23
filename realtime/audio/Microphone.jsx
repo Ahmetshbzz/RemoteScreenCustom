@@ -13,6 +13,7 @@ export default function Microphone() {
     current?.node?.disconnect();
     current?.context?.close().catch(() => {});
     clearTimeout(current?.timer);
+    clearTimeout(current?.limit);
     setState("off");
     setError(message);
   }
@@ -21,19 +22,31 @@ export default function Microphone() {
       if (document.hidden) stop();
     };
     const end = () => stop();
+    const stopAutomatic = () => {
+      if (session.current?.auto) stop();
+    };
+    function micTap({ detail }) {
+      if (document.hidden) return;
+      if (detail === 4 || session.current?.auto) return stopAutomatic();
+      if (detail === 3 && !session.current) toggle(true);
+    }
+    window.addEventListener("mic-tap", micTap);
+    window.addEventListener("auto-mic-off", stopAutomatic);
     document.addEventListener("visibilitychange", hide);
     window.addEventListener("pagehide", end);
     window.addEventListener("remote-disconnect", end);
     return () => {
       document.removeEventListener("visibilitychange", hide);
+      window.removeEventListener("mic-tap", micTap);
+      window.removeEventListener("auto-mic-off", stopAutomatic);
       window.removeEventListener("pagehide", end);
       window.removeEventListener("remote-disconnect", end);
       stop();
     };
   }, []);
-  async function toggle() {
+  async function toggle(auto = false) {
     if (session.current) return stop();
-    const current = {};
+    const current = { auto };
     session.current = current;
     setError("");
     setState("waiting");
@@ -47,6 +60,10 @@ export default function Microphone() {
       const running = context.resume().then(
         () => true,
         () => false,
+      );
+      current.timer = setTimeout(
+        () => fail("Mikrofon başlatılamadı. Tekrar dokun."),
+        20000,
       );
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
@@ -69,6 +86,7 @@ export default function Microphone() {
           location.host +
           "/mic",
       ));
+      clearTimeout(current.timer);
       current.timer = setTimeout(
         () => fail("Mikrofon bağlantısı kurulamadı"),
         8000,
@@ -88,6 +106,11 @@ export default function Microphone() {
           };
           context.createMediaStreamSource(stream).connect(node);
           node.connect(context.destination);
+          if (auto)
+            current.limit = setTimeout(
+              () => fail("Otomatik mikrofon süresi doldu"),
+              120000,
+            );
           setState("on");
         } catch {
           fail("Mikrofon akışı başlatılamadı");
@@ -101,7 +124,7 @@ export default function Microphone() {
     <>
       <button
         id="mic"
-        onClick={toggle}
+        onClick={() => toggle()}
         aria-label={
           state === "off" ? "iPhone mikrofonunu aç" : "Mikrofonu kapat"
         }

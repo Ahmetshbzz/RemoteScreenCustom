@@ -201,7 +201,9 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
   }
   @MainActor static func run() async throws {
     signal(SIGPIPE, SIG_IGN)
-    if let op = CommandLine.arguments.dropFirst().first, op == "--copy" || op == "--paste" {
+    if let op = CommandLine.arguments.dropFirst().first,
+      ["--selection", "--copy", "--paste"].contains(op)
+    {
       exit(transferClipboard(op) ? 0 : 2)
     }
     let bench = CommandLine.arguments.contains("--bench")
@@ -222,6 +224,19 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
       return
     }
     watchFields()
+    let board = NSPasteboard.general
+    var revision = board.changeCount
+    let watcher = Task { @MainActor in
+      while !Task.isCancelled {
+        do { try await Task.sleep(for: .milliseconds(450)) } catch { return }
+        let next = board.changeCount
+        guard next != revision else { continue }
+        revision = next
+        // Metadata only. Clipboard text stays on the Mac until a user gesture.
+        reportEvent(["clipboard": next, "available": offersPlainText(board)])
+      }
+    }
+    defer { watcher.cancel() }
     let input = Input()
     defer { input.release() }
     while let line = await Task.detached(operation: { readLine() }).value {

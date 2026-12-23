@@ -16,6 +16,7 @@ pub async fn transfer(
         .try_acquire()
         .map_err(|_| Code::TOO_MANY_REQUESTS)?;
     let (op, text) = match data["operation"].as_str() {
+        Some("selection") => ("--selection", ""),
         Some("copy") => ("--copy", ""),
         Some("paste") => (
             "--paste",
@@ -26,10 +27,15 @@ pub async fn transfer(
         ),
         _ => return Err(Code::BAD_REQUEST),
     };
+    let revision = data
+        .get("revision")
+        .map(|n| n.as_i64().ok_or(Code::BAD_REQUEST))
+        .transpose()?;
     let run = async {
         let exe = std::env::current_exe()?;
         let mut child = Command::new(exe.parent().unwrap().join("../capture"))
             .arg(op)
+            .args(revision.map(|n| n.to_string()))
             .env_clear()
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -54,5 +60,8 @@ pub async fn transfer(
         return Err(Code::UNPROCESSABLE_ENTITY);
     }
     let value = String::from_utf8(result.stdout).map_err(|_| Code::BAD_GATEWAY)?;
-    Ok(Json(json!({"text":value})))
+    let (revision, text) = value.split_once('\n').ok_or(Code::BAD_GATEWAY)?;
+    let revision = revision.parse::<i64>().map_err(|_| Code::BAD_GATEWAY)?;
+    *s.active.lock().unwrap() = std::time::Instant::now();
+    Ok(Json(json!({"text":text,"revision":revision})))
 }
