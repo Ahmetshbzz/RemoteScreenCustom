@@ -2,7 +2,9 @@
 
 ## Başlatma
 
-macOS üzerinde Swift ve ScreenCaptureKit içeren Xcode araçları, Rust 2024 araç zinciri, Node.js ve npm gerekir. Depo kökünde çalıştırın.
+Sıfır bir Mac’te her şeyi tek seferde kurmak için depo kökünde `./setup.sh` çalıştırın. Bu komut giriş şifresini, ChatGPT, OpenCode, BlackHole 2ch, paneli, tüneli ve bekçiyi kurar.
+
+Yalnızca paneli derleyip yerelde açmak için Swift ve ScreenCaptureKit içeren Xcode araçları, Rust 2024 araç zinciri, Node.js ve npm gerekir. Depo kökünde çalıştırın.
 
 ```sh
 ./build.sh

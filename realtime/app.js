@@ -468,7 +468,10 @@ export function bindSurface() {
           }
           if (type === 1) break;
         }
-        if (decoder.decodeQueueSize > 2 || submitted.size > 6) {
+        // A 60 fps stream can briefly queue a few frames on the phone.
+        // Resetting at two queued frames forces a keyframe wait and the
+        // visible rate collapses until the next IDR.
+        if (decoder.decodeQueueSize > 8 || submitted.size > 16) {
           drops += submitted.size;
           decoder.reset();
           submitted.clear();
@@ -796,7 +799,7 @@ export function bindSurface() {
     $("zoom").classList.toggle("active", zoom);
     $("zoomValue").textContent = zoom ? zoomScale.toFixed(1) + "×" : "2×";
     $("hint").textContent = zoom
-      ? "İki parmak: zoom · Tek parmak: ekran"
+      ? "Tek parmak: kaydır · İki parmak: gez · Aç/kapa: zoom"
       : "Dokun: tıkla · Kaydır: scroll · İki parmak: zoom";
     if (zoom) {
       const baseWidth = Math.min(
@@ -872,6 +875,14 @@ export function bindSurface() {
     if (g.kind === "pinch") {
       applyZoom((g.scale * p.distance) / g.distance, p.mid, g.anchor);
     } else if (g.kind === "scroll") {
+      // While the panel is zoomed, two fingers move the enlarged view.
+      // One finger scrolls the Mac content under the finger.
+      if (zoomScale > 1) {
+        $("viewport").scrollLeft -= p.mid.clientX - g.prev.clientX;
+        $("viewport").scrollTop -= p.mid.clientY - g.prev.clientY;
+        g.prev = { clientX: p.mid.clientX, clientY: p.mid.clientY };
+        return;
+      }
       const now = performance.now();
       if (!finish && now - g.sentAt < MOVE_INTERVAL) return;
       const speed = sensitivity();
@@ -909,37 +920,39 @@ export function bindSurface() {
       );
     }
   }
-  // A short tap clicks; a vertical touch swipe scrolls the Mac under the
-  // initial finger location. CSS-pixel deltas keep sensitivity independent of
-  // the remote display resolution and image scaling.
+  // A short tap clicks; a touch swipe scrolls the Mac under the initial
+  // finger location. While zoomed, the same one-finger swipe still scrolls
+  // the app, including sideways. CSS-pixel deltas keep sensitivity independent
+  // of the remote display resolution and image scaling.
   const SWIPE_THRESHOLD = 10,
     MOVE_INTERVAL = 1000 / 65;
   let gesture = null;
   function scrollGesture(e, finish = false) {
     const g = gesture;
-    if (
-      !g ||
-      g.id !== e.pointerId ||
-      g.mode !== "tap" ||
-      g.type === "mouse" ||
-      g.zoom
-    )
+    if (!g || g.id !== e.pointerId || g.mode !== "tap" || g.type === "mouse")
       return false;
     const dx = e.clientX - g.x,
       dy = e.clientY - g.y;
     if (!g.scrolling) {
-      if (Math.abs(dy) < SWIPE_THRESHOLD || Math.abs(dy) < Math.abs(dx))
+      if (g.zoom) {
+        if (Math.hypot(dx, dy) < SWIPE_THRESHOLD) return false;
+      } else if (Math.abs(dy) < SWIPE_THRESHOLD || Math.abs(dy) < Math.abs(dx))
         return false;
       g.scrolling = true;
+      g.sentX = g.x;
       g.sentY = g.y;
     }
     const now = performance.now();
     if (finish || now - g.sentAt >= MOVE_INTERVAL) {
-      const delta = e.clientY - g.sentY;
-      const pixels = clamp(Math.round(delta * sensitivity()), -720, 720);
-      if (pixels) {
-        send({ kind: "scroll", ...g.point, dy: pixels });
-        g.sentY += pixels / sensitivity();
+      const speed = sensitivity();
+      const pixelsY = clamp(Math.round((e.clientY - g.sentY) * speed), -720, 720);
+      const pixelsX = g.zoom
+        ? clamp(Math.round((e.clientX - g.sentX) * speed), -720, 720)
+        : 0;
+      if (pixelsX || pixelsY) {
+        send({ kind: "scroll", ...g.point, dx: pixelsX, dy: pixelsY });
+        g.sentX += pixelsX / speed;
+        g.sentY += pixelsY / speed;
         g.sentAt = now;
       }
     }
@@ -970,11 +983,9 @@ export function bindSurface() {
       type: e.pointerType,
       zoom: zoomScale > 1,
       scrolling: false,
+      sentX: e.clientX,
       sentY: e.clientY,
       sentAt: -Infinity,
-      panX: e.clientX,
-      panY: e.clientY,
-      panning: false,
     };
   });
   $("screen").addEventListener("pointermove", (e) => {
@@ -1006,19 +1017,7 @@ export function bindSurface() {
       e.preventDefault();
       return;
     }
-    if (g.zoom && g.mode === "tap" && g.type !== "mouse") {
-      if (
-        g.panning ||
-        Math.hypot(e.clientX - g.x, e.clientY - g.y) >= SWIPE_THRESHOLD
-      ) {
-        g.panning = true;
-        $("viewport").scrollLeft -= e.clientX - g.panX;
-        $("viewport").scrollTop -= e.clientY - g.panY;
-        g.panX = e.clientX;
-        g.panY = e.clientY;
-        e.preventDefault();
-      }
-    } else if (scrollGesture(e)) e.preventDefault();
+    if (scrollGesture(e)) e.preventDefault();
   });
   function cancelAll() {
     finishDrag(gesture);
@@ -1118,7 +1117,7 @@ export function bindSurface() {
       return;
     }
     if (!g || g.id !== e.pointerId) return;
-    if (g.panning || scrollGesture(e, true)) {
+    if (scrollGesture(e, true)) {
       gesture = null;
       last = g.point;
       return;
@@ -1204,18 +1203,18 @@ export function bindSurface() {
   }
   function syncVisualViewport() {
     const v = globalThis.visualViewport;
-    document.body.classList.toggle(
-      "short-view",
-      (v?.height ?? innerHeight) < 300,
-    );
-    if (v) {
-      document.body.style.setProperty(
-        "--app-height",
-        Math.floor(v.height) + "px",
-      );
+    // iOS Safari can report a 0-height visual viewport while the tab is
+    // returning from the background. Writing that value collapses the page
+    // to a blank white screen until a full reload.
+    const measured = Math.floor(v?.height || 0);
+    const fallback = Math.floor(globalThis.innerHeight || 0);
+    const height = measured >= 120 ? measured : fallback;
+    document.body.classList.toggle("short-view", height > 0 && height < 300);
+    if (height >= 120) {
+      document.body.style.setProperty("--app-height", height + "px");
       document.body.style.setProperty(
         "--app-top",
-        Math.floor(v.offsetTop) + "px",
+        (measured >= 120 ? Math.floor(v.offsetTop) : 0) + "px",
       );
     }
     fitKeyboardFrame();
@@ -1247,6 +1246,16 @@ export function bindSurface() {
   globalThis.visualViewport?.addEventListener("resize", syncVisualViewport);
   globalThis.visualViewport?.addEventListener("scroll", syncVisualViewport);
   globalThis.addEventListener?.("resize", syncVisualViewport);
+  function resyncViewport() {
+    syncVisualViewport();
+    setTimeout(syncVisualViewport, 50);
+    setTimeout(syncVisualViewport, 300);
+    setTimeout(syncVisualViewport, 1000);
+  }
+  globalThis.addEventListener?.("pageshow", resyncViewport);
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) resyncViewport();
+  });
 
   const editor = $("text");
   const segments =

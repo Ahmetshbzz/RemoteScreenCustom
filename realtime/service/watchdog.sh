@@ -20,14 +20,20 @@ if ! pgrep -x cloudflared >/dev/null 2>&1; then
   sleep 2
 fi
 
-public_code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 8 https://screen.example.com/ || true)
-case "$public_code" in
-  200|401|403) ;;
-  *)
-    note "public ${public_code:-000}, restarting tunnel"
-    launchctl kickstart -k "gui/$UID_NUM/local.remotescreencustom.tunnel" || true
-    ;;
-esac
+PUBLIC_URL=""
+if [ -f "$DIR/public-url" ]; then
+  PUBLIC_URL=$(tr -d '[:space:]' < "$DIR/public-url")
+fi
+if [ -n "$PUBLIC_URL" ]; then
+  public_code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 8 "$PUBLIC_URL" || true)
+  case "$public_code" in
+    200|401|403) ;;
+    *)
+      note "public ${public_code:-000}, restarting tunnel"
+      launchctl kickstart -k "gui/$UID_NUM/local.remotescreencustom.tunnel" || true
+      ;;
+  esac
+fi
 
 if [ -f "$LOG" ] && [ "$(wc -l < "$LOG")" -gt 400 ]; then
   tail -n 200 "$LOG" > "$LOG.tmp" && mv "$LOG.tmp" "$LOG"

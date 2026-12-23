@@ -100,6 +100,12 @@ export function followSession({ open, report, end, dismiss }) {
   const show = () => {
     away = false;
     clearTimeout(grace);
+    // pageshow can arrive before Safari clears document.hidden.
+    if (document.hidden) {
+      clearTimeout(retry);
+      retry = setTimeout(show, 50);
+      return;
+    }
     if (hiddenAt != null) {
       const recent = Date.now() - hiddenAt < 12000;
       hiddenAt = null;

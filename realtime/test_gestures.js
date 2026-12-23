@@ -157,13 +157,25 @@ fire("pointerup", 320, 175, "touch", 2);
 fire("pointermove", 135, 195, "touch", 1);
 fire("pointerup", 135, 195, "touch", 1);
 assert.deepEqual(sends, []);
-// A zoomed one-finger swipe pans viewport, not Mac scroll.
+// A zoomed one-finger swipe scrolls the Mac, including sideways.
 const oldScroll = elem("viewport").scrollLeft;
 fire("pointerdown", 220, 175);
 fire("pointermove", 190, 175);
-fire("pointerup", 190, 175);
+fire("pointerup", 190, 145);
+assert.equal(elem("viewport").scrollLeft, oldScroll);
+assert.equal(sends.at(-1).kind, "scroll");
+assert.ok(sends.some((item) => item.kind === "scroll" && item.dx));
+assert.ok(sends.some((item) => item.kind === "scroll" && item.dy));
+sends = [];
+// Two fingers move the zoomed view instead of scrolling the Mac.
+fire("pointerdown", 170, 175, "touch", 1);
+fire("pointerdown", 270, 175, "touch", 2);
+fire("pointermove", 150, 175, "touch", 1);
+fire("pointermove", 250, 175, "touch", 2);
 assert.ok(elem("viewport").scrollLeft > oldScroll);
 assert.deepEqual(sends, []);
+fire("pointerup", 150, 175, "touch", 1);
+fire("pointerup", 250, 175, "touch", 2);
 // Contracting the fingers returns to fit and suppresses taps.
 fire("pointerdown", 120, 175, "touch", 1);
 fire("pointerdown", 320, 175, "touch", 2);
@@ -183,7 +195,7 @@ fire("pointerup", 320, 175, "touch", 2);
 fire("pointerup", 120, 175, "touch", 1);
 assert.deepEqual(sends, []);
 console.log(
-  "PASS: anchored pinch in/out, remaining-finger suppression, zoom pan, drag cancellation",
+  "PASS: anchored pinch in/out, remaining-finger suppression, zoom scroll, drag cancellation",
 );
 // Simulate a keyboard-open iPhone visual viewport: reduce available frame
 // height to fit both the full screen and remaining keyboard controls.

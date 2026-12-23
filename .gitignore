@@ -9,6 +9,7 @@ __pycache__/
 /fast-capture/rollback/
 *.log
 *.secret
+panel-password
 *.sock
 .env
 .env.*

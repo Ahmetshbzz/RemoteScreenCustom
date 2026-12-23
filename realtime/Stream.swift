@@ -195,10 +195,12 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
     force = false
     let start = now()
     lastSubmit = start
+    // Live frames and repeated idle frames must share one clock. Mixing the
+    // ScreenCaptureKit stamp with the host clock makes the phone drop frames
+    // and the displayed rate falls into the single digits.
     let code = VTCompressionSessionEncodeFrame(
       session, imageBuffer: image,
-      presentationTimeStamp: repeatFrame
-        ? CMClockGetTime(CMClockGetHostTimeClock()) : sample.presentationTimeStamp,
+      presentationTimeStamp: CMClockGetTime(CMClockGetHostTimeClock()),
       duration: .invalid, frameProperties: options, infoFlagsOut: nil
     ) { [slots, hardware, drops] code, _, encoded in
       defer { slots.signal() }

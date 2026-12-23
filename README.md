@@ -12,7 +12,15 @@ Sanal bir Mac kullanıyorsanız grafik oturumuna, uygulama kurma yetkisine, ekra
 
 ## Hızlı başlangıç
 
-Mac üzerinde Xcode araçları, Rust 2024 ve Node.js ile çalıştırın.
+Sıfır bir Grok Build macOS makinede depo kökünde tek komut yeter:
+
+```sh
+./setup.sh
+```
+
+Bu komut Mac giriş şifresini ayarlar, ChatGPT (Codex ve Skydive ile), OpenCode, BlackHole 2ch ve Cloudflare tünelini kurar, paneli derler, LaunchAgent’ları yükler ve Ekran Kaydı ile Erişilebilirlik izinlerini açmayı dener. Open Design anahtarı varsa `OPENDESIGN_API_KEY` ile verin; anahtar depoya yazılmaz. Adlandırılmış tünel kimlik bilgileri `~/.cloudflared` içindeyse `screen.example.com` kullanılır, yoksa geçici bir `trycloudflare.com` adresi açılır. Panel parolası `~/Library/Application Support/RemoteScreenCustom/panel-password` dosyasına yazılır.
+
+Yalnızca yerelde denemek için:
 
 ```sh
 ./build.sh
