@@ -14,3 +14,9 @@ __pycache__/
 .env.*
 /target
 node_modules/
+
+.cloudflared/
+*.pem
+*.key
+*.p12
+*.pfx

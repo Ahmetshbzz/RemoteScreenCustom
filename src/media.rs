@@ -37,12 +37,19 @@ pub struct Frame {
 fn word(data: &[u8], offset: usize) -> u32 {
     u32::from_be_bytes(data[offset..offset + 4].try_into().unwrap())
 }
-async fn read_frames(mut output: tokio::process::ChildStdout, s: &Session) -> Result<()> {
+async fn read_frames(
+    mut output: tokio::process::ChildStdout,
+    s: &Session,
+    paused: &std::sync::atomic::AtomicBool,
+) -> Result<()> {
     for seq in 1.. {
         let n = output.read_u32().await? as usize;
         ensure!((25..=4194304).contains(&n));
         let mut data = vec![0; n];
         output.read_exact(&mut data).await?;
+        if paused.load(std::sync::atomic::Ordering::Relaxed) {
+            continue;
+        }
         let key = data[20..]
             .windows(5)
             .any(|n| n[..4] == [0, 0, 0, 1] && n[4] & 31 == 5);
@@ -260,14 +267,19 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
         .parent()
         .unwrap()
         .join("../capture");
-    let mut child = Command::new(path)
-        .env_clear()
+    let mut helper = Command::new(path);
+    helper.env_clear();
+    if std::env::var("RS_HIDPI").as_deref() == Ok("1") {
+        helper.arg("--hidpi");
+    }
+    let mut child = helper
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .kill_on_drop(true)
         .spawn()?;
     let mut input = child.stdin.take().unwrap();
-    let reader = read_frames(child.stdout.take().unwrap(), s);
+    let paused = std::sync::atomic::AtomicBool::new(false);
+    let reader = read_frames(child.stdout.take().unwrap(), s, &paused);
     let _helper = Helper(Some(child));
     let (commands, mut direct) = mpsc::channel::<Bytes>(16);
     let mut drag: Option<Instant> = None;
@@ -323,6 +335,12 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
                     stream = None;
                     continue
                 }
+                if let Some(hidden)=v["suspend"].as_bool(){
+                    paused.store(hidden,std::sync::atomic::Ordering::Relaxed);
+                    heartbeat=Instant::now();
+                    input.write_all(if hidden{b"release\n"}else{b"idr\n"}).await?;
+                    continue
+                }
                 if v["ping"].is_number() {
                     heartbeat = Instant::now();
                     let stats = s.frames.borrow().as_ref().map(|f| json!({
@@ -345,7 +363,7 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
         let line = if v["idr"] == true {
             "idr".into()
         } else if let Some(level) = v["level"].as_u64() {
-            if level > 3 || last_level.elapsed().as_secs() < 2 {
+            if level > 5 || last_level.elapsed().as_millis() < 250 {
                 continue;
             }
             last_level = Instant::now();
@@ -367,6 +385,45 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
             input.write_all(format!("{line}\n").as_bytes()),
         )
         .await??;
+    }
+    Ok(())
+}
+
+pub async fn microphone(mut ws: WebSocket, s: &Session) -> Result<()> {
+    use std::process::Stdio;
+    ensure!(s.control.available_permits() == 0);
+    let path = std::env::current_exe()?
+        .parent()
+        .unwrap()
+        .join("../receiver");
+    let mut child = Command::new(path)
+        .env_clear()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
+    let mut input = child.stdin.take().unwrap();
+    ensure!(
+        timeout(
+            Duration::from_secs(5),
+            child.stdout.take().unwrap().read_u8()
+        )
+        .await??
+            == 1
+    );
+    ws.send(Message::Text("ready".into())).await?;
+    let mut start = Instant::now();
+    let mut packets = 0;
+    while let Some(Ok(Message::Binary(frame))) = timeout(Duration::from_secs(5), ws.recv()).await? {
+        if start.elapsed().as_secs() >= 1 {
+            start = Instant::now();
+            packets = 0
+        }
+        packets += 1;
+        ensure!(
+            s.valid() && s.control.available_permits() == 0 && frame.len() == 960 && packets <= 100
+        );
+        timeout(Duration::from_millis(150), input.write_all(&frame)).await??;
     }
     Ok(())
 }

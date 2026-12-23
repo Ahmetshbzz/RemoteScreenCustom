@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")"
-if [ ! -x target/release/remote-screen ] || [ ! -x target/capture ]; then
+if [ ! -x target/release/remote-screen ] || [ ! -x target/capture ] || [ ! -x target/receiver ]; then
     ./build.sh
 fi
 if [ -z "${RS_ORIGIN:-}" ]; then

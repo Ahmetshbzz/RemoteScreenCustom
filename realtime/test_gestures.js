@@ -8,7 +8,7 @@ function elem(id) {
   if (nodes[id]) return nodes[id];
   const classes = new Set(),
     el = {
-      hidden: false,
+      hidden: id === "typing",
       listeners: {},
       style: {},
       scrollLeft: 0,
@@ -79,7 +79,7 @@ vm.runInContext(
   fs
     .readFileSync("app.js", "utf8")
     .split(/export function bindSurface\(\)\s*\{/)[1]
-    .split(/return \{\s*open\s*\}/)[0] +
+    .split(/return \{\s*open, prefs, preference, shortcut\s*\}/)[0] +
     "\nsend=(data)=>globalThis.capture(data);",
   sandbox,
 );
@@ -247,6 +247,8 @@ sends = [];
 text.value = sentinel + "Türkçe İ ı ş ğ ö ü 😃";
 key("input", { inputType: "insertText" });
 assert.deepEqual(sends, [{ kind: "text", text: "Türkçe İ ı ş ğ ö ü 😃" }]);
+assert.equal(text.value, "Türkçe İ ı ş ğ ö ü 😃");
+vm.runInContext("resetTextBuffer()", sandbox);
 assert.equal(text.value, sentinel);
 sends = [];
 key("compositionstart");
@@ -262,6 +264,7 @@ console.log(
   "PASS: native repeated Backspace, non-cancelable fallback, Turkish/emoji, IME once, sentinel never sent",
 );
 sends = [];
+vm.runInContext("resetTextBuffer()", sandbox);
 heldDelete.listeners.pointerdown({ isPrimary: true, preventDefault() {} });
 assert.equal(sends.length, 1);
 timer();
@@ -274,10 +277,54 @@ assert.ok(sends.every((x) => x.key === "Backspace"));
 console.log("PASS: held delete and cancellation");
 
 sends = [];
+vm.runInContext("resetTextBuffer()", sandbox);
 const emailAndLetters = "eEe deneme@example.com iİıI çÇğĞöÖşŞüÜ";
 for (const c of emailAndLetters) {
-  text.value = sentinel + c;
+  text.value += c;
   key("input", { inputType: "insertText", data: c });
 }
-assert.equal(sends.map(x => x.text).join(""), emailAndLetters);
+assert.equal(sends.map((x) => x.text).join(""), emailAndLetters);
 console.log("PASS: e/E, repeated letters, email and Turkish keyboard");
+sends = [];
+vm.runInContext("resetTextBuffer()", sandbox);
+text.value = "deneme";
+text.selectionStart = text.selectionEnd = 6;
+key("input", { inputType: "insertText" });
+text.value = "deXeme";
+text.selectionStart = text.selectionEnd = 3;
+key("input", { inputType: "insertText" });
+assert.deepEqual(sends.at(-1), { kind: "edit", move: -3, erase: 1, text: "X" });
+console.log("PASS: replace a selection in the middle of text");
+vm.runInContext('mode="tap"; applyZoom(1)', sandbox);
+function swipe(dx, dy) {
+  sends = [];
+  for (const [type, x, y] of [
+    ["pointerdown", 0, 0],
+    ["pointermove", dx, dy],
+    ["pointerup", dx, dy],
+  ]) {
+    fire(type, 140 + x, 150 + y);
+    fire(type, 240 + x, 150 + y, "touch", 2);
+  }
+  return sends;
+}
+for (const [dx, dy] of [
+  [60, 0],
+  [-60, 0],
+  [0, -60],
+  [0, 60],
+]) {
+  assert.deepEqual(swipe(dx, dy), [
+    { kind: "scroll", x: 0.425, y: 0.4, dx: dx * 1.8, dy: dy * 1.8 },
+  ]);
+}
+assert.equal(swipe(0, 0)[0].kind, "right");
+vm.runInContext(
+  'preference("horizontal","spaces"); preference("vertical","windows")',
+  sandbox,
+);
+assert.deepEqual(swipe(-66, 0), [{ kind: "shortcut", key: "right" }]);
+assert.deepEqual(swipe(0, -66), [{ kind: "shortcut", key: "mission" }]);
+console.log(
+  "PASS: two-finger horizontal/vertical scroll, secondary click, Spaces and Mission Control",
+);

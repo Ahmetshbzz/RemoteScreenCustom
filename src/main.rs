@@ -1,4 +1,5 @@
 use axum::serve::ListenerExt;
+mod clipboard;
 mod media;
 use axum::{
     Json, Router,
@@ -40,6 +41,8 @@ struct Session {
     revoked: watch::Sender<bool>,
     control: Arc<Semaphore>,
     video: Arc<Semaphore>,
+    mic: Arc<Semaphore>,
+    clipboard: Semaphore,
     frames: watch::Sender<Option<Frame>>,
 }
 impl Session {
@@ -131,6 +134,8 @@ async fn login(State(app): State<App>, Json(data): Json<Value>) -> Result<Respon
         revoked: watch::channel(false).0,
         control: Arc::new(Semaphore::new(1)),
         video: Arc::new(Semaphore::new(1)),
+        mic: Arc::new(Semaphore::new(1)),
+        clipboard: Semaphore::new(1),
         frames: watch::channel(None).0,
     })) {
         old.revoked.send_replace(true);
@@ -149,16 +154,25 @@ async fn socket(
 ) -> Result<Response, Code> {
     let s = session(&app, &h)?;
     let control = uri.path() == "/control";
-    let permit = if control { &s.control } else { &s.video }
-        .clone()
-        .try_acquire_owned()
-        .map_err(|_| Code::CONFLICT)?;
+    let mic = uri.path() == "/mic";
+    let permit = if mic {
+        &s.mic
+    } else if control {
+        &s.control
+    } else {
+        &s.video
+    }
+    .clone()
+    .try_acquire_owned()
+    .map_err(|_| Code::CONFLICT)?;
     Ok(ws
         .max_message_size(65536)
         .max_frame_size(65536)
         .on_upgrade(move |ws| async move {
             let _permit = permit;
-            if control {
+            if mic {
+                tokio::select! {_=s.expired()=>{},_=media::microphone(ws,&s)=>{}}
+            } else if control {
                 tokio::select! {
                     _ = s.expired() => {}
                     result = media::control(ws, &s, &app.ice) => {
@@ -177,7 +191,7 @@ async fn socket(
 async fn guard(State(app): State<App>, req: Request<Body>, next: Next) -> Response {
     let h = req.headers();
     let post = req.method() == "POST";
-    let socket = matches!(req.uri().path(), "/control" | "/video");
+    let socket = matches!(req.uri().path(), "/control" | "/video" | "/mic");
     if header(h, "host") != app.origin.split_once("://").unwrap().1
         || ((post || socket || h.contains_key("origin")) && header(h, "origin") != app.origin)
         || (post
@@ -205,6 +219,46 @@ async fn guard(State(app): State<App>, req: Request<Body>, next: Next) -> Respon
     }
     r
 }
+fn credentials() -> anyhow::Result<([u8; 32], [u8; 32])> {
+    use std::io::{Read, Write};
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let path = std::env::var_os("RS_AUTH_FILE");
+    if let Some(ref file) = path
+        && std::path::Path::new(file).try_exists()?
+    {
+        let mut reader = std::fs::File::open(file)?;
+        let metadata = reader.metadata()?;
+        anyhow::ensure!(
+            metadata.is_file()
+                && metadata.permissions().mode() & 0o077 == 0
+                && metadata.len() == 64,
+            "Expected a private 64-byte verifier"
+        );
+        let (mut salt, mut digest) = ([0; 32], [0; 32]);
+        reader.read_exact(&mut salt)?;
+        reader.read_exact(&mut digest)?;
+        return Ok((salt, digest));
+    }
+    let password = rpassword::prompt_password("Password (16+ characters): ")?;
+    anyhow::ensure!(
+        password.chars().count() >= 16 && password.len() <= 256,
+        "Invalid length"
+    );
+    let salt: [u8; 32] = rand::random();
+    let digest = hash(&password, &salt);
+    if let Some(file) = path {
+        let mut writer = std::fs::OpenOptions::new()
+            .mode(0o600)
+            .create_new(true)
+            .write(true)
+            .open(file)?;
+        writer.write_all(&salt)?;
+        writer.write_all(&digest)?;
+        writer.sync_all()?;
+    }
+    Ok((salt, digest))
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let port = match std::env::var("RS_PORT") {
@@ -231,14 +285,7 @@ async fn main() -> anyhow::Result<()> {
     } else {
         vec![]
     };
-    let password = rpassword::prompt_password("Temporary password (16+ characters): ")?;
-    anyhow::ensure!(
-        password.chars().count() >= 16 && password.len() <= 256,
-        "Invalid length"
-    );
-    let salt: [u8; 32] = rand::random();
-    let digest = hash(&password, &salt);
-    drop(password);
+    let (salt, digest) = credentials()?;
     let state = Arc::new(Config {
         cookie: if external.is_some() {
             "__Host-rs_session"
@@ -278,6 +325,10 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/login", post(login))
         .route("/api/logout", post(logout))
         .route(
+            "/api/clipboard",
+            post(clipboard::transfer).layer(DefaultBodyLimit::max(100_000)),
+        )
+        .route(
             "/api/status",
             get(|State(app): State<App>, h: HeaderMap| async move {
                 session(&app, &h).map(|_| Json(json!({"ok":true})))
@@ -285,6 +336,16 @@ async fn main() -> anyhow::Result<()> {
         )
         .route("/control", get(socket))
         .route("/video", get(socket))
+        .route("/mic", get(socket))
+        .route(
+            "/voice.js",
+            get(|| async {
+                (
+                    [("content-type", "application/javascript")],
+                    include_str!("../realtime/audio/worklet.js"),
+                )
+            }),
+        )
         .layer(DefaultBodyLimit::max(2048))
         .layer(middleware::from_fn_with_state(state.clone(), guard))
         .with_state(state);
@@ -373,6 +434,24 @@ mod tests {
 
             let response = routes.clone().oneshot(request).await.unwrap();
             assert_eq!(response.status(), expected);
+        }
+    }
+    #[tokio::test]
+    async fn clipboard_requires_session_and_active_control() {
+        let (app, p) = fixture();
+        for (headers, code) in [
+            (HeaderMap::new(), Code::UNAUTHORIZED),
+            (signin(&app, &p).await, Code::CONFLICT),
+        ] {
+            for op in ["copy", "paste"] {
+                let result = clipboard::transfer(
+                    State(app.clone()),
+                    headers.clone(),
+                    Json(json!({"operation":op})),
+                )
+                .await;
+                assert_eq!(result.unwrap_err(), code);
+            }
         }
     }
     #[tokio::test]

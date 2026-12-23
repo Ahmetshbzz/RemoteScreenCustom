@@ -421,3 +421,231 @@ form [type="submit"] {
   inset: 0;
   background: #030406;
 }
+.editorRow {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+#typing .editorRow button {
+  flex: none;
+  width: 38px;
+  padding: 0;
+  color: var(--muted);
+}
+#typing .editorRow button[aria-pressed="true"] {
+  background: var(--soft);
+  color: var(--accent);
+}
+.editorRow svg {
+  width: 19px;
+}
+#text {
+  min-width: 0;
+  user-select: text;
+  -webkit-user-select: text;
+  line-height: 22px;
+  white-space: pre;
+  overflow: auto;
+}
+#text.masked {
+  -webkit-text-security: disc;
+}
+.typing-open #viewport {
+  flex: 1 1 0;
+  height: auto;
+}
+.typing-open .bottom,
+.typing-open header {
+  display: none;
+}
+.typing-open #root {
+  overflow: hidden;
+}
+.typing-open .controls button {
+  flex-direction: row;
+  min-height: 34px;
+  padding: 4px;
+}
+.typing-open .controls {
+  padding: 2px;
+}
+.typing-open .controls svg {
+  width: 17px;
+}
+.typing-open {
+  padding-bottom: 0;
+}
+.short-view.typing-open .controls {
+  display: none;
+}
+.short-view.typing-open #typing {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(235px, 42%);
+  gap: 6px;
+  padding: 3px 5px;
+}
+.short-view.typing-open #typing .tools {
+  padding: 0;
+  gap: 2px;
+}
+.short-view.typing-open #typing button {
+  min-height: 34px;
+  padding: 0 2px;
+}
+@media (max-width: 565px) {
+  .short-view.typing-open #typing {
+    display: block;
+  }
+  .short-view.typing-open #typing .tools {
+    display: none;
+  }
+}
+.quality {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+  margin: 4px 0 8px;
+}
+.quality select {
+  color: var(--accent);
+  font: inherit;
+  border: 0;
+  background: var(--soft);
+  padding: 7px;
+  border-radius: 8px;
+}
+#mic {
+  color: var(--muted);
+}
+#mic[aria-pressed="true"] {
+  background: var(--error);
+  color: var(--bg);
+}
+.micError {
+  position: absolute;
+  top: 54px;
+  z-index: 4;
+  left: 10px;
+  right: 10px;
+  background: var(--surface);
+  color: var(--error);
+}
+@media (max-width: 425px) {
+  .connected header {
+    gap: 3px;
+    padding: 0 8px;
+  }
+  .connected header strong {
+    font-size: 13px;
+  }
+  .connected header > svg {
+    display: none;
+  }
+  .connected header button {
+    padding: 0 7px;
+  }
+}
+.typing-open:has(#mic[aria-pressed="true"]) header {
+  display: flex;
+  position: absolute;
+  right: 6px;
+  top: 4px;
+  z-index: 3;
+  height: 34px;
+  padding: 0;
+}
+.typing-open header > *:not(#mic) {
+  display: none;
+}
+.typing-open #mic {
+  min-height: 32px;
+}
+.scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 6;
+  background: #080e192b;
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-end;
+  padding: calc(6px + env(safe-area-inset-top))
+    max(8px, env(safe-area-inset-right)) calc(6px + env(safe-area-inset-bottom))
+    8px;
+  height: var(--app-height, 100dvh);
+}
+.settings {
+  width: min(100%, 362px);
+  max-height: 100%;
+  overflow: auto;
+  padding: 5px 16px 15px;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 21px;
+  box-shadow: 0 14px 48px #0003;
+  letter-spacing: normal;
+}
+.settings .metricTitle button {
+  margin-right: -9px;
+  color: var(--muted);
+}
+.settings h2 {
+  font-size: 14px;
+  font-weight: 600;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+.settings p {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.4;
+  margin: 8px 0;
+}
+.settings input {
+  accent-color: var(--accent);
+}
+.settings input[type="checkbox"] {
+  width: 20px;
+  height: 20px;
+}
+.settings .quality {
+  min-height: 34px;
+  margin: 4px 0;
+}
+.clipActions,
+.shortcuts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+}
+.shortcuts {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.clipActions button,
+.shortcuts button {
+  background: var(--soft);
+  color: var(--accent);
+  font-size: 12px;
+  padding: 6px 2px;
+  gap: 5px;
+}
+.shortcuts button {
+  flex-direction: column;
+  color: var(--text);
+  background: var(--bg);
+  font-size: 11px;
+  min-height: 56px;
+}
+.settings svg {
+  width: 18px;
+  height: 18px;
+}
+@media (max-width: 365px) {
+  .connected header strong {
+    display: none;
+  }
+  .clipActions button {
+    flex-direction: column;
+  }
+}

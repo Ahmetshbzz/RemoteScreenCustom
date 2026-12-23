@@ -1,3 +1,5 @@
+import Tools from "./Tools.jsx";
+import Microphone from "./audio/Microphone.jsx";
 import React, { useState, useLayoutEffect, useEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import {
@@ -10,6 +12,8 @@ import {
   Activity,
   X,
   LogOut,
+  KeyboardOff,
+  ShieldCheck,
   Eye,
   EyeOff,
   ArrowRight,
@@ -120,6 +124,17 @@ function Performance({ data, visible, dismiss }) {
             .join(" ")}
         />
       </svg>
+      <label className="quality">
+        Görüntü
+        <select id="quality" defaultValue="auto">
+          <option value="auto">Otomatik · 1920×1200</option>
+          <option value="5">1920×1200</option>
+          <option value="4">1600×1000</option>
+          <option value="3">1280×800</option>
+          <option value="1">1024×640</option>
+          <option value="0">768×480</option>
+        </select>
+      </label>
       <div id="numbers">
         {data?.rows?.map(([key, value]) => (
           <div key={key}>
@@ -179,16 +194,24 @@ function Surface({ connected, metrics, toggle }) {
         </button>
       </div>
       <div id="typing" hidden>
-        <textarea
-          aria-label="Mac’e yaz"
-          rows={1}
-          id="text"
-          autoComplete="off"
-          autoCorrect="off"
-          autoCapitalize="off"
-          spellCheck={false}
-          placeholder="Mac’e yaz…"
-        />
+        <div className="editorRow">
+          <button id="privacy" aria-pressed="false" aria-label="Gizli yazım">
+            <ShieldCheck />
+          </button>
+          <textarea
+            aria-label="Mac’e yaz"
+            rows={1}
+            id="text"
+            autoComplete="off"
+            autoCorrect="off"
+            autoCapitalize="off"
+            spellCheck={false}
+            placeholder="Mac’e yaz…"
+          />
+          <button id="hideKeyboard" aria-label="Klavyeyi kapat">
+            <KeyboardOff />
+          </button>
+        </div>
         <div className="tools">
           {keys.map(([key, label]) => (
             <button data-key={key} key={key} aria-label={key}>
@@ -251,6 +274,11 @@ function App() {
         {connected && (
           <>
             <span id="status">{data?.status || "Bağlanıyor…"}</span>
+            <Tools
+              surface={surface}
+              closeStats={() => setMetrics(false)}
+            />{" "}
+            <Microphone />
             <button id="logout" onClick={logout} aria-label="Çıkış">
               <LogOut size={19} />
             </button>

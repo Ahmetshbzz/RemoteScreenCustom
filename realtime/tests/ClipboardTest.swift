@@ -1,0 +1,17 @@
+import AppKit
+
+@main struct ClipboardTest {
+  @MainActor static func main() {
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    let text = Data("iİıI eE şğüÖç 😃\nSatır 2".utf8)
+    precondition(writePlainText(text, to: board))
+    precondition(readPlainText(board) == text)
+    precondition(!writePlainText(Data(repeating: 65, count: 16385), to: board))
+    precondition(!writePlainText(Data([255]), to: board))
+    precondition(readPlainText(board) == text)
+    board.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
+    precondition(readPlainText(board) == nil)
+    print("PASS: isolated pasteboard, Unicode, bounds, concealed content")
+  }
+}

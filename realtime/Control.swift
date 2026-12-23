@@ -21,7 +21,27 @@ final class Input {
     let bounds = CGDisplayBounds(displayID)
     guard action == "input" else { return ["ok": false, "error": "unknown action"] }
     let kind = req["kind"] as? String ?? ""
-    if kind == "text" {
+    if kind == "shortcut" {
+      return ["ok": shortcut(req["key"] as? String ?? "")]
+    }
+    if kind == "edit" {
+      guard let move = req["move"] as? Int, (-512...512).contains(move),
+        let erase = req["erase"] as? Int, (0...512).contains(erase),
+        let text = req["text"] as? String, text.utf16.count <= 512
+      else { return ["ok": false] }
+      func press(_ code: CGKeyCode, _ count: Int) {
+        for _ in 0..<count {
+          for down in [true, false] {
+            let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)
+            event?.flags = []
+            event?.post(tap: .cghidEventTap)
+          }
+        }
+      }
+      press(move < 0 ? 123 : 124, abs(move))
+      press(51, erase)
+      if !text.isEmpty { keyboard.events(for: text) { $0.post(tap: .cghidEventTap) } }
+    } else if kind == "text" {
       guard let text = req["text"] as? String, text.utf16.count <= 512 else {
         return ["ok": false, "error": "bad text"]
       }
@@ -61,15 +81,17 @@ final class Input {
           )?.post(tap: .cghidEventTap)
         }
       } else if kind == "scroll" {
-        guard let dy = req["dy"] as? Int, (-720...720).contains(dy) else {
+        let dx = req["dx"] as? Int ?? 0
+        guard let dy = req["dy"] as? Int, (-720...720).contains(dy), (-720...720).contains(dx)
+        else {
           return ["ok": false, "error": "bad scroll"]
         }
         CGEvent(
           mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: point,
           mouseButton: .left)?.post(tap: .cghidEventTap)
         CGEvent(
-          scrollWheelEvent2Source: source, units: .pixel, wheelCount: 1, wheel1: Int32(dy),
-          wheel2: 0,
+          scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2, wheel1: Int32(dy),
+          wheel2: Int32(dx),
           wheel3: 0)?.post(tap: .cghidEventTap)
       } else if kind == "dragStart" {
         release()

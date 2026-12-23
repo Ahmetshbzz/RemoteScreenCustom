@@ -7,7 +7,10 @@ export function followSession({ open, report, end, dismiss }) {
     attempts = 0,
     stopped = false,
     away = false;
+  let grace, hiddenAt;
   function pause() {
+    clearTimeout(grace);
+    hiddenAt = null;
     generation++;
     clearTimeout(retry);
     pending?.abort();
@@ -78,12 +81,27 @@ export function followSession({ open, report, end, dismiss }) {
     );
   }
   const hide = () => {
+    if (away) return;
     away = true;
+    if (dispose?.suspend?.()) {
+      hiddenAt = Date.now();
+      grace = setTimeout(() => {
+        if (away) pause();
+      }, 12000);
+      return;
+    }
     pause();
     report({ status: "Yeniden bağlanıyor…" });
   };
   const show = () => {
     away = false;
+    clearTimeout(grace);
+    if (hiddenAt != null) {
+      const recent = Date.now() - hiddenAt < 12000;
+      hiddenAt = null;
+      if (recent && dispose?.wake?.()) return;
+      pause();
+    }
     resume();
   };
   const visibility = () => (document.hidden ? hide() : show());

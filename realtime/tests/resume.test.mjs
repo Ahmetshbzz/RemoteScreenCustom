@@ -59,3 +59,35 @@ test("Safari background, duplicate resume events, expired session and explicit l
   assert.equal(count, 3);
   assert.equal(closed, 3);
 });
+test("brief backgrounding keeps the same sockets and wakes once", () => {
+  globalThis.window = new EventTarget();
+  globalThis.document = Object.assign(new EventTarget(), {
+    body: { classList: { add() {} } },
+    hidden: false,
+  });
+  let opened = 0,
+    woke = 0,
+    closed = 0;
+  const stop = followSession({
+    open() {
+      opened++;
+      const dispose = () => closed++;
+      dispose.suspend = () => true;
+      dispose.wake = () => {
+        woke++;
+        return true;
+      };
+      return dispose;
+    },
+    report() {},
+    dismiss() {},
+    end() {
+      assert.fail();
+    },
+  });
+  window.dispatchEvent(new Event("pagehide"));
+  window.dispatchEvent(new Event("pageshow"));
+  window.dispatchEvent(new Event("pageshow"));
+  assert.deepEqual([opened, woke, closed], [1, 1, 0]);
+  stop();
+});

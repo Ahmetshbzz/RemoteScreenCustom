@@ -1,6 +1,7 @@
-export async function post(path, data) {
+export async function post(path, data, signal) {
   const res = await fetch("/api/" + path, {
     method: "POST",
+    signal,
     headers: { "Content-Type": "application/json", "X-Remote-Intent": "1" },
     body: JSON.stringify(data),
     credentials: "same-origin",
@@ -44,13 +45,49 @@ export function bindSurface() {
     fitKeyboardFrame();
   }
   function send(data) {
-    live?.input(data);
+    return live?.input(data);
+  }
+  const prefs = {
+    horizontal: "scroll",
+    vertical: "scroll",
+    speed: 1.8,
+    natural: true,
+  };
+  function preference(key, value, save = true) {
+    if (
+      (key === "horizontal" &&
+        ["history", "spaces", "scroll"].includes(value)) ||
+      (key === "vertical" && ["windows", "scroll"].includes(value)) ||
+      (key === "speed" &&
+        Number.isFinite(value) &&
+        value >= 0.5 &&
+        value <= 3.5) ||
+      (key === "natural" && typeof value === "boolean")
+    ) {
+      prefs[key] = value;
+      if (save)
+        try {
+          localStorage.setItem("trackpad", JSON.stringify(prefs));
+        } catch {}
+    }
+  }
+  try {
+    for (const [key, val] of Object.entries(
+      JSON.parse(localStorage.getItem("trackpad") || "{}"),
+    ))
+      preference(key, val, false);
+  } catch {}
+  const sensitivity = () => prefs.speed * (prefs.natural ? 1 : -1);
+  function shortcut(key) {
+    send({ kind: "shortcut", key });
+    fieldChanged();
   }
   function reset() {
     screenBox.naturalWidth = screenBox.naturalHeight = 0;
     pointers.clear();
     pinch = gesture = null;
     blockSingle = false;
+    restoreZoom = undefined;
     zoomScale = 1;
     screenBox.style.width = screenBox.style.height = "";
     $("viewport").classList.remove("zoom");
@@ -65,11 +102,14 @@ export function bindSurface() {
   }
   function open(report, fail, hideMetrics) {
     live = connect(report, fail, hideMetrics);
-    return () => {
+    const dispose = () => {
       live.close();
       live = null;
       reset();
     };
+    dispose.suspend = live.suspend;
+    dispose.wake = live.wake;
+    return dispose;
   }
   function connect(report, onError, hideMetrics) {
     const url =
@@ -102,7 +142,7 @@ export function bindSurface() {
       armed = false,
       submitted = new Map();
     let previous = { time: performance.now(), frames, bytes, drops },
-      level = 3,
+      level = 5,
       good = 0,
       bad = 0;
     function signal(data) {
@@ -112,8 +152,11 @@ export function bindSurface() {
     function close() {
       if (closed) return;
       closed = true;
+      window.dispatchEvent(new Event("remote-disconnect"));
       screenBox.removeEventListener("pointerdown", resume);
       clearInterval(timer);
+      clearTimeout(qualityTimer);
+      clearTimeout(watchdog);
       clearTimeout(timeout);
       control.close();
       clearTimeout(firstFrameTimer);
@@ -166,7 +209,7 @@ export function bindSurface() {
         control.bufferedAmount > 32768
       ) {
         feedback("Bağlantı hazır değil");
-        return;
+        return false;
       }
       if (armed && data.kind === "tap") {
         armed = false;
@@ -283,7 +326,18 @@ export function bindSurface() {
     }
     // Bootstrap over the tunnel while ICE gathers. Keep the video element
     // visible beneath the canvas so WebKit can present its first RTC frame.
+    const quality = $("quality");
+    let qualityTimer;
+    quality.onchange = () => {
+      clearTimeout(qualityTimer);
+      qualityTimer = setTimeout(() => {
+        level = quality.value === "auto" ? 5 : Number(quality.value);
+        signal({ level });
+        good = bad = 0;
+      }, 300);
+    };
     control.onopen = () => {
+      if (quality.value !== "auto") quality.onchange();
       if (!closed && globalThis.VideoDecoder) startPreview();
     };
     function startPreview() {
@@ -402,6 +456,7 @@ export function bindSurface() {
       }
       if (m.fallback) fallback();
       if (m.pong != null) {
+        clearTimeout(watchdog);
         lastReply = performance.now();
         rtt = lastReply - m.pong;
         stats = m.stats;
@@ -414,7 +469,7 @@ export function bindSurface() {
     }
     const fmt = (v) => (Number.isFinite(v) ? v.toFixed(1) : "—");
     async function sample() {
-      if (closed) return;
+      if (closed || suspended) return;
       if (performance.now() - lastReply > 10000)
         return fail("Bağlantı zaman aşımına uğradı", true);
       if (control.readyState !== 1) return;
@@ -464,7 +519,10 @@ export function bindSurface() {
           (captureFPS > 15 && fps < captureFPS * 0.72);
         bad = congested ? bad + 1 : 0;
         good = !congested && fps > 10 ? good + 1 : 0;
-        if ((bad >= 2 && level > 0) || (good >= 10 && level < 3)) {
+        if (
+          $("quality").value === "auto" &&
+          ((bad >= 2 && level > 0) || (good >= 10 && level < 5))
+        ) {
           level += bad >= 2 ? -1 : 1;
           signal({ level });
           good = bad = 0;
@@ -524,7 +582,36 @@ export function bindSurface() {
       () => sample().catch(() => feedback("Ölçüm alınamadı")),
       1000,
     );
-    return { close, input };
+    let watchdog,
+      suspended = false;
+    function suspend() {
+      if (closed || !frames || control.readyState !== 1) return false;
+      suspended = true;
+      if (keyboardOpen()) toggleTyping(false);
+      signal({ suspend: true });
+      return true;
+    }
+    function wake() {
+      if (
+        closed ||
+        control.readyState !== 1 ||
+        (video && video.readyState !== 1) ||
+        (!video && pc?.connectionState !== "connected")
+      )
+        return false;
+      suspended = false;
+      lastReply = performance.now();
+      signal({ suspend: false });
+      signal({ ping: lastReply });
+      resume();
+      clearTimeout(watchdog);
+      watchdog = setTimeout(
+        () => fail("Bağlantı zaman aşımına uğradı", true),
+        1800,
+      );
+      return true;
+    }
+    return { close, input, suspend, wake };
   }
   function imageGeometry() {
     const img = $("screen"),
@@ -551,7 +638,8 @@ export function bindSurface() {
     if (clamped) return { x: clamp(x, 0, 1), y: clamp(y, 0, 1) };
     return x >= 0 && x <= 1 && y >= 0 && y <= 1 ? { x, y } : null;
   }
-  let zoomScale = 1,
+  let restoreZoom,
+    zoomScale = 1,
     pinch = null,
     blockSingle = false;
   const pointers = new Map();
@@ -616,15 +704,76 @@ export function bindSurface() {
     gesture = null;
     blockSingle = true;
     pinch = {
+      start: p.mid,
+      prev: p.mid,
+      started: performance.now(),
+      first: [...pointers.values()],
+      sentAt: -Infinity,
       distance: p.distance,
       scale: zoomScale,
       anchor: norm(p.mid, true),
     };
   }
-  function updatePinch() {
-    const p = pair();
-    if (!p || !pinch || !pinch.anchor) return;
-    applyZoom((pinch.scale * p.distance) / pinch.distance, p.mid, pinch.anchor);
+  function updatePinch(finish = false) {
+    const p = pair(),
+      g = pinch;
+    if (!p || !g?.anchor || pointers.size !== 2) return;
+    const dx = p.mid.clientX - g.start.clientX,
+      dy = p.mid.clientY - g.start.clientY;
+    const spread = Math.abs(p.distance - g.distance);
+    // Pointer events arrive one finger at a time. Wait for the other finger
+    // before classifying a parallel swipe as a change of scale.
+    if (!g.kind) {
+      const [a, b] = [...pointers.values()].map((v, i) =>
+        Math.hypot(v.x - g.first[i].x, v.y - g.first[i].y),
+      );
+      if (Math.max(a, b) > 7) g.moved = true;
+      if (Math.min(a, b) < 2 && !finish) return;
+      if (spread >= 8 && spread > Math.hypot(dx, dy) * 1.25) g.kind = "pinch";
+      else if (Math.hypot(dx, dy) >= 8) {
+        g.horizontal = Math.abs(dx) > Math.abs(dy);
+        g.kind = g.horizontal ? prefs.horizontal : prefs.vertical;
+      } else return;
+    }
+    if (g.kind === "pinch") {
+      applyZoom((g.scale * p.distance) / g.distance, p.mid, g.anchor);
+    } else if (g.kind === "scroll") {
+      const now = performance.now();
+      if (!finish && now - g.sentAt < MOVE_INTERVAL) return;
+      const speed = sensitivity();
+      const x = clamp(
+        Math.round((p.mid.clientX - g.prev.clientX) * speed),
+        -720,
+        720,
+      );
+      const y = clamp(
+        Math.round((p.mid.clientY - g.prev.clientY) * speed),
+        -720,
+        720,
+      );
+      if (!x && !y) return;
+      send({ kind: "scroll", ...g.anchor, dx: x, dy: y });
+      g.prev = {
+        clientX: g.prev.clientX + x / speed,
+        clientY: g.prev.clientY + y / speed,
+      };
+      g.sentAt = now;
+    } else if (!g.triggered && Math.abs(g.horizontal ? dx : dy) >= 48) {
+      g.triggered = true;
+      shortcut(
+        g.kind === "windows"
+          ? dy < 0
+            ? "mission"
+            : "windows"
+          : g.kind === "history"
+            ? dx > 0
+              ? "back"
+              : "forward"
+            : dx > 0
+              ? "left"
+              : "right",
+      );
+    }
   }
   // A short tap clicks; a vertical touch swipe scrolls the Mac under the
   // initial finger location. CSS-pixel deltas keep sensitivity independent of
@@ -653,10 +802,10 @@ export function bindSurface() {
     const now = performance.now();
     if (finish || now - g.sentAt >= MOVE_INTERVAL) {
       const delta = e.clientY - g.sentY;
-      const pixels = clamp(Math.round(delta * 1.8), -720, 720);
+      const pixels = clamp(Math.round(delta * sensitivity()), -720, 720);
       if (pixels) {
         send({ kind: "scroll", ...g.point, dy: pixels });
-        g.sentY += pixels / 1.8;
+        g.sentY += pixels / sensitivity();
         g.sentAt = now;
       }
     }
@@ -668,6 +817,10 @@ export function bindSurface() {
     $("screen").setPointerCapture(e.pointerId);
     e.preventDefault();
     if (pointers.size >= 2) {
+      if (pointers.size > 2) {
+        pinch = null;
+        return;
+      }
       if (!pinch) beginPinch();
       return;
     }
@@ -752,8 +905,22 @@ export function bindSurface() {
   $("screen").addEventListener("pointercancel", cancelPointer);
   $("screen").addEventListener("lostpointercapture", cancelPointer);
   $("screen").addEventListener("pointerup", (e) => {
+    refocus();
     const g = gesture;
     const blocked = blockSingle || pointers.size >= 2;
+    if (pinch && pointers.size === 2 && pointers.has(e.pointerId)) {
+      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      updatePinch(true);
+      if (
+        !pinch.kind &&
+        !pinch.moved &&
+        performance.now() - pinch.started < 350 &&
+        pinch.anchor
+      ) {
+        send({ kind: "right", ...pinch.anchor });
+        fieldChanged();
+      }
+    }
     pointers.delete(e.pointerId);
     if (pointers.size < 2) pinch = null;
     if (!pointers.size) blockSingle = false;
@@ -779,16 +946,16 @@ export function bindSurface() {
     if (g.mode === "drag") {
       send({ kind: "dragStart", ...g.point });
       send({ kind: "dragEnd", ...end });
-    } else if (distance < SWIPE_THRESHOLD) send({ kind: g.mode, ...end });
+    } else if (distance < SWIPE_THRESHOLD) {
+      send({ kind: g.mode, ...end });
+      fieldChanged();
+    }
   });
   for (const event of ["gesturestart", "gesturechange", "gestureend"]) {
     $("screen").addEventListener(event, (e) => e.preventDefault(), {
       passive: false,
     });
   }
-  globalThis.addEventListener?.("resize", () => {
-    if (zoomScale > 1) applyZoom(zoomScale);
-  });
   function setMode(m) {
     mode = mode === m ? "tap" : m;
     $("right").classList.toggle("active", mode === "right");
@@ -821,6 +988,10 @@ export function bindSurface() {
   }
   function syncVisualViewport() {
     const v = globalThis.visualViewport;
+    document.body.classList.toggle(
+      "short-view",
+      (v?.height ?? innerHeight) < 300,
+    );
     if (v) {
       document.body.style.setProperty(
         "--app-height",
@@ -832,122 +1003,277 @@ export function bindSurface() {
       );
     }
     fitKeyboardFrame();
-    if (zoomScale > 1) applyZoom(zoomScale);
+    const viewport = $("viewport");
+    // Keep the last tapped field readable in the strip left by iOS landscape.
+    if (
+      keyboardOpen() &&
+      viewport.clientHeight > 0 &&
+      viewport.clientHeight < 250 &&
+      viewport.clientWidth > 565 &&
+      screenBox.naturalWidth
+    ) {
+      restoreZoom ??= zoomScale;
+      const width =
+        (viewport.clientHeight * screenBox.naturalWidth) /
+        screenBox.naturalHeight;
+      applyZoom(
+        Math.max(restoreZoom, viewport.clientWidth / width),
+        null,
+        last,
+      );
+    } else if (restoreZoom !== undefined) {
+      const original = restoreZoom;
+      restoreZoom = undefined;
+      applyZoom(original, null, last);
+    } else if (zoomScale > 1) applyZoom(zoomScale);
   }
   $("screen").addEventListener("load", fitKeyboardFrame);
   globalThis.visualViewport?.addEventListener("resize", syncVisualViewport);
   globalThis.visualViewport?.addEventListener("scroll", syncVisualViewport);
   globalThis.addEventListener?.("resize", syncVisualViewport);
-  if (globalThis.visualViewport) syncVisualViewport();
-  $("keyboard").onclick = () => {
-    const box = $("typing");
-    box.hidden = !box.hidden;
-    document.body.classList.toggle("typing-open", !box.hidden);
-    $("keyboard").classList.toggle("active", !box.hidden);
-    if (!box.hidden) {
-      if (zoomScale > 1) applyZoom(1);
-      fitKeyboardFrame();
-      resetTextBuffer();
-      $("text").focus({ preventScroll: true });
-      // Safari recomputes visual viewport asynchronously when the keyboard opens.
-      globalThis.requestAnimationFrame?.(syncVisualViewport);
-    } else {
-      $("text").blur();
-      $("viewport").style.removeProperty("--keyboard-frame-height");
-      globalThis.requestAnimationFrame?.(syncVisualViewport);
-    }
-  };
-  // Keep real, invisible content under the iOS keyboard caret. An emptied
-  // textarea disables native Backspace repeat on some software keyboards.
-  // Sentinel text is never transmitted to the Mac.
+
+  const editor = $("text");
+  const segments =
+    typeof Intl.Segmenter === "function"
+      ? new Intl.Segmenter("tr", { granularity: "grapheme" })
+      : null;
+  const letters = (value) =>
+    segments
+      ? Array.from(segments.segment(value), (s) => s.segment)
+      : Array.from(value);
   const SENTINEL_CHAR = "\u200b",
-    SENTINEL = SENTINEL_CHAR.repeat(32);
+    SENTINEL = SENTINEL_CHAR.repeat(16);
+  let shadow = [],
+    cursor = 0,
+    privateMode = false,
+    blurTimer;
   function resetTextBuffer() {
-    const el = $("text");
-    if (el.value !== SENTINEL) el.value = SENTINEL;
-    if (
-      el.selectionStart !== SENTINEL.length ||
-      el.selectionEnd !== SENTINEL.length
-    )
-      el.setSelectionRange?.(SENTINEL.length, SENTINEL.length);
+    composing = false;
+    shadow = [];
+    cursor = 0;
+    editor.value = SENTINEL;
+    editor.setSelectionRange?.(SENTINEL.length, SENTINEL.length);
+  }
+  function keyboardOpen() {
+    return !$("typing").hidden;
+  }
+  function refocus() {
+    if (!keyboardOpen()) return;
+    clearTimeout(blurTimer);
+    if (document.activeElement !== editor)
+      editor.focus({ preventScroll: true });
+  }
+  function toggleTyping(visible) {
+    clearTimeout(blurTimer);
+    $("typing").hidden = !visible;
+    document.body.classList.toggle("typing-open", visible);
+    $("keyboard").classList.toggle("active", visible);
+    $("keyboard").setAttribute?.("aria-pressed", String(visible));
+    resetTextBuffer();
+    if (visible) refocus();
+    else editor.blur();
+    globalThis.requestAnimationFrame?.(syncVisualViewport);
+  }
+  $("keyboard").onclick = () => toggleTyping(!keyboardOpen());
+  $("hideKeyboard").onclick = () => toggleTyping(false);
+  $("privacy").onclick = () => {
+    privateMode = !privateMode;
+    $("privacy").setAttribute("aria-pressed", String(privateMode));
+    editor.classList.toggle("masked", privateMode);
+    resetTextBuffer();
+    refocus();
+  };
+  // Do not let a tap on the remote desktop move focus out of iOS's text field.
+  $("screen").addEventListener(
+    "touchend",
+    (e) => {
+      if (keyboardOpen() && e.cancelable) e.preventDefault();
+    },
+    { passive: false },
+  );
+  $("remote").addEventListener("mousedown", (e) => {
+    if (keyboardOpen() && e.target !== editor && e.target.tagName !== "SELECT")
+      e.preventDefault();
+  });
+  editor.addEventListener("blur", () => {
+    clearTimeout(blurTimer);
+    blurTimer = setTimeout(() => {
+      if (keyboardOpen() && document.activeElement !== editor && !pointers.size)
+        toggleTyping(false);
+    }, 160);
+  });
+  editor.addEventListener("focus", () => clearTimeout(blurTimer));
+  function fieldChanged() {
+    if (!keyboardOpen()) return;
+    resetTextBuffer();
+    refocus();
   }
   function flushText() {
-    const el = $("text");
-    let text = (el.value || "").split(SENTINEL_CHAR).join("");
-    resetTextBuffer();
-    while (text.length) {
-      let end = Math.min(text.length, 256);
-      if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1])) end--;
-      send({ kind: "text", text: text.slice(0, end) });
-      text = text.slice(end);
+    const value = editor.value.split(SENTINEL_CHAR).join("");
+    const next = letters(value);
+    const pos = letters(
+      editor.value
+        .slice(0, editor.selectionStart ?? editor.value.length)
+        .split(SENTINEL_CHAR)
+        .join(""),
+    ).length;
+    let from = 0,
+      tail = 0;
+    while (
+      from < shadow.length &&
+      from < next.length &&
+      shadow[from] === next[from]
+    )
+      from++;
+    if (from === shadow.length && from === next.length) return;
+    while (
+      tail < shadow.length - from &&
+      tail < next.length - from &&
+      shadow.at(-1 - tail) === next.at(-1 - tail)
+    )
+      tail++;
+    const move = shadow.length - tail - cursor,
+      erase = shadow.length - tail - from;
+    const insert = next.slice(from, next.length - tail).join("");
+    if (
+      insert.length > 512 ||
+      erase > 512 ||
+      Math.abs(move) > 512 ||
+      next.length > 512
+    ) {
+      editor.value = shadow.join("") || SENTINEL;
+      feedback("Bir alanda en fazla 512 karakter");
+      return;
+    }
+    const message =
+      !move && !erase
+        ? { kind: "text", text: insert }
+        : !move && erase === 1 && !insert
+          ? { kind: "key", key: "Backspace" }
+          : { kind: "edit", move, erase, text: insert };
+    if (send(message) === false) {
+      resetTextBuffer();
+      return;
+    }
+    shadow = next;
+    cursor = next.length - tail;
+    if (!value || privateMode) resetTextBuffer();
+    else if (editor.value !== value) {
+      editor.value = value;
+      const offset = next.slice(0, pos).join("").length;
+      editor.setSelectionRange?.(offset, offset);
     }
   }
-  function backspace() {
-    send({ kind: "key", key: "Backspace" });
+  function editSelection(backward) {
+    if (!shadow.length) {
+      send({ kind: "key", key: backward ? "Backspace" : "Delete" });
+      resetTextBuffer();
+      return;
+    }
+    let left = editor.selectionStart,
+      right = editor.selectionEnd;
+    if (left === right) {
+      if (backward)
+        left -= letters(editor.value.slice(0, left)).at(-1)?.length || 0;
+      else right += letters(editor.value.slice(right))[0]?.length || 0;
+    }
+    if (left === right) return;
+    editor.setRangeText("", left, right, "end");
+    flushText();
   }
-  const isBackwardDelete = (e) =>
-    e.inputType === "deleteContentBackward" ||
-    e.inputType === "deleteWordBackward" ||
-    e.inputType === "deleteSoftLineBackward" ||
-    e.inputType === "deleteHardLineBackward";
-  $("text").addEventListener("focus", () => {
-    if (!composing) resetTextBuffer();
-  });
-  $("text").addEventListener("compositionstart", () => {
+  function backspace() {
+    editSelection(true);
+  }
+  function special(key) {
+    if ((key === "ArrowLeft" || key === "ArrowRight") && shadow.length) {
+      const left = key === "ArrowLeft";
+      const pos = left ? editor.selectionStart : editor.selectionEnd;
+      const offset =
+        editor.selectionStart !== editor.selectionEnd
+          ? 0
+          : left
+            ? -(letters(editor.value.slice(0, pos)).at(-1)?.length || 0)
+            : letters(editor.value.slice(pos))[0]?.length || 0;
+      editor.setSelectionRange(pos + offset, pos + offset);
+      syncCaret();
+      return;
+    }
+    if (key === "Delete") {
+      editSelection(false);
+      return;
+    }
+    send({ kind: "key", key });
+    fieldChanged();
+  }
+  function syncCaret() {
+    if (
+      composing ||
+      !shadow.length ||
+      editor.selectionStart !== editor.selectionEnd ||
+      editor.value !== shadow.join("") ||
+      document.activeElement !== editor
+    )
+      return;
+    const at = letters(editor.value.slice(0, editor.selectionStart)).length;
+    if (
+      at !== cursor &&
+      send({ kind: "edit", move: at - cursor, erase: 0, text: "" }) !== false
+    )
+      cursor = at;
+  }
+  document.addEventListener("selectionchange", syncCaret);
+  editor.addEventListener("selectionchange", syncCaret);
+  editor.addEventListener("compositionstart", () => {
     composing = true;
   });
-  $("text").addEventListener("compositionend", () => {
+  editor.addEventListener("compositionend", () => {
     composing = false;
     flushText();
   });
-  $("text").addEventListener("beforeinput", (e) => {
-    if (composing || e.isComposing) return;
-    if (isBackwardDelete(e) && e.cancelable) {
+  editor.addEventListener("beforeinput", (e) => {
+    if (composing || e.isComposing || !e.cancelable) return;
+    if (
+      e.inputType === "insertLineBreak" ||
+      e.inputType === "insertParagraph"
+    ) {
+      e.preventDefault();
+      special("Enter");
+    } else if (e.inputType?.startsWith("delete") && !shadow.length) {
       e.preventDefault();
       backspace();
-      resetTextBuffer();
     }
   });
-  $("text").addEventListener("input", (e) => {
+  editor.addEventListener("input", (e) => {
     if (composing || e.isComposing) return;
-    // Fallback for non-cancelable beforeinput and keyboards that emit input only.
-    const value = $("text").value || "";
     if (
-      isBackwardDelete(e) ||
-      (!e.inputType &&
-        value.length < SENTINEL.length &&
-        !value.split(SENTINEL_CHAR).join(""))
+      !shadow.length &&
+      (e.inputType?.startsWith("delete") ||
+        (!e.inputType &&
+          editor.value.length < SENTINEL.length &&
+          !editor.value.split(SENTINEL_CHAR).join("")))
     ) {
       backspace();
-      resetTextBuffer();
       return;
     }
     flushText();
   });
-  $("text").addEventListener("keydown", (e) => {
+  editor.addEventListener("keydown", (e) => {
     if (composing || e.isComposing) return;
-    // Native Backspace goes through beforeinput/input, avoiding a duplicate
-    // keydown plus input delete and retaining the keyboard's own repeat.
     if (
-      [
-        "Enter",
-        "Tab",
-        "Escape",
-        "ArrowLeft",
-        "ArrowRight",
-        "ArrowUp",
-        "ArrowDown",
-        "Delete",
-      ].includes(e.key)
+      ["Enter", "Tab", "Escape", "ArrowUp", "ArrowDown"].includes(e.key) ||
+      (!shadow.length && ["ArrowRight", "ArrowLeft", "Delete"].includes(e.key))
     ) {
       e.preventDefault();
-      send({ kind: "key", key: e.key });
+      special(e.key);
     }
   });
   resetTextBuffer();
   document.querySelectorAll("[data-key]").forEach((b) => {
     if (b.dataset.key !== "Backspace") {
-      b.onclick = () => send({ kind: "key", key: b.dataset.key });
+      b.onclick = () => {
+        special(b.dataset.key);
+        refocus();
+      };
       return;
     }
     let delay = null,
@@ -985,5 +1311,6 @@ export function bindSurface() {
     });
   });
 
-  return { open };
+  if (globalThis.visualViewport) syncVisualViewport();
+  return { open, prefs, preference, shortcut };
 }

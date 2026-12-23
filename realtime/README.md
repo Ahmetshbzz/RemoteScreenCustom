@@ -1,4 +1,4 @@
-# Remote Screen · canlı geliştirme sürümü
+# Remote Screen · kurulum ve kullanım
 
 ## Başlatma
 
@@ -22,14 +22,14 @@ Mevcut tünelin portunu korumak için önce o porttaki eski sunucuyu kapatın. �
 3. RS_ICE isteğe bağlı bir JSON dizisidir. Her nesnede urls (dizi), username ve credential (dizge) bulunur. STUN için son iki alan boş dizgedir. Uzak kullanım için STUN ile kısa ömürlü TURN kullanıcı bilgilerini birlikte sağlayın. Varsayılan boş liste yalnızca host adaylarını kullanır. Kimlik bilgilerini sunucu başlatılmadan önce güvenli bir kaynaktan yükleyin. Değerleri koda veya Git'e koymayın. Her iki eş aynı listeyi kullanır ve giriş yapan istemci bu değerleri alır. Sağlayıcının kalıcı API anahtarını kesinlikle vermeyin. Bu sürüm TURN bilgilerini otomatik yenilemez.
 4. Start.command dosyasını bu ortamdan çalıştırın. iPhone Safari’de izin verilen HTTPS kökenini açın. Oturum açınca WSS üzerinden SDP ve toplanmış ICE adayları değişilir. WebRTC medya bağlantısı doğrudan veya TURN üzerinden kurulur. Standart HTTP tüneli WebRTC UDP rölesi sağlamaz.
 5. WebCodecs destekleniyorsa WebRTC kurulurken ilk görüntü ayrı bir ikili WebSocket bağlantısıyla gelir. İlk WebRTC karesi sunulduğunda geçici video bağlantısı kapanır. WebRTC 12 saniye içinde görüntü vermezse WebSocket akışı sürer. Bu yolda TCP kayıpları ve tünel tamponları gecikmeyi artırabilir.
-6. Safari arka plana geçince görüntü ve kontrol bağlantıları kapanır. Geri dönüşte panel HttpOnly çerezini sunucuda doğrulayarak yeniden bağlanır. Geçici ağ kesintisinde artan aralıklarla tekrar dener. Parolayı tarayıcıya kaydetmez. İptal edilen veya süresi dolan oturum için yeniden giriş gerekir.
+6. Safari arka plana geçince görüntü iletimi duraklar, sürükleme bırakılır ve mikrofon kapanır. 12 saniyeden kısa dönüşlerde panel mevcut bağlantıyı uyandırmayı dener. Bağlantı kapanmışsa HttpOnly çerezini doğrulayarak tekrar bağlanır. Geçici ağ kesintisinde artan aralıklarla tekrar dener. Parolayı tarayıcıya kaydetmez. İptal edilen veya süresi dolan oturum için yeniden giriş gerekir.
 
 [Cloudflare TURN](https://developers.cloudflare.com/realtime/turn/) · [WebSockets](https://developers.cloudflare.com/network/websockets/) · [SCStream kare aralığı](https://developer.apple.com/documentation/screencapturekit/scstreamconfiguration/minimumframeinterval)
 
 ## Akış ve denetim
 
 - Eski kök uygulama her kare için HTTP isteği, ekran görüntüsü, JPEG ve Base64 işlemleri yapıyordu. fast-capture ayrı bir deneydi. Yeni yürütme yolunda Python sunucusu veya JPEG yoktur.
-- SCStream ana ekranı en boy oranını koruyarak NV12 olarak alır. İlk hedef 1280×800 ve 1/60 saniye. Kuyruk derinliği üç, kodlayıcıya aynı anda verilen kare sayısı en fazla ikidir. VideoToolbox doğrudan piksel tamponu alır. Gerçek zamanlı H.264, kapalı kare yeniden sıralaması ve yaklaşık bir saniyelik anahtar kare aralığı kullanılır. Donanım oturumu kurulamazsa VideoToolbox yazılım kodlayıcısı denenir.
+- SCStream ana ekranı en boy oranını koruyarak NV12 olarak alır. İlk hedef 1920×1200 ve 1/60 saniye. Kuyruk derinliği üç, kodlayıcıya aynı anda verilen kare sayısı en fazla ikidir. VideoToolbox doğrudan piksel tamponu alır. Gerçek zamanlı H.264, kapalı kare yeniden sıralaması ve yaklaşık bir saniyelik anahtar kare aralığı kullanılır. Donanım oturumu kurulamazsa VideoToolbox yazılım kodlayıcısı denenir.
 - Rust, Swift yardımcısını yalnızca doğrulanmış kontrol bağlantısı için başlatır. stdout üzerinde big-endian u32 uzunluk, ardından beş u32 alan ve bir Annex B erişim birimi taşınır. Alanlar sırasıyla görüntü yaşı ve kodlama süresi (µs), donanım bayrağı, PTS (µs, alt 32 bit) ve atlanan kaynak karesidir. stdin komutları görüntü içermez.
 - Tokio watch en son kareyi tutar. Sıra boşluğunda bağımlı kareler sonraki IDR'ye kadar atılır. WebRTC PLI ile yenileme isteyebilir. RTP 90 kHz saati kaynak zamanından türetilir. Safari WebRTC akışını playsinline video ile oynatır.
 - Güvenilir, sıralı DataChannel ilk komutta hazırsa giriş buradan geçer. Diğer durumda kontrol WebSocket’i kullanılır. Komut sırasını korumak için oturum içinde gelişigüzel yol değiştirilmez. Sürükleme başlangıç, hareket ve bırakma olaylarından oluşur. Üç saniye hareketsizlikte güvenlik amaçlı bırakılır. Kaydırma piksel tabanlıdır. İki parmakla yerel yakınlaştırma, yakın planda tek parmakla gezinme, Türkçe metin, IME ve basılı silme desteklenir.
@@ -37,14 +37,30 @@ Mevcut tünelin portunu korumak için önce o porttaki eski sunucuyu kapatın. �
 
 | Boyut sınırı | FPS | Ortalama hedef Mb/s |
 |---|---:|---:|
+| 1920×1200 | 60 | 13 |
+| 1600×1000 | 60 | 9,5 |
 | 1280×800 | 60 | 7 |
 | 1280×800 | 45 | 4,5 |
 | 1024×640 | 30 | 2,6 |
 | 768×480 | 24 | 1,2 |
 
+## Telefon kontrolleri
+
+- Ölçüm panelinde otomatik uyarlama veya sabit çözünürlük sınırı seçilir. Küçük kaynak büyütülmez. Sanal Mac’te `RS_HIDPI=1` mevcut ekran daha darsa ve uygun mod varsa ana ekranı o macOS oturumu boyunca 1920×1200 piksel, 960×600 mantıksal noktaya geçirir. Paneldeki seçim yalnızca akışı ölçekler.
+- Tek parmak dokunur, kaydırır veya büyütülmüş görüntüyü taşır. İki parmağı açmak yakınlaştırır. Birlikte hareket ettirmek iki eksende kaydırır. İki parmakla kısa dokunuş sağ tık gönderir. **Trackpad ve pano** menüsünden hız, doğal kaydırma, geri/ileri, masaüstü değiştirme ve Mission Control seçilebilir. Bu tercihler tarayıcıda saklanır. Kısayollar Mac’te etkin olmalıdır.
+- Klavyedeki düzenleme alanı son dokunuştan itibaren yazdığınız en fazla 512 karakteri tutar. Mac’te önceden bulunan metni okumaz. İmleci sürükleyin veya metin seçip değiştirin. Uygulamanın otomatik biçimlendirmesi imleci kaydırabilir. Hassas metin yazmadan önce kalkan simgesini açın. Panel bu modda yazılan metni düzenleme alanında tutmaz. Alan değiştirince veya klavye kapanınca tampon temizlenir.
+- Mac’te bir metni kopyaladıktan sonra **Mac’ten kopyala** ile iPhone panosuna alın. Tersi için önce Mac’teki hedef alana dokunun, ardından **Mac’e yapıştır** seçeneğini kullanın. Bu işlem Mac panosunu değiştirip ⌘V gönderir. Yalnızca düz metin aktarılır (en fazla 16 KiB). Safari pano izni isteyebilir. Otomatik pano takibi yoktur.
+- Mikrofon düğmesi telefonun mikrofon iznini ister. Mac’te BlackHole 2ch kurulu olmalı ve hedef uygulamada giriş olarak seçilmelidir. Ayrı bir WebSocket üzerinden 24 kHz mono PCM, 20 ms’lik paketlerle iletilir. Ses dosyaya yazılmaz. Telefonun mikrofonunu durdurmak için simgeye tekrar dokunun.
+
 ## Oturum
 
 Sunucu yalnızca loopback üzerinde dinler. Tam Host ve Origin kontrolü, POST niyet başlığı, HttpOnly ve SameSite=Strict çerezi kullanır. Uzak modda Secure ve __Host- öneki eklenir. Parola tuzlu PBKDF2-SHA256 ile bellekte doğrulanır. Bir dakikada beş başarısız girişten sonra geçici sınır uygulanır. Tek etkin oturum vardır. Yeni giriş eskisini iptal eder. Giriş komutu olmadan 30 dakika veya toplam dört saat sonra oturum biter. Çıkış, aktif medya ve kontrol bağlantılarını geçersiz kılar.
+
+### Oturum açıldığında otomatik başlatma
+
+`RS_AUTH_FILE` verilirse ilk başlatmayı terminalden yapın. Sunucu tuzu ve parola doğrulayıcısını bu yeni dosyaya 0600 modunda yazar. Dosyayı 0700 izinli özel bir dizinde saklayın. Sonraki başlatmalar bu dosyayı okur. Parolayı değiştirmek için sunucuyu durdurup yeni dosya yoluyla başlatın. Parolayı veya tünel bilgilerini depoya eklemeyin.
+
+`realtime/service/build-app.sh` Mac’te bir başlatıcı oluşturur. `~/Library/Application Support/RemoteScreenCustom/` altına `bin/remote-screen`, `capture` ve `receiver` derlemelerini yerleştirin. Kullanıcı LaunchAgent’ı için uygulama içindeki `Contents/MacOS/Panel` yürütülebilirini, RS_AUTH_FILE için mutlak yolu ve sunucu ayarlarını tanımlayın. Adlandırılmış tüneli ayrı bir LaunchAgent ile yönetin. Her iki işte RunAtLoad ve KeepAlive kullanılabilir. macOS’ta Remote Screen uygulamasına Ekran Kaydı ve Erişilebilirlik izinlerini verin. Yeniden imzalama sonrası tekrar onay gerekebilir. Kullanıcı girişi öncesinde grafik oturumuna erişilmez.
 
 ## Doğrulama
 
@@ -55,6 +71,8 @@ cargo clippy --all-targets -- -D warnings
 npm --prefix realtime test
 swiftc -parse-as-library realtime/Keyboard.swift realtime/tests/KeyboardTest.swift -o target/key-test
 ./target/key-test
+swiftc -parse-as-library realtime/Clipboard.swift realtime/tests/ClipboardTest.swift -o target/clip-test
+./target/clip-test
 swift realtime/tests/Target.swift
 ```
 
@@ -67,7 +85,11 @@ python3 realtime/bench.py
 python3 realtime/bench.py --software
 ```
 
-### VM sonuçları
+### 1920×1200 VM kontrolü
+
+Sekiz saniyelik hareketli kaynak testinde 56,16 FPS, 9,84 Mb/s, ortanca 8,73 ms ve p95 10,53 ms kodlama süresi, sıfır kaynak atlaması ölçüldü. Aynı VM’de masaüstü WebKit ile HTTPS tüneli üzerinden oturum açılıp WebRTC görüntüsü alındı. İlk görüntü tek denemede 994 ms sürdü. Kısa arka plan simülasyonunda yeni kontrol bağlantısı açılmadı. 1280×800 ve 1920×1200 arasında geçiş doğrulandı. Bu test fiziksel iPhone veya hücresel ağ gecikmesini ölçmez.
+
+### Önceki 1280×800 VM sonuçları
 
 VirtualMac2,1, macOS 26.6.2, 1280×800, aynı makinedeki tarayıcılar. Renk animasyonlu kaynak testi ile hareketli dikdörtgen ve tıklamayla renk değiştiren pencere testi ayrı çalıştırıldı.
 
@@ -82,4 +104,4 @@ VirtualMac2,1, macOS 26.6.2, 1280×800, aynı makinedeki tarayıcılar. Renk ani
 - Her iki taşıma yolunda elle tetiklenen 1280×800 → 1024×640 → 768×480 → 1280×800 geçişleri çalıştı. Otomatik ağ uyarlamasının internet koşullarındaki başarımı ölçülmedi.
 - Yakalama yaşı SCStream displayTime ile geri çağrı arasındaki pozitif farktır. VM zaman damgaları bazen ileridedir. Panel bu durumda çizgi gösterir. Kaynak testinde sıfıra kırpılmış farkın p95 değeri donanımda 0,50 ms, yazılımda 1,05 ms oldu. Düşüş sayacı kaynakta dolu kodlayıcı yuvalarını ve anlık gönderim hatalarını, alıcıda tarayıcı veya çözücü düşüşlerini kapsar. Ağdaki tüm kayıpları kapsamaz.
 
-Kaynak bu deneyde 60 tam kare/s üretmedi. Donanım ve yazılım hızlarının yakınlığı, yakalama ve ekran yenilemesinin incelenmesi gerektiğini gösteriyor. Chrome’da sunum tarafında da ek kayıp var. Fiziksel Mac, iPhone Safari, canlı Cloudflare Tunnel, NAT ve TURN üzerinden doğrulama yapılmadı. Bu değerler internet üzerinden 60 FPS veya 100 ms altı garantisi vermez.
+Kaynak bu deneyde 60 tam kare/s üretmedi. Donanım ve yazılım hızlarının yakınlığı, yakalama ve ekran yenilemesinin incelenmesi gerektiğini gösteriyor. Chrome’da sunum tarafında da ek kayıp var. Bu deneyde fiziksel Mac, iPhone Safari, NAT ve TURN doğrulanmadı. Bu değerler internet üzerinden 60 FPS veya 100 ms altı garantisi vermez.
