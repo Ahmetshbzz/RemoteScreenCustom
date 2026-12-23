@@ -2,7 +2,7 @@
 
 Mac ekranını iPhone Safari’den görüntülemek ve kontrol etmek için tek kullanıcılı, kendi sunucunuzda çalışan bir uygulama.
 
-**Swift** ile ScreenCaptureKit ve VideoToolbox üzerinden H.264 üretilir. **Rust**, Tokio ve Axum ile oturumları, WebRTC’yi ve ikili WebSocket yedeğini yönetir. **React** paneli sistem temasını izler.
+**Swift** ile ScreenCaptureKit ve VideoToolbox üzerinden H.264 ve desteklenen WebSocket bağlantılarında donanımlı HEVC üretilir. **Rust**, Tokio ve Axum ile oturumları, WebRTC’yi ve ikili WebSocket yedeğini yönetir. **React** paneli sistem temasını izler.
 
 ## Grok Build ile Mac’i telefondan kullanma
 
@@ -30,8 +30,8 @@ Yalnızca yerelde denemek için:
 Benzersiz bir parola oluşturun ve aynı Mac’te [yerel paneli](http://127.0.0.1:8790) açın. Mac’in ekran kaydı ve erişilebilirlik izinleri gerekir. İnternetten bağlanmadan önce [HTTPS, tünel, ICE ve oturum ayarlarını](realtime/README.md) inceleyin.
 
 - **Görüntü** otomatik kalitede 1920×1200 ve 60 FPS hedefiyle başlar. Sonuç ekran, kodlayıcı ve ağ koşullarına bağlıdır.
-- **Trackpad ve pano** ile iki parmak hareketlerini ayarlayabilir, düz metni iki yönde aktarabilirsiniz. **Kopyala** seçimi iki panoya taşır. Mac’te ayrıca kopyalanan metin için tek dokunuşluk bir bildirim görünür.
-- **Sağ tık** için iki parmakla aynı anda kısa dokunun. Yakınlaştırılmış görüntüde iki parmağınızı birlikte kaydırarak gezinin.
+- **Trackpad ve pano** ile iki parmak hareketlerini ayarlayabilir, düz metni iki yönde aktarabilirsiniz. **Kopyala** seçimi iki panoya taşır. Tarayıcı izin verirse Mac’te kopyalanan metin otomatik aktarılır. Safari dokunma gerektirirse bildirimden aktarabilirsiniz.
+- **Sağ tık** için iki parmakla aynı anda kısa dokunun. Hedefe bir parmağınızı koyup kısa bir aradan sonra diğeriyle yanına dokunursanız sağ tık ilk parmağın altında açılır. İki hızlı tek parmak dokunuşu çift tık gönderir. Görüntüyü 10×’e kadar büyütebilirsiniz.
 - **Seçimi sürdürmek** için normal modda 400 ms basılı tutup sürükleyin. Parmağınızı kaldırıp yeniden sürükleyebilirsiniz. Kısa bir dokunuş veya **Bırak** düğmesi fare tuşunu bırakır. Arka plana geçince seçim tutma sona erer.
 - **Klavye** Türkçe karakterleri, metin seçimini, düzenlemeyi ve basılı tutarak silmeyi destekler.
 - **Mikrofon** isteğe bağlı olarak telefondan Mac’teki BlackHole 2ch girişine ses gönderir. Tanınan dikte düğmelerinde otomatik açmayı panelden etkinleştirebilirsiniz. Hoparlör ve mikrofon için elle yaptığınız seçimler bu tarayıcıda ayrı ayrı saklanır. Mikrofonu açık bırakırsanız, panel yeniden bağlandığında tarayıcı izni varsa ses iletimi otomatik başlayabilir. Arka planda iletim durur.

@@ -14,6 +14,7 @@ import {
   X,
   LogOut,
   KeyboardOff,
+  ClipboardPaste,
   ShieldCheck,
   Eye,
   EyeOff,
@@ -202,7 +203,9 @@ function Surface({ connected, metrics, toggle }) {
           </div>
         </div>
         <span id="rightFeedback" aria-hidden="true" />
-        <button id="releaseDrag" hidden type="button">Bırak</button>
+        <button id="releaseDrag" hidden type="button">
+          Bırak
+        </button>
         <div id="frameWait" role="status" aria-live="polite">
           <span aria-hidden="true" />
           Görüntü bekleniyor…
@@ -236,6 +239,13 @@ function Surface({ connected, metrics, toggle }) {
             spellCheck={true}
             placeholder="Mac’e yaz…"
           />
+          <button
+            id="pastePhone"
+            aria-label="iPhone panosundan Mac’e yapıştır"
+            onClick={() => window.dispatchEvent(new Event("paste-request"))}
+          >
+            <ClipboardPaste />
+          </button>
           <button id="hideKeyboard" aria-label="Klavyeyi kapat">
             <KeyboardOff />
           </button>

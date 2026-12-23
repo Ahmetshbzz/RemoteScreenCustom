@@ -47,7 +47,10 @@ export function bindSurface() {
     canvas = $("canvas"),
     screenBox = $("screen");
   // Retain only geometry, never pixels or typed text, across a mobile reload.
-  const MAX_ZOOM = 7;
+  const MAX_ZOOM = 10;
+  let priorTap = null;
+  let hevcFailed = false;
+  const hevcCodec = "hev1.1.6.L153.B0";
   const viewKey = "rs-resume-view";
   // Keep the user's chosen center separate from transient Safari layout.
   // A keyboard or address-bar resize can clamp scrollTop before pagehide.
@@ -59,10 +62,13 @@ export function bindSurface() {
     }
     const r = $("viewport").getBoundingClientRect();
     if (!r.width || !r.height) return;
-    viewCenter = norm({
-      clientX: r.left + r.width / 2,
-      clientY: r.top + r.height / 2,
-    }, true);
+    viewCenter = norm(
+      {
+        clientX: r.left + r.width / 2,
+        clientY: r.top + r.height / 2,
+      },
+      true,
+    );
   }
   function rememberView() {
     try {
@@ -70,7 +76,10 @@ export function bindSurface() {
       const anchor = viewCenter;
       const scale = restoreZoom ?? zoomScale;
       if (anchor && scale > 1)
-        sessionStorage.setItem(viewKey, JSON.stringify({ anchor, scale, at: Date.now() }));
+        sessionStorage.setItem(
+          viewKey,
+          JSON.stringify({ anchor, scale, at: Date.now() }),
+        );
       else sessionStorage.removeItem(viewKey);
     } catch {}
   }
@@ -89,8 +98,11 @@ export function bindSurface() {
       try {
         const view = JSON.parse(sessionStorage.getItem(viewKey));
         sessionStorage.removeItem(viewKey);
-        if (view && Date.now() - view.at < 300000 &&
-            [view.scale, view.anchor.x, view.anchor.y].every(Number.isFinite)) {
+        if (
+          view &&
+          Date.now() - view.at < 300000 &&
+          [view.scale, view.anchor.x, view.anchor.y].every(Number.isFinite)
+        ) {
           viewCenter = view.anchor;
           zoomScale = clamp(view.scale, 1, MAX_ZOOM);
         }
@@ -132,7 +144,11 @@ export function bindSurface() {
   try {
     const saved = JSON.parse(localStorage.getItem("trackpad") || "{}");
     // Older builds saved the default pair even for unrelated speed changes.
-    if (!saved.gestureVersion && saved.horizontal === "scroll" && saved.vertical === "scroll") {
+    if (
+      !saved.gestureVersion &&
+      saved.horizontal === "scroll" &&
+      saved.vertical === "scroll"
+    ) {
       delete saved.horizontal;
       delete saved.vertical;
     }
@@ -145,6 +161,7 @@ export function bindSurface() {
   }
   const frameWait = $("frameWait");
   function reset() {
+    priorTap = null;
     dropSelection(false);
     clearHold(gesture);
     frameWait.hidden = false;
@@ -219,6 +236,15 @@ export function bindSurface() {
       probe,
       armed = false,
       submitted = new Map();
+    let budget = 100,
+      hevcActive = false,
+      hevcTimer;
+    function setBudget(value) {
+      const next = clamp(value, 45, 100);
+      if (budget === next) return;
+      budget = next;
+      signal({ budget });
+    }
     let previous = { time: performance.now(), frames, bytes, drops },
       level = 5,
       good = 0,
@@ -234,7 +260,15 @@ export function bindSurface() {
       qualityHold = performance.now() + 3000;
     }
     requestSharp = () => {
-      if ($("quality")?.value === "auto") setLevel(5);
+      // Zoom must not force an encoder rebuild on each pinch event.
+      if (
+        $("quality")?.value === "auto" &&
+        !bad &&
+        good >= 2 &&
+        level < 5 &&
+        performance.now() >= qualityHold
+      )
+        setLevel(level + 1);
     };
     function signal(data) {
       if (control.readyState === 1 && !closed)
@@ -248,6 +282,7 @@ export function bindSurface() {
       requestSharp = () => {};
       clearInterval(timer);
       clearTimeout(qualityTimer);
+      clearTimeout(hevcTimer);
       clearTimeout(watchdog);
       clearTimeout(timeout);
       control.close();
@@ -406,12 +441,28 @@ export function bindSurface() {
         });
       if (!wsOnly && !closed) signal({ offer: pc.localDescription });
     }
+    async function tryHEVC() {
+      if (hevcFailed || !globalThis.VideoDecoder?.isConfigSupported) return;
+      try {
+        const support = await VideoDecoder.isConfigSupported({
+          codec: hevcCodec,
+          codedWidth: 1920,
+          codedHeight: 1200,
+          optimizeForLatency: true,
+          hardwareAcceleration: "prefer-hardware",
+        });
+        if (!closed && wsOnly && support.supported) signal({ hevc: true });
+      } catch {
+        /* H.264 stays active. */
+      }
+    }
     function fallback() {
       if (wsOnly || closed) return;
       clearTimeout(timeout);
       wsOnly = true;
       route = control;
       signal({ fallback: true });
+      tryHEVC();
       pc?.close();
       player.srcObject = null;
       if (video) return;
@@ -444,6 +495,7 @@ export function bindSurface() {
       qualityTimer = setTimeout(() => {
         level = quality.value === "auto" ? 5 : Number(quality.value);
         signal({ level });
+        setBudget(100);
         good = bad = 0;
       }, 300);
     };
@@ -455,6 +507,18 @@ export function bindSurface() {
       if (closed || video) return;
       video = new WebSocket(url + "/video");
       const socket = video;
+      function rejectHEVC() {
+        if (closed || video !== socket || hevcFailed) return;
+        hevcFailed = true;
+        clearTimeout(hevcTimer);
+        signal({ hevc: false });
+        signal({ idr: true });
+        needKey = true;
+        decoderConfig = undefined;
+        submitted.clear();
+        if (decoder.state !== "closed") decoder.close();
+        decoder = createDecoder();
+      }
       function previewFailed() {
         if (closed || video !== socket) return;
         stopPreview();
@@ -468,54 +532,56 @@ export function bindSurface() {
         config,
         decoderConfig;
       const ctx = canvas.getContext("2d", { alpha: false });
-      decoder = new VideoDecoder({
-        output: (f) => {
-          if (closed || socket !== video) {
+      const createDecoder = () =>
+        new VideoDecoder({
+          output: (f) => {
+            if (closed || socket !== video) {
+              f.close();
+              return;
+            }
+            if (decoderConfig === hevcCodec) clearTimeout(hevcTimer);
+            hevcActive = decoderConfig === hevcCodec;
+            canvas.hidden = false;
+            decode = performance.now() - submitted.get(f.timestamp);
+            submitted.delete(f.timestamp);
+            if (
+              canvas.width !== f.displayWidth ||
+              canvas.height !== f.displayHeight
+            ) {
+              canvas.width = f.displayWidth;
+              canvas.height = f.displayHeight;
+              dimensions(canvas.width, canvas.height);
+            }
+            ctx.drawImage(f, 0, 0);
             f.close();
-            return;
-          }
-          canvas.hidden = false;
-          decode = performance.now() - submitted.get(f.timestamp);
-          submitted.delete(f.timestamp);
-          if (
-            canvas.width !== f.displayWidth ||
-            canvas.height !== f.displayHeight
-          ) {
-            canvas.width = f.displayWidth;
-            canvas.height = f.displayHeight;
-            dimensions(canvas.width, canvas.height);
-          }
-          ctx.drawImage(f, 0, 0);
-          f.close();
-          presented(performance.now());
-        },
-        error: previewFailed,
-      });
+            presented(performance.now());
+          },
+          error: () =>
+            decoderConfig === hevcCodec ? rejectHEVC() : previewFailed(),
+        });
+      decoder = createDecoder();
       video.onopen = () => signal({ idr: true });
       video.onclose = previewFailed;
       video.onmessage = (e) => {
         if (closed || video !== socket) return;
+        const header = new DataView(e.data);
         const data = new Uint8Array(e.data, 20),
-          t = new DataView(e.data).getUint32(12);
+          t = header.getUint32(12);
         bytes += data.length;
         pts += lastPTS === undefined ? 1 : (t - lastPTS) >>> 0;
         lastPTS = t;
-        let key = false;
-        for (let i = 0; i + 7 < data.length; i++) {
-          if (data[i] || data[i + 1] || data[i + 2] || data[i + 3] !== 1)
-            continue;
-          const type = data[i + 4] & 31;
-          if (type === 7)
-            config =
-              "avc1." +
-              Array.from(data.slice(i + 5, i + 8), (x) =>
+        const flags = header.getUint32(8);
+        const key = Boolean(flags & 4),
+          hevc = Boolean(flags & 2);
+        if (hevc && hevcFailed) return;
+        if (key) {
+          // Swift prefixes each sync access unit with VPS/SPS/PPS or SPS/PPS.
+          config = hevc
+            ? hevcCodec
+            : "avc1." +
+              Array.from(data.subarray(5, 8), (x) =>
                 x.toString(16).padStart(2, "0"),
               ).join("");
-          if (type === 5) {
-            key = true;
-            break;
-          }
-          if (type === 1) break;
         }
         // A 60 fps stream can briefly queue a few frames on the phone.
         // Resetting at two queued frames forces a keyframe wait and the
@@ -532,22 +598,34 @@ export function bindSurface() {
           return;
         }
         if (needKey || (key && config !== decoderConfig)) {
+          if (decoderConfig && decoderConfig !== config) {
+            decoder.reset();
+            submitted.clear();
+          }
+          if (decoderConfig !== config) {
+            clearTimeout(hevcTimer);
+            if (hevc) hevcTimer = setTimeout(rejectHEVC, 2200);
+          }
           decoderConfig = config;
           try {
             decoder.configure({ codec: config, optimizeForLatency: true });
           } catch {
-            return previewFailed();
+            return hevc ? rejectHEVC() : previewFailed();
           }
           needKey = false;
         }
         submitted.set(pts, performance.now());
-        decoder.decode(
-          new EncodedVideoChunk({
-            type: key ? "key" : "delta",
-            timestamp: pts,
-            data,
-          }),
-        );
+        try {
+          decoder.decode(
+            new EncodedVideoChunk({
+              type: key ? "key" : "delta",
+              timestamp: pts,
+              data,
+            }),
+          );
+        } catch {
+          return hevc ? rejectHEVC() : previewFailed();
+        }
       };
     }
     control.onmessage = async (e) => {
@@ -676,8 +754,13 @@ export function bindSurface() {
         bad = congested ? bad + 1 : 0;
         good = !congested && fps > 8 ? good + 1 : 0;
         if ($("quality").value === "auto" && performance.now() >= qualityHold) {
-          if (bad >= 4 && level > 0) setLevel(level - 1);
-          else if (good >= 4 && level < 5) setLevel(level + 1);
+          // Preserve text resolution on short network dips. Adjust bitrate
+          // in place first; resize only after sustained congestion.
+          if (bad >= 2 && budget > 55) setBudget(Math.max(55, budget - 15));
+          else if (bad >= 5 && level > 0) setLevel(level - 1);
+          else if (good >= 2 && budget < 100) setBudget(budget + 10);
+          else if (good >= (zoomScale > 1 ? 3 : 5) && level < 5)
+            setLevel(level + 1);
         }
       }
       previous = {
@@ -699,13 +782,14 @@ export function bindSurface() {
           history: [...history],
           codec:
             (video ? "WebSocket" : "WebRTC") +
-            " · H.264" +
+            (video && hevcActive ? " · HEVC / H.265" : " · H.264") +
             (stats ? (stats.hw ? " HW" : " SW") : ""),
           resolution:
             (screenBox.naturalWidth || 0) +
             "×" +
             (screenBox.naturalHeight || 0),
           rows: [
+            ["Bit hızı hedefi", "%" + budget],
             [
               "Giriş",
               route === control || wsOnly
@@ -742,6 +826,7 @@ export function bindSurface() {
       suspended = true;
       trustedTap = -Infinity;
       clearTimeout(refreshTimer);
+      clearTimeout(hevcTimer);
       clearTimeout(frameDeadline);
       frameWait.hidden = false;
       fields = [];
@@ -759,7 +844,9 @@ export function bindSurface() {
         (!video && pc?.connectionState !== "connected")
       )
         return false;
-      try { sessionStorage.removeItem(viewKey); } catch {}
+      try {
+        sessionStorage.removeItem(viewKey);
+      } catch {}
       suspended = false;
       awaitFrame(3500);
       lastReply = performance.now();
@@ -887,9 +974,13 @@ export function bindSurface() {
     if (release) send({ kind: "dragEnd", ...held.point });
   }
   $("releaseDrag").onclick = () => cancelAll();
-  document.addEventListener("pointerdown", (e) => {
-    if (selection && !screenBox.contains(e.target)) cancelAll();
-  }, true);
+  document.addEventListener(
+    "pointerdown",
+    (e) => {
+      if (selection && !screenBox.contains(e.target)) cancelAll();
+    },
+    true,
+  );
   function armHold(g) {
     if (g.mode !== "tap" || g.type !== "touch") return;
     if (selection) {
@@ -898,8 +989,15 @@ export function bindSurface() {
       return;
     }
     g.hold = setTimeout(() => {
-      if (gesture !== g || g.scrolling || document.hidden || blockSingle ||
-          pointers.size !== 1 || !pointers.has(g.id)) return;
+      if (
+        gesture !== g ||
+        g.scrolling ||
+        document.hidden ||
+        blockSingle ||
+        pointers.size !== 1 ||
+        !pointers.has(g.id)
+      )
+        return;
       if (send({ kind: "dragStart", ...g.point }) === false) return;
       g.mode = "drag";
       g.dragging = true;
@@ -925,14 +1023,23 @@ export function bindSurface() {
     send({ kind: "dragEnd", ...(point || g.current || g.point) });
   }
   function beginPinch() {
+    priorTap = null;
+    // Two fingers arriving together target the midpoint. With a deliberate
+    // stagger the first finger acts as a pointer and the second as a button.
+    const aimed =
+      gesture && !gesture.scrolling && performance.now() - gesture.downAt >= 145
+        ? gesture
+        : null;
     const releasing = Boolean(selection || gesture?.dragging);
     finishDrag(gesture);
     const p = pair();
     if (!p) return;
+    const scrolled = Boolean(gesture?.scrolling);
     gesture = null;
     blockSingle = true;
     pinch = {
-      moved: releasing,
+      moved: releasing || scrolled,
+      aimed,
       start: p.mid,
       prev: p.mid,
       started: performance.now(),
@@ -955,12 +1062,13 @@ export function bindSurface() {
     if (!g.kind) {
       // Ignore small changes in spacing as the second finger lands.
       // Keep tolerances in screen pixels, independent of desktop zoom.
-      if (Math.hypot(dx, dy) >= 12 || spread >= 18) g.moved = true;
+      const close = g.distance < 85;
+      const slop = close ? 17 : 12;
+      const separation = close ? 26 : 20;
+      if (Math.hypot(dx, dy) >= slop || spread >= separation) g.moved = true;
       if (!touchPairState && !finish) {
         const moved = [...pointers.values()].map((v, i) =>
-          g.first[i]
-            ? Math.hypot(v.x - g.first[i].x, v.y - g.first[i].y)
-            : 0,
+          g.first[i] ? Math.hypot(v.x - g.first[i].x, v.y - g.first[i].y) : 0,
         );
         if (moved.length < 2 || Math.min(...moved) < 2) return;
       }
@@ -968,14 +1076,17 @@ export function bindSurface() {
       // Safari can report one finger a frame before the other. A single
       // moving finger changes spacing by at most twice the midpoint travel.
       // Wait for opposing motion before locking into zoom.
-      if (spread >= 20 && spread > 2 * travel + 5) g.kind = "pinch";
-      else if (travel >= 12) {
+      if (spread >= separation && spread > 2 * travel + 5) g.kind = "pinch";
+      else if (travel >= slop) {
         if (!finish && spread >= 20 && spread > 1.6 * travel && travel < 32)
           return;
         g.horizontal = Math.abs(dx) > Math.abs(dy);
-        g.kind = g.scale > 1
-          ? "pan"
-          : g.horizontal ? prefs.horizontal : prefs.vertical;
+        g.kind =
+          g.scale > 1
+            ? "pan"
+            : g.horizontal
+              ? prefs.horizontal
+              : prefs.vertical;
       } else return;
     }
     if (g.kind === "pinch") {
@@ -1039,8 +1150,10 @@ export function bindSurface() {
       } else if (Math.abs(dy) < SWIPE_THRESHOLD || Math.abs(dy) < Math.abs(dx))
         return false;
       // Lock the axis for the whole swipe, even after reaching an edge.
-      g.canPan = g.zoom && $("viewport").scrollWidth > $("viewport").clientWidth;
+      g.canPan =
+        g.zoom && $("viewport").scrollWidth > $("viewport").clientWidth;
       g.pan = g.canPan && Math.abs(dx) > Math.abs(dy);
+      priorTap = null;
       g.scrolling = true;
       g.sentX = g.x;
       g.sentY = g.y;
@@ -1054,10 +1167,15 @@ export function bindSurface() {
     const now = performance.now();
     if (finish || now - g.sentAt >= MOVE_INTERVAL) {
       const speed = sensitivity();
-      const pixelsY = clamp(Math.round((e.clientY - g.sentY) * speed), -720, 720);
-      const pixelsX = g.zoom && !g.canPan
-        ? clamp(Math.round((e.clientX - g.sentX) * speed), -720, 720)
-        : 0;
+      const pixelsY = clamp(
+        Math.round((e.clientY - g.sentY) * speed),
+        -720,
+        720,
+      );
+      const pixelsX =
+        g.zoom && !g.canPan
+          ? clamp(Math.round((e.clientX - g.sentX) * speed), -720, 720)
+          : 0;
       if (pixelsX || pixelsY) {
         send({ kind: "scroll", ...g.point, dx: pixelsX, dy: pixelsY });
         g.sentX += pixelsX / speed;
@@ -1086,6 +1204,7 @@ export function bindSurface() {
     if (!point) return;
     gesture = {
       geometry,
+      downAt: performance.now(),
       id: e.pointerId,
       x: e.clientX,
       y: e.clientY,
@@ -1114,7 +1233,11 @@ export function bindSurface() {
     }
     if (blockSingle || !gesture || gesture.id !== e.pointerId) return;
     const g = gesture;
-    if (g.hold && !g.dragging && Math.hypot(e.clientX - g.x, e.clientY - g.y) >= SWIPE_THRESHOLD)
+    if (
+      g.hold &&
+      !g.dragging &&
+      Math.hypot(e.clientX - g.x, e.clientY - g.y) >= SWIPE_THRESHOLD
+    )
       clearHold(g);
     if (g.mode === "drag") {
       if (selection && !g.moved) {
@@ -1140,6 +1263,7 @@ export function bindSurface() {
     if (scrollGesture(e)) e.preventDefault();
   });
   function cancelAll() {
+    priorTap = null;
     finishDrag(gesture);
     gesture = pinch = null;
     touchPairState = null;
@@ -1152,16 +1276,20 @@ export function bindSurface() {
     if (!g?.anchor || g.kind || g.moved || performance.now() - g.started > 480)
       return;
     g.kind = "right";
-    if (send({ kind: "right", ...g.anchor }) === false) return;
+    if (send({ kind: "right", ...(g.aimed?.point ?? g.anchor) }) === false)
+      return;
     const ring = $("rightFeedback");
     if (ring?.animate) {
       const rect = $("viewport").getBoundingClientRect();
-      ring.style.left = g.start.clientX - rect.left + "px";
-      ring.style.top = g.start.clientY - rect.top + "px";
-      ring.animate([
-        { transform: "translate(-50%, -50%) scale(.55)", opacity: 1 },
-        { transform: "translate(-50%, -50%) scale(1.35)", opacity: 0 },
-      ], { duration: 340, easing: "ease-out" });
+      ring.style.left = (g.aimed?.x ?? g.start.clientX) - rect.left + "px";
+      ring.style.top = (g.aimed?.y ?? g.start.clientY) - rect.top + "px";
+      ring.animate(
+        [
+          { transform: "translate(-50%, -50%) scale(.55)", opacity: 1 },
+          { transform: "translate(-50%, -50%) scale(1.35)", opacity: 0 },
+        ],
+        { duration: 340, easing: "ease-out" },
+      );
     }
     fieldChanged();
   }
@@ -1203,7 +1331,9 @@ export function bindSurface() {
     },
     { passive: false },
   );
-  $("viewport").addEventListener("touchend", finishTouchPinch, { passive: false });
+  $("viewport").addEventListener("touchend", finishTouchPinch, {
+    passive: false,
+  });
   $("viewport").addEventListener("touchcancel", cancelAll);
   globalThis.addEventListener?.("blur", cancelAll);
   globalThis.addEventListener?.("pagehide", cancelAll);
@@ -1255,9 +1385,13 @@ export function bindSurface() {
     // A keyboard animation can move the screen between down and up. Use
     // the original contact for touch clicks, but keep drag endpoints live.
     const touchClick = g.type === "touch" && g.mode !== "drag";
-    const end = touchClick ? g.point : norm(e, g.mode === "drag");
-    if (g.dragging && selection && end &&
-        (g.moved || Math.hypot(e.clientX - g.x, e.clientY - g.y) >= 6)) {
+    let end = touchClick ? g.point : norm(e, g.mode === "drag");
+    if (
+      g.dragging &&
+      selection &&
+      end &&
+      (g.moved || Math.hypot(e.clientX - g.x, e.clientY - g.y) >= 6)
+    ) {
       // Lift to reposition the finger. A later swipe continues the same
       // mouse-down; a tap releases at the previous endpoint without clicking.
       selection.point = end;
@@ -1279,7 +1413,26 @@ export function bindSurface() {
       const tap = g.mode === "tap" && g.type === "touch";
       tapID++;
       tappedAt = performance.now();
-      const sent = send({ kind: g.mode, ...end, ...(tap ? { tapID } : {}) });
+      const twice =
+        g.mode === "tap" &&
+        priorTap &&
+        tappedAt - priorTap.time <= 420 &&
+        priorTap.type === g.type &&
+        Math.hypot(
+          (end.x - priorTap.point.x) * g.geometry.width,
+          (end.y - priorTap.point.y) * g.geometry.height,
+        ) <= (tap ? 14 : 5);
+      if (twice) last = end = priorTap.point;
+      const sent = send({
+        kind: g.mode,
+        ...end,
+        ...(tap ? { tapID } : {}),
+        ...(twice ? { clicks: 2 } : {}),
+      });
+      priorTap =
+        g.mode === "tap" && !twice && sent !== false
+          ? { time: tappedAt, point: end, type: g.type }
+          : null;
       trustedTap = tap && sent && e.isTrusted ? tappedAt : -Infinity;
       fieldChanged();
       if (tap && sent && tappedAt - fieldsAt < 1800) {
@@ -1354,9 +1507,10 @@ export function bindSurface() {
     // The connected panel is fixed to the layout viewport. Safari pans its
     // visual viewport to reveal the editor, sometimes by a full keyboard height.
     const maxTop = Math.max(0, fallback - height);
-    const top = measured >= 120 && keyboardOpen()
-      ? clamp(Math.round(v.offsetTop || 0), 0, maxTop)
-      : 0;
+    const top =
+      measured >= 120 && keyboardOpen()
+        ? clamp(Math.round(v.offsetTop || 0), 0, maxTop)
+        : 0;
     document.body.classList.toggle("short-view", height > 0 && height < 300);
     if (height >= 120) {
       document.body.style.setProperty("--app-height", height + "px");
@@ -1400,9 +1554,13 @@ export function bindSurface() {
   globalThis.visualViewport?.addEventListener("resize", syncVisualViewport);
   globalThis.visualViewport?.addEventListener("scroll", syncVisualViewport);
   globalThis.addEventListener?.("resize", syncVisualViewport);
-  globalThis.addEventListener?.("scroll", () => {
-    if (keyboardOpen()) syncVisualViewport();
-  }, { passive: true });
+  globalThis.addEventListener?.(
+    "scroll",
+    () => {
+      if (keyboardOpen()) syncVisualViewport();
+    },
+    { passive: true },
+  );
   // Safari can finish restoring its keyboard and viewport after pageshow.
   let settle;
   function restoreViewport() {
@@ -1714,5 +1872,12 @@ export function bindSurface() {
   function typeText(text) {
     return send({ kind: "text", text }) === true;
   }
-  return { open, prefs, preference, shortcut, typeText };
+  return {
+    open,
+    prefs,
+    preference,
+    shortcut,
+    typeText,
+    afterPaste: resetTextBuffer,
+  };
 }

@@ -24,19 +24,26 @@ func packet(_ sample: CMSampleBuffer, _ start: Double, _ hardware: Bool, _ drops
   data.word(0)
   data.word(age)
   data.word(Int((now() - start) * 1e6))
-  data.word(hardware ? 1 : 0)
-  data.word(Int(pts * 1e6))
-  data.word(drops)
+  let hevc = CMFormatDescriptionGetMediaSubType(format) == kCMVideoCodecType_HEVC
   let attachments =
     CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false) as? [[String: Any]]
-  if attachments?.first?[kCMSampleAttachmentKey_NotSync as String] as? Bool != true {
-    for index in 0...1 {
+  let key = attachments?.first?[kCMSampleAttachmentKey_NotSync as String] as? Bool != true
+  // Flag bits: hardware, HEVC, independently decodable frame.
+  data.word((hardware ? 1 : 0) | (hevc ? 2 : 0) | (key ? 4 : 0))
+  data.word(Int(pts * 1e6))
+  data.word(drops)
+  if key {
+    for index in 0..<(hevc ? 3 : 2) {
       var p: UnsafePointer<UInt8>?
       var size = 0
-      guard
-        CMVideoFormatDescriptionGetH264ParameterSetAtIndex(
+      let status = hevc
+        ? CMVideoFormatDescriptionGetHEVCParameterSetAtIndex(
           format, parameterSetIndex: index, parameterSetPointerOut: &p, parameterSetSizeOut: &size,
-          parameterSetCountOut: nil, nalUnitHeaderLengthOut: nil) == 0, let p
+          parameterSetCountOut: nil, nalUnitHeaderLengthOut: nil)
+        : CMVideoFormatDescriptionGetH264ParameterSetAtIndex(
+          format, parameterSetIndex: index, parameterSetPointerOut: &p, parameterSetSizeOut: &size,
+          parameterSetCountOut: nil, nalUnitHeaderLengthOut: nil)
+      guard status == 0, let p
       else { return nil }
       data.word(1)
       data.append(p, count: size)
@@ -71,10 +78,21 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
   var session: VTCompressionSession?
   var stream: SCStream!
   var force = true, hardware = false
+  var wantsHEVC = false
+  var quality = 5
+  var budget = 100
+  var nominalRate = 0
+  func adjustBudget(_ percent: Int) {
+    guard let session, (45...100).contains(percent) else { return }
+    if VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AverageBitRate,
+      value: (nominalRate * percent / 100) as CFNumber) == noErr { budget = percent }
+  }
   var drops = 0
   var latest: CMSampleBuffer?
   var lastSubmit = 0.0
-  var frameInterval = 1.0 / 60
+  let frameInterval = 1.0 / 60
+  var activeSize: CGSize = .zero
+  var lastReal = 0.0
   var pacer: DispatchSourceTimer?
   func refresh() {
     force = true
@@ -82,27 +100,28 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
   }
   let display: SCDisplay
   init(_ display: SCDisplay) { self.display = display }
-  func encoder(_ width: Int, _ height: Int, _ fps: Int, _ rate: Int, _ hw: Bool) throws
+  func encoder(_ width: Int, _ height: Int, _ fps: Int, _ rate: Int, _ hw: Bool, hevc: Bool = false) throws
     -> VTCompressionSession
   {
     var vt: VTCompressionSession?
-    let spec: [CFString: Any] =
+    var spec: [CFString: Any] =
       hw
       ? [
         kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: true,
         kVTVideoEncoderSpecification_EnableLowLatencyRateControl: true,
       ] : [kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder: false]
+    if hevc { spec.removeValue(forKey: kVTVideoEncoderSpecification_EnableLowLatencyRateControl) }
     try check(
       VTCompressionSessionCreate(
         allocator: nil, width: Int32(width), height: Int32(height),
-        codecType: kCMVideoCodecType_H264, encoderSpecification: spec as CFDictionary,
+        codecType: hevc ? kCMVideoCodecType_HEVC : kCMVideoCodecType_H264, encoderSpecification: spec as CFDictionary,
         imageBufferAttributes: nil, compressedDataAllocator: nil, outputCallback: nil, refcon: nil,
         compressionSessionOut: &vt))
     guard let vt else { throw POSIXError(.EIO) }
     let props: [CFString: Any] = [
       kVTCompressionPropertyKey_RealTime: true,
       kVTCompressionPropertyKey_AllowFrameReordering: false,
-      kVTCompressionPropertyKey_ProfileLevel: hw
+      kVTCompressionPropertyKey_ProfileLevel: hevc ? kVTProfileLevel_HEVC_Main_AutoLevel : hw
         ? kVTProfileLevel_H264_ConstrainedBaseline_AutoLevel
         : kVTProfileLevel_H264_Baseline_AutoLevel,
       kVTCompressionPropertyKey_AverageBitRate: rate,
@@ -124,7 +143,6 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
       (768, 480, 60, 2_000_000), (1024, 640, 60, 3_500_000), (1280, 800, 60, 5_500_000),
       (1280, 800, 60, 7_000_000), (1600, 1000, 60, 9_500_000), (1920, 1200, 60, 13_000_000),
     ][level]
-    frameInterval = 1.0 / Double(fps)
     let nativeWidth = CGDisplayCopyDisplayMode(display.displayID)?.pixelWidth ?? display.width
     let scale = min(
       Double(min(w, nativeWidth)) / Double(display.width), Double(h) / Double(display.height))
@@ -135,17 +153,28 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
     conf.queueDepth = 3
     conf.showsCursor = true
     conf.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
-    let accelerated =
-      CommandLine.arguments.contains("--software")
-      ? nil : try? encoder(conf.width, conf.height, fps, rate, true)
-    let next = try accelerated ?? encoder(conf.width, conf.height, fps, rate, false)
-    if stream != nil { try await stream.updateConfiguration(conf) }
+    let canUseHardware = !CommandLine.arguments.contains("--software")
+    let hevcRate = rate * 75 / 100
+    let h265 = wantsHEVC && canUseHardware
+      ? try? encoder(conf.width, conf.height, fps, hevcRate * budget / 100, true, hevc: true)
+      : nil
+    let accelerated = h265 ?? (canUseHardware
+      ? try? encoder(conf.width, conf.height, fps, rate * budget / 100, true) : nil)
+    let next = try accelerated ?? encoder(conf.width, conf.height, fps, rate * budget / 100, false)
+    nominalRate = h265 == nil ? rate : hevcRate
+    wantsHEVC = h265 != nil
+    quality = level
+    // A codec or bitrate change at the same size must not interrupt capture.
+    let nextSize = CGSize(width: conf.width, height: conf.height)
+    let resized = activeSize != nextSize
+    if stream != nil && resized { try await stream.updateConfiguration(conf) }
+    activeSize = nextSize
     queue.sync {
       if let old = session { VTCompressionSessionInvalidate(old) }
-      latest = nil
+      if resized { latest = nil }
       session = next
       hardware = accelerated != nil
-      force = true
+      refresh()
     }
     if stream == nil {
       stream = SCStream(
@@ -154,7 +183,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
       try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
       try await stream.startCapture()
     }
-    startPacer()
+    if pacer == nil { startPacer() }
   }
   func startPacer() {
     pacer?.cancel()
@@ -164,7 +193,10 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
       guard let self, let latest = self.latest else { return }
       // ScreenCaptureKit goes quiet when the desktop is still. Repeat the last
       // frame so the phone keeps receiving a steady 60 fps stream.
-      if now() - self.lastSubmit >= self.frameInterval * 0.85 {
+      // Avoid injecting duplicate frames between two real display updates.
+      let t = now()
+      if t - self.lastReal > self.frameInterval * 1.45 &&
+          t - self.lastSubmit >= self.frameInterval * 0.85 {
         self.submit(latest, repeatFrame: true, age: 0)
       }
     }
@@ -180,6 +212,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
         as? [[SCStreamFrameInfo: Any]],
       a.first?[.status] as? Int == SCFrameStatus.complete.rawValue
     else { return }
+    lastReal = now()
     latest = sample
     let displayTime = a.first?[.displayTime] as? UInt64 ?? mach_absolute_time()
     let stamp = CMClockMakeHostTimeFromSystemUnits(displayTime).seconds
@@ -253,6 +286,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
     }
     guard let display else { exit(3) }
     let capture = Capture(display)
+    capture.wantsHEVC = bench && CommandLine.arguments.contains("--hevc")
     try await capture.configure(5)
     if bench {
       try await Task.sleep(for: .seconds(8))
@@ -288,8 +322,19 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
         capture.queue.async { capture.refresh() }
         continue
       }
+      if line == "hevc" || line == "avc" {
+        if capture.wantsHEVC != (line == "hevc") {
+          capture.wantsHEVC = line == "hevc"
+          try await capture.configure(capture.quality)
+        }
+        continue
+      }
+      if line.hasPrefix("budget:"), let value = Int(line.dropFirst(7)) {
+        capture.adjustBudget(value)
+        continue
+      }
       if let level = Int(line), (0...5).contains(level) {
-        try await capture.configure(level)
+        if level != capture.quality { try await capture.configure(level) }
         continue
       }
       guard let req = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],

@@ -13,7 +13,7 @@ final class Input {
     dragging = nil
     postMouse(.leftMouseUp, at: p, button: .left)
   }
-  private func postMouse(_ type: CGEventType, at point: CGPoint, button: CGMouseButton) {
+  private func postMouse(_ type: CGEventType, at point: CGPoint, button: CGMouseButton, clicks: Int64 = 1) {
     let source = CGEventSource(stateID: .hidSystemState)
     guard
       let event = CGEvent(
@@ -22,6 +22,7 @@ final class Input {
     // HID state copies a stuck Control flag onto the click, and macOS then
     // treats that ordinary tap as a right-click.
     event.flags = []
+    if type != .mouseMoved { event.setIntegerValueField(.mouseEventClickState, value: clicks) }
     event.post(tap: .cghidEventTap)
   }
   func handle(_ req: [String: Any]) -> [String: Any] {
@@ -80,7 +81,7 @@ final class Input {
       if kind == "tap" {
         releaseStuckModifiers()
         for type in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
-          postMouse(type, at: point, button: .left)
+          postMouse(type, at: point, button: .left, clicks: req["clicks"] as? Int == 2 ? 2 : 1)
         }
         if let id = req["tapID"] as? Int { checkFocus(id, at: point) }
       } else if kind == "right" {

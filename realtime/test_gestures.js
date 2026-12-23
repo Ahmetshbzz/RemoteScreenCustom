@@ -79,8 +79,7 @@ vm.runInContext(
   fs
     .readFileSync("app.js", "utf8")
     .split(/export function bindSurface\(\)\s*\{/)[1]
-    .split(/return \{\s*open, prefs, preference, shortcut, typeText\s*\}/)[0] +
-    "\nsend=(data)=>globalThis.capture(data);",
+    .split(/return \{\s*open,\s*prefs,/)[0] + "\nsend=(data)=>globalThis.capture(data);",
   sandbox,
 );
 sandbox.capture = (x) => sends.push({ ...x });
@@ -160,38 +159,47 @@ timer();
 assert.equal(elem("screen").classList.contains("holding"), true);
 fire("pointermove", 210, 175);
 fire("pointerup", 250, 175);
-assert.deepEqual(sends.map(x => x.kind), ["dragStart", "dragMove", "dragMove"]);
+assert.deepEqual(
+  sends.map((x) => x.kind),
+  ["dragStart", "dragMove", "dragMove"],
+);
 assert.equal(sends[2].x, 0.575);
 repeat();
 assert.equal(sends.at(-1).kind, "dragHold");
 fire("pointerdown", 240, 170);
 fire("pointermove", 300, 180);
 fire("pointerup", 310, 180);
-assert.equal(sends.filter(x => x.kind === "dragStart").length, 1);
+assert.equal(sends.filter((x) => x.kind === "dragStart").length, 1);
 assert.equal(sends.at(-1).kind, "dragMove");
 fire("pointerdown", 120, 150);
 fire("pointerup", 120, 150);
-assert.deepEqual(sends.at(-1), {kind: "dragEnd", x: 0.725, y: 0.52});
-assert.equal(sends.filter(x => x.kind === "dragEnd").length, 1);
+assert.deepEqual(sends.at(-1), { kind: "dragEnd", x: 0.725, y: 0.52 });
+assert.equal(sends.filter((x) => x.kind === "dragEnd").length, 1);
 assert.equal(repeat, null);
 assert.equal(elem("screen").classList.contains("holding"), false);
 sends = [];
 fire("pointerdown", 120, 175);
 timer();
 fire("pointercancel", 120, 175);
-assert.deepEqual(sends.map(x => x.kind), ["dragStart", "dragEnd"]);
+assert.deepEqual(
+  sends.map((x) => x.kind),
+  ["dragStart", "dragEnd"],
+);
 assert.equal(repeat, null);
 sends = [];
 fire("pointerdown", 120, 175);
 fire("pointermove", 120, 120);
 assert.equal(timer, null);
 fire("pointerup", 120, 120);
-assert.ok(sends.every(x => x.kind === "scroll"));
+assert.ok(sends.every((x) => x.kind === "scroll"));
 sends = [];
 fire("pointerdown", 120, 175);
 timer();
 fire("pointerdown", 220, 175, "touch", 2);
-assert.deepEqual(sends.map(x => x.kind), ["dragStart", "dragEnd"]);
+assert.deepEqual(
+  sends.map((x) => x.kind),
+  ["dragStart", "dragEnd"],
+);
 fire("pointercancel", 120, 175);
 fire("pointercancel", 220, 175, "touch", 2);
 assert.equal(repeat, null);
@@ -402,10 +410,18 @@ function swipe(dx, dy) {
   }
   return sends;
 }
-for (const [dx, dy, key] of [[-42,0,"right"],[42,0,"left"],[0,-42,"mission"],[0,42,"windows"]]) {
+for (const [dx, dy, key] of [
+  [-42, 0, "right"],
+  [42, 0, "left"],
+  [0, -42, "mission"],
+  [0, 42, "windows"],
+]) {
   assert.deepEqual(swipe(dx, dy), [{ kind: "shortcut", key }]);
 }
-vm.runInContext('preference("horizontal","scroll"); preference("vertical","scroll")', sandbox);
+vm.runInContext(
+  'preference("horizontal","scroll"); preference("vertical","scroll")',
+  sandbox,
+);
 for (const [dx, dy] of [
   [60, 0],
   [-60, 0],
@@ -416,7 +432,7 @@ for (const [dx, dy] of [
     { kind: "scroll", x: 0.425, y: 0.4, dx: dx * 1.8, dy: dy * 1.8 },
   ]);
 }
-assert.deepEqual(swipe(0, 0), [{kind: "right", x: 0.425, y: 0.4}]);
+assert.deepEqual(swipe(0, 0), [{ kind: "right", x: 0.425, y: 0.4 }]);
 // iPhone Safari can move the second finger without a matching pointermove.
 sends = [];
 const touch = (x1, y1, x2, y2) => ({
@@ -456,10 +472,14 @@ assert.deepEqual(swipe(0, -66), [{ kind: "shortcut", key: "mission" }]);
 // One finger leads by 30px before its partner catches up on iOS.
 const surface = elem("viewport").listeners;
 for (const [dx, dy, key] of [
-  [1, 0, "left"], [-1, 0, "right"], [0, 1, "windows"], [0, -1, "mission"],
+  [1, 0, "left"],
+  [-1, 0, "right"],
+  [0, 1, "windows"],
+  [0, -1, "mission"],
 ]) {
   sends = [];
-  const pair = (a, b) => touch(190 + a * dx, 165 + a * dy, 190 + b * dx, 165 + b * dy);
+  const pair = (a, b) =>
+    touch(190 + a * dx, 165 + a * dy, 190 + b * dx, 165 + b * dy);
   surface.touchstart(pair(-45, 45));
   surface.touchmove(pair(-45, 75));
   surface.touchmove(pair(-5, 87));
@@ -478,14 +498,14 @@ assert.deepEqual(sends, []);
 const target = vm.runInContext("norm({clientX:190,clientY:150})", sandbox);
 surface.touchstart(touch(140, 150, 240, 150));
 surface.touchend({ touches: [] });
-assert.deepEqual(sends, [{kind: "right", ...target}]);
+assert.deepEqual(sends, [{ kind: "right", ...target }]);
 sends = [];
 surface.touchstart(touch(140, 150, 240, 150));
 surface.touchcancel({ touches: [] });
 assert.deepEqual(sends, []);
-for (const scale of [5, 6, 7, 9]) {
+for (const scale of [5, 6, 7, 9, 10, 12]) {
   vm.runInContext(`applyZoom(${scale})`, sandbox);
-  assert.equal(vm.runInContext("zoomScale", sandbox), Math.min(scale, 7));
+  assert.equal(vm.runInContext("zoomScale", sandbox), Math.min(scale, 10));
   const anchor = vm.runInContext("norm({clientX:190,clientY:150})", sandbox);
   sends = [];
   fire("pointerdown", 140, 150);
@@ -494,17 +514,19 @@ for (const scale of [5, 6, 7, 9]) {
   surface.touchmove(touch(135, 153, 247, 155));
   now += 295;
   fire("pointerup", 247, 155, "touch", 2);
-  surface.touchend({ touches: [{clientX:135,clientY:153}] });
+  surface.touchend({ touches: [{ clientX: 135, clientY: 153 }] });
   fire("pointerup", 135, 153);
   surface.touchend({ touches: [] });
-  assert.deepEqual(sends, [{kind: "right", ...anchor}]);
+  assert.deepEqual(sends, [{ kind: "right", ...anchor }]);
   sends = [];
   surface.touchstart(touch(140, 150, 240, 150));
   surface.touchmove(touch(107, 150, 273, 150));
   surface.touchend({ touches: [] });
   assert.deepEqual(sends, []);
 }
-console.log("PASS: 5–7x two-finger taps with Safari movement and staggered lift");
+console.log(
+  "PASS: 5–10x two-finger taps with Safari movement and staggered lift",
+);
 vm.runInContext("applyZoom(1)", sandbox);
 console.log(
   "PASS: two-finger horizontal/vertical scroll, secondary click, Spaces and Mission Control",
@@ -562,3 +584,24 @@ assert.deepEqual(actions, [
 console.log(
   "PASS: automatic mic requires opt-in, trusted touch and a recent target",
 );
+
+vm.runInContext("mode='tap';fields=[];applyZoom(1);cancelAll()", sandbox);
+sends = [];
+fire("pointerdown", 180, 155);
+fire("pointerup", 180, 155);
+fire("pointerdown", 187, 151);
+fire("pointerup", 187, 151);
+assert.equal(sends[1].clicks, 2);
+assert.equal(sends[1].x, sends[0].x);
+assert.equal(sends[1].y, sends[0].y);
+sends = [];
+fire("pointerdown", 140, 150);
+now += 80;
+fire("pointerdown", 190, 150, "touch", 2);
+surface.touchstart(touch(140, 150, 190, 150));
+surface.touchmove(touch(133, 154, 203, 155));
+surface.touchend({ touches: [] });
+assert.equal(sends.length, 1);
+assert.equal(sends[0].kind, "right");
+assert.equal(sends[0].x, 0.3);
+console.log("PASS: Finder double click, staggered close two-finger tap");

@@ -50,9 +50,9 @@ async fn read_frames(
         if paused.load(std::sync::atomic::Ordering::Relaxed) {
             continue;
         }
-        let key = data[20..]
-            .windows(5)
-            .any(|n| n[..4] == [0, 0, 0, 1] && n[4] & 31 == 5);
+        // The encoder already knows the sync status. Avoid scanning every
+        // byte of every frame in the control task.
+        let key = word(&data, 8) & 4 != 0;
         let pts = word(&data, 12);
         s.frames.send_replace(Some(Frame {
             seq,
@@ -309,6 +309,8 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
     // the JoinSet on logout also cancels a pending offer or RTP write.
     let mut stream = tokio::task::JoinSet::new();
     let mut offered = false;
+    let mut websocket_only = false;
+    let mut hevc_requested = false;
     send(&mut ws, json!({"ice":ice})).await?;
     let mut window = Instant::now();
     let mut count = 0;
@@ -362,7 +364,7 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
                 ensure!(s.valid());
                 let v: Value = serde_json::from_str(&text)?;
                 if v["offer"].is_object() {
-                    if !offered {
+                    if !offered && !websocket_only {
                         offered=true;
                         stream.spawn(rtc(v["offer"].clone(),ice.to_vec(),s.frames.subscribe(),tx.clone(),commands.clone()));
                     }
@@ -371,6 +373,7 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
                 if v["fallback"] == true {
                     input.write_all(b"release\n").await?;
                     drag=None;
+                    websocket_only = true;
                     stream.shutdown().await;
                     continue
                 }
@@ -385,7 +388,7 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
                     heartbeat = Instant::now();
                     let stats = s.frames.borrow().as_ref().map(|f| json!({
                         "capture": word(&f.data,0), "encode": word(&f.data,4),
-                        "hw": word(&f.data,8), "drops": word(&f.data,16),
+                        "hw": word(&f.data,8) & 1, "hevc": word(&f.data,8) & 2 != 0, "drops": word(&f.data,16),
                         "seq": f.seq, "time": s.born.elapsed().as_millis()
                     }));
                     send(&mut ws, json!({"pong":v["ping"], "stats":stats})).await?;
@@ -409,6 +412,21 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
                 continue;
             }
             "idr".into()
+        } else if let Some(hevc) = v["hevc"].as_bool() {
+            // H.264 is the negotiated RTP payload. Only change the encoder
+            // after RTC has been shut down, once per connection plus rollback.
+            if !websocket_only || (hevc && hevc_requested) {
+                continue;
+            }
+            if hevc {
+                hevc_requested = true;
+                "hevc".into()
+            } else {
+                "avc".into()
+            }
+        } else if let Some(budget) = v["budget"].as_u64() {
+            if !(45..=100).contains(&budget) { continue; }
+            format!("budget:{budget}")
         } else if let Some(level) = v["level"].as_u64() {
             if level > 5 || last_level.elapsed().as_millis() < 250 {
                 continue;

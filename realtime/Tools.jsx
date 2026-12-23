@@ -18,6 +18,16 @@ export default function Tools({ surface, closeStats }) {
     [busy, setBusy] = useState(false);
   const request = useRef(null);
   const handled = useRef(null);
+  const latest = useRef(null);
+  const [sync, setSync] = useState(() => {
+    try {
+      return localStorage.getItem("rs-sync-copy") !== "off";
+    } catch {
+      return true;
+    }
+  });
+  const syncRef = useRef(sync);
+  syncRef.current = sync;
   const [notice, notify] = useState(null);
   useEffect(() => {
     if (!notice) return;
@@ -43,14 +53,57 @@ export default function Tools({ surface, closeStats }) {
       close();
       notify(null);
       handled.current = null;
+      latest.current = null;
     };
     const hide = () => {
       if (document.hidden) reset();
     };
-    const changed = ({ detail }) => {
-      if (document.hidden || detail.clipboard === handled.current) return;
-      notify(detail.available ? { revision: detail.clipboard } : null);
+    const changed = async ({ detail }) => {
+      const revision = (latest.current = detail.clipboard);
+      if (document.hidden || revision === handled.current) return;
+      notify(detail.available ? { revision } : null);
+      if (
+        !detail.available ||
+        !syncRef.current ||
+        request.current ||
+        !document.hasFocus()
+      )
+        return;
+      // Safari typically requires a tap. Fetch text automatically only when
+      // the browser explicitly grants background clipboard writes.
+      try {
+        const access = await navigator.permissions.query({
+          name: "clipboard-write",
+          allowWithoutGesture: true,
+        });
+        if (
+          access.state === "granted" &&
+          syncRef.current &&
+          !document.hidden &&
+          document.hasFocus() &&
+          latest.current === revision &&
+          handled.current !== revision
+        )
+          transfer("copy", undefined, revision, true);
+      } catch {
+        /* Keep the one-tap action. */
+      }
     };
+    const paste = (event) => {
+      if (event.target.id !== "text" || document.hidden || !event.isTrusted)
+        return;
+      const value = event.clipboardData?.getData("text/plain");
+      if (!value) return;
+      event.preventDefault();
+      if (request.current) return;
+      transfer("paste", value, undefined, false, true);
+    };
+    const pastePhone = () => {
+      if (!document.hidden)
+        transfer("paste", undefined, undefined, false, true);
+    };
+    window.addEventListener("paste-request", pastePhone);
+    document.addEventListener("paste", paste);
     window.addEventListener("clipboard-change", changed);
     window.addEventListener("pagehide", reset);
     window.addEventListener("remote-disconnect", reset);
@@ -58,12 +111,20 @@ export default function Tools({ surface, closeStats }) {
     return () => {
       document.removeEventListener("visibilitychange", hide);
       window.removeEventListener("clipboard-change", changed);
+      window.removeEventListener("paste-request", pastePhone);
+      document.removeEventListener("paste", paste);
       window.removeEventListener("pagehide", reset);
       window.removeEventListener("remote-disconnect", reset);
       request.current?.abort();
     };
   }, []);
-  async function transfer(operation, supplied, revision) {
+  async function transfer(
+    operation,
+    supplied,
+    revision,
+    automatic = false,
+    inline = false,
+  ) {
     if (request.current) return;
     const abort = (request.current = new AbortController());
     const { signal } = abort;
@@ -83,6 +144,10 @@ export default function Tools({ surface, closeStats }) {
             text = await navigator.clipboard.readText();
           } catch {
             if (!signal.aborted) {
+              if (inline)
+                return notify({
+                  done: "Mac’e yaz alanına basılı tutup Yapıştır’ı seç.",
+                });
               expand(true);
               setMsg(
                 "Safari panoyu okuyamadı. Aşağıdaki alana basılı tutup Yapıştır’ı seç.",
@@ -93,6 +158,8 @@ export default function Tools({ surface, closeStats }) {
         }
         if (signal.aborted || document.hidden) return;
         if (!text || new Blob([text]).size > 16384) {
+          if (inline)
+            return notify({ done: "En fazla 16 KB düz metin yapıştır." });
           expand(true);
           setMsg("En fazla 16 KB düz metin kopyala.");
           return;
@@ -100,27 +167,48 @@ export default function Tools({ surface, closeStats }) {
         const result = await post("clipboard", { operation, text }, signal);
         if (!signal.aborted) {
           received(result.revision);
-          expand(false);
-          setMsg(
-            "⌘V gönderildi. Metin görünmediyse Elle aktar ile doğrudan yazabilirsin.",
-          );
+          surface.current.afterPaste();
+          if (!inline) close();
+          notify({ done: "Metin Mac’e gönderildi" });
         }
       } else {
         // Safari requires write() inside the original activation. Resolve data later.
-        if (!navigator.clipboard?.write || !window.ClipboardItem) throw Error();
+
         let copied;
         const blob = post("clipboard", { operation, revision }, signal).then(
           ({ text, revision: version }) => {
             copied = version;
-            if (signal.aborted || document.hidden || !text) throw Error();
+            if (
+              signal.aborted ||
+              document.hidden ||
+              !text ||
+              (automatic &&
+                (!syncRef.current ||
+                  !document.hasFocus() ||
+                  latest.current !== revision))
+            )
+              throw Error();
             return new Blob([text], { type: "text/plain" });
           },
         );
         // A browser may reject the write before consuming the promised Blob.
         blob.catch(() => {});
-        await navigator.clipboard.write([
-          new ClipboardItem({ "text/plain": blob }),
-        ]);
+        try {
+          if (navigator.clipboard?.write && window.ClipboardItem)
+            await navigator.clipboard.write([
+              new ClipboardItem({ "text/plain": blob }),
+            ]);
+          else await navigator.clipboard.writeText(await (await blob).text());
+        } catch {
+          // Even if iOS refuses the write, finish the explicit Mac copy.
+          await blob;
+          if (signal.aborted || automatic) return;
+          if (operation === "selection") {
+            setMsg("Mac’e kopyalandı. iPhone için Mac’ten kopyala’ya dokun.");
+            return;
+          }
+          throw Error();
+        }
         if (!signal.aborted) {
           received(copied);
           if (quick)
@@ -139,6 +227,11 @@ export default function Tools({ surface, closeStats }) {
       }
     } catch {
       if (!signal.aborted) {
+        if (automatic) return;
+        if (inline)
+          return notify({
+            done: "Yapıştırılamadı. Pano ayarlarından tekrar dene.",
+          });
         if (quick) {
           notify((n) =>
             n?.revision === revision
@@ -241,6 +334,23 @@ export default function Tools({ surface, closeStats }) {
               {msg ||
                 "Düz metin · En fazla 16 KB. Yapıştırma Mac panosunu değiştirir."}
             </p>
+            <label className="quality">
+              Mac’ten otomatik kopyala
+              <input
+                type="checkbox"
+                checked={sync}
+                onChange={(e) => {
+                  setSync(e.target.checked);
+                  try {
+                    localStorage.setItem(
+                      "rs-sync-copy",
+                      e.target.checked ? "on" : "off",
+                    );
+                  } catch {}
+                }}
+              />
+            </label>
+            <p>Safari dokunma isterse yeni metin bildirimine dokun.</p>
             <button
               className="manualToggle"
               aria-expanded={expanded}
@@ -252,13 +362,20 @@ export default function Tools({ surface, closeStats }) {
               <div className="manualPaste">
                 <textarea
                   ref={manual}
+                  onPaste={(e) => {
+                    const text = e.clipboardData.getData("text/plain");
+                    if (text && !busy) {
+                      e.preventDefault();
+                      transfer("paste", text);
+                    }
+                  }}
                   rows={2}
                   autoComplete="off"
                   autoCorrect="off"
                   autoCapitalize="off"
                   spellCheck={false}
                   aria-label="Telefondan aktarılacak metin"
-                  placeholder="Basılı tut ve Yapıştır’ı seç"
+                  placeholder="Yapıştırınca doğrudan Mac’e gönderilir"
                 />
                 <div className="clipActions">
                   <button
@@ -384,9 +501,9 @@ export default function Tools({ surface, closeStats }) {
               />
             </label>
             <p>
-              Bu ayarlar tam görünümde geçerli. Masaüstü geçişi için Mac’te
-              en az iki alan aç. Yakınlaştırınca iki parmakla görüntüyü taşı,
-              tek parmakla yukarı veya aşağı kaydır.
+              Bu ayarlar tam görünümde geçerli. Masaüstü geçişi için Mac’te en
+              az iki alan aç. Yakınlaştırınca iki parmakla görüntüyü taşı, tek
+              parmakla yukarı veya aşağı kaydır.
             </p>
           </aside>
         </div>
