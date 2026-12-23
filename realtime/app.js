@@ -20,7 +20,8 @@ export function bindSurface() {
   const $ = (id) => document.getElementById(id);
   let mode = "tap",
     last = { x: 0.5, y: 0.5 },
-    composing = false;
+    composing = false,
+    requestSharp = () => {};
   let tipTimer;
   function feedback(msg) {
     $("feedback").textContent = msg;
@@ -173,7 +174,20 @@ export function bindSurface() {
     let previous = { time: performance.now(), frames, bytes, drops },
       level = 5,
       good = 0,
-      bad = 0;
+      bad = 0,
+      qualityHold = 0;
+    function setLevel(next) {
+      next = Math.max(0, Math.min(5, next));
+      if (next === level) return;
+      level = next;
+      signal({ level });
+      good = bad = 0;
+      // Rebuilding the encoder briefly stalls frames. Do not treat that as congestion.
+      qualityHold = performance.now() + 3000;
+    }
+    requestSharp = () => {
+      if ($("quality")?.value === "auto") setLevel(5);
+    };
     function signal(data) {
       if (control.readyState === 1 && !closed)
         control.send(JSON.stringify(data));
@@ -183,6 +197,7 @@ export function bindSurface() {
       closed = true;
       window.dispatchEvent(new Event("remote-disconnect"));
       screenBox.removeEventListener("pointerdown", resume);
+      requestSharp = () => {};
       clearInterval(timer);
       clearTimeout(qualityTimer);
       clearTimeout(watchdog);
@@ -598,20 +613,19 @@ export function bindSurface() {
           else fallback();
           return;
         }
+        // Zooming and encoder restarts drop presented frames on the phone
+        // even when the stream itself is fine. Only real delay, loss, or
+        // decoder drops should lower quality, and recovery should not wait
+        // through a long streak of perfect seconds.
         const congested =
-          (video ? rtt : (mediaRTT ?? rtt)) > 180 ||
-          drops - previous.drops > 2 ||
-          lost - previous.lost > 4 ||
-          (captureFPS > 15 && fps < captureFPS * 0.72);
+          (video ? rtt : (mediaRTT ?? rtt)) > 220 ||
+          drops - previous.drops > 3 ||
+          lost - previous.lost > 8;
         bad = congested ? bad + 1 : 0;
-        good = !congested && fps > 10 ? good + 1 : 0;
-        if (
-          $("quality").value === "auto" &&
-          ((bad >= 2 && level > 0) || (good >= 10 && level < 5))
-        ) {
-          level += bad >= 2 ? -1 : 1;
-          signal({ level });
-          good = bad = 0;
+        good = !congested && fps > 8 ? good + 1 : 0;
+        if ($("quality").value === "auto" && performance.now() >= qualityHold) {
+          if (bad >= 4 && level > 0) setLevel(level - 1);
+          else if (good >= 4 && level < 5) setLevel(level + 1);
         }
       }
       previous = {
@@ -777,6 +791,7 @@ export function bindSurface() {
     zoomScale = clamp(scale, 1, 5);
     if (zoomScale < 1.015) zoomScale = 1;
     const zoom = zoomScale > 1;
+    if (zoom) requestSharp();
     viewport.classList.toggle("zoom", zoom);
     $("zoom").classList.toggle("active", zoom);
     $("zoomValue").textContent = zoom ? zoomScale.toFixed(1) + "×" : "2×";
@@ -1248,12 +1263,20 @@ export function bindSurface() {
     cursor = 0,
     privateMode = false,
     blurTimer;
+  function syncCorrection() {
+    const on = !privateMode;
+    editor.setAttribute?.("autocorrect", on ? "on" : "off");
+    editor.setAttribute?.("autocomplete", on ? "on" : "off");
+    editor.setAttribute?.("autocapitalize", on ? "sentences" : "off");
+    editor.spellcheck = on;
+  }
   function resetTextBuffer() {
     composing = false;
     shadow = [];
     cursor = 0;
     editor.value = SENTINEL;
     editor.setSelectionRange?.(SENTINEL.length, SENTINEL.length);
+    syncCorrection();
   }
   function keyboardOpen() {
     return !$("typing").hidden;
@@ -1282,6 +1305,7 @@ export function bindSurface() {
     privateMode = !privateMode;
     $("privacy").setAttribute("aria-pressed", String(privateMode));
     editor.classList.toggle("masked", privateMode);
+    syncCorrection();
     resetTextBuffer();
     refocus();
   };
@@ -1361,6 +1385,8 @@ export function bindSurface() {
     cursor = next.length - tail;
     if (!value || privateMode) resetTextBuffer();
     else if (editor.value !== value) {
+      // Rewriting the field drops the iPhone suggestion bar, so only do it
+      // when hidden sentinel characters are still mixed into the text.
       editor.value = value;
       const offset = next.slice(0, pos).join("").length;
       editor.setSelectionRange?.(offset, offset);

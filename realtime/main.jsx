@@ -222,10 +222,11 @@ function Surface({ connected, metrics, toggle }) {
             aria-label="Mac’e yaz"
             rows={1}
             id="text"
-            autoComplete="off"
-            autoCorrect="off"
-            autoCapitalize="off"
-            spellCheck={false}
+            lang="tr"
+            autoComplete="on"
+            autoCorrect="on"
+            autoCapitalize="sentences"
+            spellCheck={true}
             placeholder="Mac’e yaz…"
           />
           <button id="hideKeyboard" aria-label="Klavyeyi kapat">
