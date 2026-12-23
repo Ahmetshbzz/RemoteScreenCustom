@@ -90,7 +90,9 @@ export function bindSurface() {
     send({ kind: "shortcut", key });
     fieldChanged();
   }
+  const frameWait = $("frameWait");
   function reset() {
+    frameWait.hidden = false;
     screenBox.naturalWidth = screenBox.naturalHeight = 0;
     pointers.clear();
     pinch = gesture = null;
@@ -128,9 +130,13 @@ export function bindSurface() {
     let lastReply = performance.now();
     let wsOnly = false,
       rtcReady = false;
-    const firstFrameTimer = setTimeout(() => {
-      if (!frames) fail("Görüntü alınamadı", true);
-    }, 15000);
+    let frameDeadline;
+    function awaitFrame(ms) {
+      frameWait.hidden = false;
+      clearTimeout(frameDeadline);
+      frameDeadline = setTimeout(() => fail("Görüntü alınamadı", true), ms);
+    }
+    awaitFrame(15000);
     let channel,
       route,
       pc,
@@ -169,7 +175,7 @@ export function bindSurface() {
       clearTimeout(watchdog);
       clearTimeout(timeout);
       control.close();
-      clearTimeout(firstFrameTimer);
+      clearTimeout(frameDeadline);
       stopPreview();
       pc?.close();
       if (decoder?.state === "configured") decoder.close();
@@ -215,6 +221,7 @@ export function bindSurface() {
       if (
         (!video && pc?.connectionState !== "connected") ||
         control.readyState !== 1 ||
+        !frameWait.hidden ||
         !frames ||
         control.bufferedAmount > 32768
       ) {
@@ -238,8 +245,10 @@ export function bindSurface() {
       return true;
     }
     function presented(display) {
-      if (!frames) {
-        clearTimeout(firstFrameTimer);
+      if (closed || suspended || document.hidden) return;
+      if (!frameWait.hidden) {
+        frameWait.hidden = true;
+        clearTimeout(frameDeadline);
         report({ status: video ? "WS · Bağlı" : "RTC · Bağlı" });
       }
       frames++;
@@ -316,6 +325,7 @@ export function bindSurface() {
       pc?.close();
       player.srcObject = null;
       if (video) return;
+      awaitFrame(8000);
       frames = 0;
       bytes = 0;
       previous.bytes = previous.frames = 0;
@@ -612,6 +622,8 @@ export function bindSurface() {
     function suspend() {
       if (closed || !frames || control.readyState !== 1) return false;
       suspended = true;
+      clearTimeout(frameDeadline);
+      frameWait.hidden = false;
       fields = [];
       tapID++;
       if (keyboardOpen()) toggleTyping(false);
@@ -627,6 +639,7 @@ export function bindSurface() {
       )
         return false;
       suspended = false;
+      awaitFrame(6000);
       lastReply = performance.now();
       signal({ suspend: false });
       signal({ ping: lastReply });

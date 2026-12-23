@@ -169,16 +169,22 @@ const keys = [
 function Surface({ connected, metrics, toggle }) {
   return (
     <section id="remote" hidden={!connected}>
-      <div id="viewport">
-        <div id="screen">
-          <video
-            id="player"
-            autoPlay
-            muted
-            playsInline
-            disablePictureInPicture
-          />
-          <canvas id="canvas" hidden />
+      <div className="stage">
+        <div id="viewport">
+          <div id="screen">
+            <video
+              id="player"
+              autoPlay
+              muted
+              playsInline
+              disablePictureInPicture
+            />
+            <canvas id="canvas" hidden />
+          </div>
+        </div>
+        <div id="frameWait" role="status" aria-live="polite">
+          <span aria-hidden="true" />
+          Görüntü bekleniyor…
         </div>
       </div>
       <div className="tools controls">

@@ -677,3 +677,42 @@ form [type="submit"] {
 .checking svg {
   color: var(--accent);
 }
+.stage {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  isolation: isolate;
+}
+#frameWait {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  pointer-events: none;
+  background: rgba(3, 4, 6, 0.86);
+  color: #e2e7eb;
+  font-size: 13px;
+  letter-spacing: -0.15px;
+}
+#frameWait span {
+  width: 21px;
+  height: 21px;
+  border-radius: 50%;
+  border: 2px solid #ffffff30;
+  border-top-color: #66dfbf;
+  animation: frameSpin 0.8s linear infinite;
+}
+@keyframes frameSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  #frameWait span {
+    animation: none;
+  }
+}
