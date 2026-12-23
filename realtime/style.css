@@ -116,9 +116,6 @@ header {
   font-size: 15px;
   letter-spacing: -0.4px;
 }
-header strong {
-  font-weight: 600;
-}
 #status {
   display: flex;
   align-items: center;
@@ -587,12 +584,6 @@ div.micError button:last-child {
     gap: 3px;
     padding: 0 8px;
   }
-  .connected header strong {
-    font-size: 13px;
-  }
-  .connected header > svg {
-    display: none;
-  }
   .connected header button {
     padding: 0 7px;
   }
@@ -695,9 +686,6 @@ div.micError button:last-child {
   height: 18px;
 }
 @media (max-width: 365px) {
-  .connected header strong {
-    display: none;
-  }
   .clipActions button {
     flex-direction: column;
   }

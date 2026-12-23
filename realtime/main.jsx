@@ -323,8 +323,9 @@ function App() {
   return (
     <>
       <header>
-        <Monitor size={20} />
-        <strong>Remote Screen</strong>
+        <Monitor size={20} role="img" aria-label="Remote Screen">
+          <title>Remote Screen</title>
+        </Monitor>
         {connected && (
           <>
             <span id="status">{data?.status || "Bağlanıyor…"}</span>
