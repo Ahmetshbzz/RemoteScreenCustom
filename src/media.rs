@@ -1,0 +1,412 @@
+use super::*;
+use anyhow::{Result, ensure};
+use axum::{
+    body::Bytes,
+    extract::ws::{Message, WebSocket},
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    process::Command,
+    sync::mpsc,
+    time::timeout,
+};
+use webrtc::{
+    api::{
+        APIBuilder,
+        interceptor_registry::register_default_interceptors,
+        media_engine::{MIME_TYPE_H264, MediaEngine},
+    },
+    interceptor::registry::Registry,
+    peer_connection::{
+        RTCPeerConnection, configuration::RTCConfiguration,
+        peer_connection_state::RTCPeerConnectionState,
+        sdp::session_description::RTCSessionDescription,
+    },
+    rtcp::payload_feedbacks::picture_loss_indication::PictureLossIndication,
+    rtp::{codecs::h264::H264Payloader, header::Header, packet::Packet, packetizer::Payloader},
+    rtp_transceiver::rtp_codec::{RTCRtpCodecCapability, RTCRtpCodecParameters, RTPCodecType},
+    track::track_local::{TrackLocalWriter, track_local_static_rtp::TrackLocalStaticRTP},
+};
+#[derive(Clone)]
+pub struct Frame {
+    seq: u64,
+    data: Bytes,
+    key: bool,
+    pts: u32,
+}
+fn word(data: &[u8], offset: usize) -> u32 {
+    u32::from_be_bytes(data[offset..offset + 4].try_into().unwrap())
+}
+async fn read_frames(mut output: tokio::process::ChildStdout, s: &Session) -> Result<()> {
+    for seq in 1.. {
+        let n = output.read_u32().await? as usize;
+        ensure!((25..=4194304).contains(&n));
+        let mut data = vec![0; n];
+        output.read_exact(&mut data).await?;
+        let key = data[20..]
+            .windows(5)
+            .any(|n| n[..4] == [0, 0, 0, 1] && n[4] & 31 == 5);
+        let pts = word(&data, 12);
+        s.frames.send_replace(Some(Frame {
+            seq,
+            data: data.into(),
+            key,
+            pts,
+        }));
+    }
+    Ok(())
+}
+#[derive(Default)]
+struct Continuity {
+    last: u64,
+    waiting: bool,
+    skipped: u64,
+}
+impl Continuity {
+    fn accept(&mut self, f: &Frame) -> bool {
+        if self.last == 0 || self.last + 1 != f.seq {
+            if self.last > 0 {
+                self.skipped += f.seq.saturating_sub(self.last + 1)
+            }
+            self.waiting = true;
+        }
+        self.last = f.seq;
+        if f.key {
+            self.waiting = false
+        }
+        if self.waiting {
+            self.skipped += 1
+        }
+        !self.waiting
+    }
+}
+pub async fn fallback(mut ws: WebSocket, s: &Session) -> Result<()> {
+    let mut frames = s.frames.subscribe();
+    let mut c = Continuity::default();
+    loop {
+        tokio::select! {
+            _ = frames.changed() => {
+                let Some(f) = frames.borrow_and_update().clone() else {return Ok(())};
+                if c.accept(&f) {
+                    timeout(Duration::from_millis(300), ws.send(Message::Binary(f.data))).await??;
+                }
+            }
+            msg = ws.recv() => if !matches!(msg, Some(Ok(Message::Pong(_)))) {return Ok(())}
+        }
+    }
+}
+struct Peer(Arc<RTCPeerConnection>);
+impl Drop for Peer {
+    fn drop(&mut self) {
+        let pc = self.0.clone();
+        tokio::spawn(async move {
+            let _ = pc.close().await;
+        });
+    }
+}
+// Anchor RTP to the current frame, including idle gaps. Accumulate fractional
+// ticks across the 32-bit IPC microsecond counter rollover.
+struct RtpClock {
+    previous: Option<u32>,
+    ticks: u32,
+    remainder: u64,
+}
+impl RtpClock {
+    fn stamp(&mut self, pts: u32) -> u32 {
+        if let Some(previous) = self.previous.replace(pts) {
+            let elapsed = pts.wrapping_sub(previous);
+            let dt = if elapsed > u32::MAX / 2 { 1 } else { elapsed };
+            let scaled = u64::from(dt) * 9 + self.remainder;
+            self.remainder = scaled % 100;
+            self.ticks = self.ticks.wrapping_add(((scaled / 100) as u32).max(1));
+        }
+        self.ticks
+    }
+}
+async fn rtc(
+    offer: Value,
+    ice: &[RTCIceServer],
+    s: &Session,
+    tx: mpsc::Sender<Value>,
+    commands: mpsc::Sender<Bytes>,
+) -> Result<()> {
+    let mut engine = MediaEngine::default();
+    let cap = RTCRtpCodecCapability {
+        mime_type: MIME_TYPE_H264.into(),
+        clock_rate: 90000,
+        sdp_fmtp_line: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f"
+            .into(),
+        ..Default::default()
+    };
+    engine.register_codec(
+        RTCRtpCodecParameters {
+            capability: cap.clone(),
+            payload_type: 102,
+            ..Default::default()
+        },
+        RTPCodecType::Video,
+    )?;
+    let registry = register_default_interceptors(Registry::new(), &mut engine)?;
+    let api = APIBuilder::new()
+        .with_media_engine(engine)
+        .with_interceptor_registry(registry)
+        .build();
+    let peer = Peer(Arc::new(
+        api.new_peer_connection(RTCConfiguration {
+            ice_servers: ice.to_vec(),
+            ..Default::default()
+        })
+        .await?,
+    ));
+    let pc = &peer.0;
+    pc.on_data_channel(Box::new(move |channel| {
+        let commands = commands.clone();
+        Box::pin(async move {
+            if channel.label() != "input" {
+                let _ = channel.close().await;
+                return;
+            }
+            channel.on_message(Box::new(move |msg| {
+                let commands = commands.clone();
+                Box::pin(async move {
+                    if msg.is_string && msg.data.len() <= 4096 {
+                        let _ = commands.send(msg.data).await;
+                    }
+                })
+            }));
+        })
+    }));
+    let track = Arc::new(TrackLocalStaticRTP::new(cap, "screen".into(), "mac".into()));
+    let sender = pc.add_track(track.clone()).await?;
+    let remote: RTCSessionDescription = serde_json::from_value(offer)?;
+    pc.set_remote_description(remote).await?;
+    let answer = pc.create_answer(None).await?;
+    let mut gathered = pc.gathering_complete_promise().await;
+    pc.set_local_description(answer).await?;
+    let _ = timeout(Duration::from_secs(5), gathered.recv()).await;
+    tx.send(json!({"answer":pc.local_description().await}))
+        .await?;
+    let mut frames = s.frames.subscribe();
+    let mut c = Continuity::default();
+    let mut clock = RtpClock {
+        previous: None,
+        ticks: rand::random(),
+        remainder: 0,
+    };
+    let mut sequence: u16 = rand::random();
+    let mut payloader = H264Payloader::default();
+    let mut connected = false;
+    let mut interval = tokio::time::interval(Duration::from_millis(100));
+    let mut requested = Instant::now() - Duration::from_secs(1);
+    loop {
+        tokio::select! {
+            _ = interval.tick() => {
+                if !connected && pc.connection_state() == RTCPeerConnectionState::Connected {
+                    connected = true;
+                    c.waiting = true;
+                }
+                if connected && c.waiting && requested.elapsed().as_millis() > 350 {
+                    tx.send(json!("idr")).await?;
+                    requested = Instant::now();
+                }
+            }
+            packets = sender.read_rtcp() => {
+                if packets?.0.iter().any(|p| p.as_any().is::<PictureLossIndication>()) {
+                    c.waiting = true;
+                }
+            }
+            _ = frames.changed(), if connected => {
+                let Some(f) = frames.borrow_and_update().clone() else {break};
+                if !c.accept(&f) {continue}
+                let timestamp = clock.stamp(f.pts);
+                let fragments = payloader.payload(1180, &f.data.slice(20..))?;
+                let count = fragments.len();
+                for (index, payload) in fragments.into_iter().enumerate() {
+                    let header = Header {
+                        version: 2, marker: index + 1 == count, sequence_number: sequence,
+                        timestamp, ..Default::default()
+                    };
+                    track.write_rtp(&Packet {header, payload}).await?;
+                    sequence = sequence.wrapping_add(1);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+async fn send(ws: &mut WebSocket, v: Value) -> Result<()> {
+    timeout(
+        Duration::from_secs(2),
+        ws.send(Message::Text(v.to_string().into())),
+    )
+    .await??;
+    Ok(())
+}
+// Give the helper a chance to release a held mouse button on stdin EOF.
+// Retain kill-on-drop as the backstop if the capture API hangs.
+struct Helper(Option<tokio::process::Child>);
+impl Drop for Helper {
+    fn drop(&mut self) {
+        if let Some(mut process) = self.0.take() {
+            tokio::spawn(async move {
+                let _ = timeout(Duration::from_millis(750), process.wait()).await;
+            });
+        }
+    }
+}
+pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Result<()> {
+    use std::process::Stdio;
+    let path = std::env::current_exe()?
+        .parent()
+        .unwrap()
+        .join("../capture");
+    let mut child = Command::new(path)
+        .env_clear()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
+    let mut input = child.stdin.take().unwrap();
+    let reader = read_frames(child.stdout.take().unwrap(), s);
+    let _helper = Helper(Some(child));
+    let (commands, mut direct) = mpsc::channel::<Bytes>(16);
+    let mut drag: Option<Instant> = None;
+    tokio::pin!(reader);
+    let (tx, mut rx) = mpsc::channel(8);
+    let mut stream = None;
+    send(&mut ws, json!({"ice":ice})).await?;
+    let mut window = Instant::now();
+    let mut count = 0;
+    let mut last_level = Instant::now() - Duration::from_secs(5);
+    let mut heartbeat = Instant::now();
+    let mut timer = tokio::time::interval(Duration::from_millis(250));
+    loop {
+        let v = tokio::select! {
+            _ = &mut reader => {
+                send(&mut ws, json!({"error":"Yakalama durdu. Ekran kaydı ve Erişilebilirlik izinlerini kontrol et."})).await?;
+                break
+            }
+            _ = timer.tick() => {
+                ensure!(heartbeat.elapsed().as_secs() < 20);
+                if drag.is_some_and(|t| t.elapsed().as_secs()>=3) {
+                    input.write_all(b"release\n").await?;
+                    drag=None;
+                }
+                continue
+            }
+            _ = async {stream.as_mut().unwrap().await}, if stream.is_some() => {
+                stream = None;
+                send(&mut ws, json!({"fallback":true})).await?;
+                continue
+            }
+            Some(v) = rx.recv() => {
+                if v == "idr" {json!({"idr":true})}
+                else {send(&mut ws,v).await?; continue}
+            }
+            Some(message) = direct.recv() => {
+                if stream.is_none(){continue}
+                let v:Value=serde_json::from_slice(&message)?;
+                ensure!(v["kind"].is_string() && v.get("level").is_none() && v.get("idr").is_none());
+                v
+            }
+            message = ws.recv() => {
+                let Some(Ok(Message::Text(text))) = message else {break};
+                ensure!(s.valid());
+                let v: Value = serde_json::from_str(&text)?;
+                if v["offer"].is_object() && stream.is_none() {
+                    stream = Some(Box::pin(rtc(v["offer"].clone(), ice, s, tx.clone(),commands.clone())));
+                    continue
+                }
+                if v["fallback"] == true {
+                    input.write_all(b"release\n").await?;
+                    drag=None;
+                    stream = None;
+                    continue
+                }
+                if v["ping"].is_number() {
+                    heartbeat = Instant::now();
+                    let stats = s.frames.borrow().as_ref().map(|f| json!({
+                        "capture": word(&f.data,0), "encode": word(&f.data,4),
+                        "hw": word(&f.data,8), "drops": word(&f.data,16),
+                        "seq": f.seq, "time": s.born.elapsed().as_millis()
+                    }));
+                    send(&mut ws, json!({"pong":v["ping"], "stats":stats})).await?;
+                    continue
+                }
+                v
+            }
+        };
+        if window.elapsed().as_secs() >= 1 {
+            count = 0;
+            window = Instant::now()
+        }
+        count += 1;
+        ensure!(count <= 100 && s.valid());
+        let line = if v["idr"] == true {
+            "idr".into()
+        } else if let Some(level) = v["level"].as_u64() {
+            if level > 3 || last_level.elapsed().as_secs() < 2 {
+                continue;
+            }
+            last_level = Instant::now();
+            level.to_string()
+        } else {
+            ensure!(v["kind"].is_string());
+            match v["kind"].as_str() {
+                Some("dragStart" | "dragMove") => drag = Some(Instant::now()),
+                Some("dragEnd") => drag = None,
+                _ => {}
+            }
+            *s.active.lock().unwrap() = Instant::now();
+            let mut command = v.clone();
+            command["action"] = json!("input");
+            command.to_string()
+        };
+        timeout(
+            Duration::from_millis(250),
+            input.write_all(format!("{line}\n").as_bytes()),
+        )
+        .await??;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn gaps_require_idr() {
+        let mut c = Continuity::default();
+        let mut f = Frame {
+            seq: 1,
+            key: false,
+            pts: 0,
+            data: Bytes::new(),
+        };
+        assert!(!c.accept(&f));
+        f.seq = 2;
+        f.key = true;
+        assert!(c.accept(&f));
+        f.seq = 4;
+        f.key = false;
+        assert!(!c.accept(&f));
+        f.seq = 5;
+        assert!(!c.accept(&f));
+        f.seq = 6;
+        f.key = true;
+        assert!(c.accept(&f));
+        assert_eq!(c.skipped, 4);
+    }
+    #[test]
+    fn timestamps_follow_source_across_rollover() {
+        let mut clock = RtpClock {
+            previous: None,
+            ticks: u32::MAX - 89,
+            remainder: 0,
+        };
+        assert_eq!(clock.stamp(u32::MAX - 999), u32::MAX - 89);
+        assert_eq!(clock.stamp(0), 0);
+        assert_eq!(clock.stamp(16667), 1500);
+        assert_eq!(clock.stamp(1000000), 90000);
+    }
+}

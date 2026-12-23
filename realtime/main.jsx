@@ -1,0 +1,269 @@
+import React, { useState, useLayoutEffect, useEffect, useRef } from "react";
+import { createRoot } from "react-dom/client";
+import {
+  Monitor,
+  MousePointer2,
+  Keyboard,
+  Mouse,
+  Move,
+  ZoomIn,
+  Activity,
+  X,
+  LogOut,
+  Eye,
+  EyeOff,
+  ArrowRight,
+  LockKeyhole,
+  Delete,
+  CornerDownLeft,
+  ArrowLeft,
+} from "lucide-react";
+import { post, bindSurface } from "./app.js";
+
+function Login({ onSuccess, message }) {
+  const [shown, reveal] = useState(false),
+    [busy, setBusy] = useState(false),
+    [error, setError] = useState("");
+  async function submit(event) {
+    event.preventDefault();
+    if (busy) return;
+    const field = event.currentTarget.elements.password;
+    setBusy(true);
+    setError("");
+    try {
+      await post("login", { password: field.value });
+      field.value = "";
+      onSuccess();
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <form id="login" onSubmit={submit}>
+      <div className="mark">
+        <Monitor size={44} strokeWidth={1.6} />
+        <MousePointer2 size={24} fill="currentColor" />
+      </div>
+      <h1>Mac’e bağlan</h1>
+      <p>Mac’inde oluşturduğun geçici parolayı gir.</p>
+      <div className="secret">
+        <LockKeyhole size={18} />
+        <input
+          name="password"
+          id="password"
+          type={shown ? "text" : "password"}
+          aria-label="Oturum parolası"
+          placeholder="Oturum parolası"
+          maxLength={256}
+          autoComplete="current-password"
+          required
+        />
+        <button
+          type="button"
+          id="reveal"
+          aria-label={shown ? "Parolayı gizle" : "Parolayı göster"}
+          onClick={() => reveal(!shown)}
+        >
+          {shown ? <EyeOff /> : <Eye />}
+        </button>
+      </div>
+      <button type="submit" disabled={busy}>
+        {busy ? "Bağlanıyor…" : "Bağlan"}
+        <ArrowRight size={19} />
+      </button>
+      <p role="alert" id="login-error">
+        {error || message}
+      </p>
+    </form>
+  );
+}
+
+function Performance({ data, visible, dismiss }) {
+  const history = data?.history || [];
+  return (
+    <aside id="metrics" hidden={!visible} aria-label="Performans">
+      <div className="metricTitle">
+        Performans
+        <button id="dismiss" aria-label="Kapat" onClick={dismiss}>
+          <X />
+        </button>
+      </div>
+      <div className="subtitle">
+        {data?.codec} {data?.resolution}
+      </div>
+      <svg
+        id="graph"
+        viewBox="0 0 300 46"
+        preserveAspectRatio="none"
+        aria-label="Son 60 saniyede sunulan FPS"
+      >
+        <path
+          d="M0 2h300M0 23h300M0 44h300"
+          stroke="var(--line)"
+          strokeDasharray="3 3"
+        />
+        <polyline
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinejoin="round"
+          points={history
+            .map((fps, i) =>
+              [
+                300 - (history.length - 1 - i) * 5,
+                44 - Math.min(fps, 60) * 0.7,
+              ].join(","),
+            )
+            .join(" ")}
+        />
+      </svg>
+      <div id="numbers">
+        {data?.rows.map(([key, value]) => (
+          <div key={key}>
+            <span>{key} </span>
+            <b>{value}</b>
+            {"\n"}
+          </div>
+        ))}
+      </div>
+      <button id="probe">
+        <MousePointer2 size={16} />
+        Tık gecikmesini ölç
+      </button>
+    </aside>
+  );
+}
+
+const actions = [
+  ["keyboard", Keyboard, "Klavye"],
+  ["right", Mouse, "Sağ tık"],
+  ["drag", Move, "Sürükle"],
+  ["zoom", ZoomIn, "2×"],
+];
+const keys = [
+  ["Backspace", <Delete />],
+  ["Enter", <CornerDownLeft />],
+  ["Tab", "Tab"],
+  ["Escape", "Esc"],
+  ["ArrowLeft", <ArrowLeft />],
+  ["ArrowRight", <ArrowRight />],
+];
+function Surface({ connected, metrics, toggle }) {
+  return (
+    <section id="remote" hidden={!connected}>
+      <div id="viewport">
+        <div id="screen">
+          <video
+            id="player"
+            autoPlay
+            muted
+            playsInline
+            disablePictureInPicture
+          />
+          <canvas id="canvas" hidden />
+        </div>
+      </div>
+      <div className="tools controls">
+        {actions.map(([id, Icon, label]) => (
+          <button id={id} key={id}>
+            <Icon />
+            <span id={id === "zoom" ? "zoomValue" : undefined}>{label}</span>
+          </button>
+        ))}
+        <button id="stats" aria-expanded={metrics} onClick={toggle}>
+          <Activity />
+          Ölçüm
+        </button>
+      </div>
+      <div id="typing" hidden>
+        <textarea
+          aria-label="Mac’e yaz"
+          rows={1}
+          id="text"
+          autoComplete="off"
+          autoCorrect="off"
+          autoCapitalize="off"
+          spellCheck={false}
+          placeholder="Mac’e yaz…"
+        />
+        <div className="tools">
+          {keys.map(([key, label]) => (
+            <button data-key={key} key={key} aria-label={key}>
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="bottom">
+        <span id="hint">Dokunarak tıkla · Kaydır · İki parmakla büyüt</span>
+        <span id="feedback" aria-live="polite" />
+      </div>
+    </section>
+  );
+}
+const Controls = React.memo(Surface);
+function App() {
+  const surface = useRef(null);
+  const [connected, setConnected] = useState(false),
+    [message, setMessage] = useState(""),
+    [metrics, setMetrics] = useState(false),
+    [data, report] = useState(null);
+  const toggle = React.useCallback(() => setMetrics((x) => !x), []);
+  useLayoutEffect(() => {
+    surface.current = bindSurface();
+    fetch("/api/status", { cache: "no-store" })
+      .then((r) => {
+        if (r.ok) setConnected(true);
+      })
+      .catch(() => {});
+  }, []);
+  function end(error = "") {
+    setConnected(false);
+    setMetrics(false);
+    report(null);
+    setMessage(error);
+  }
+  async function logout() {
+    end();
+    try {
+      await post("logout", {});
+    } catch {
+      setMessage("Sunucuda oturum kapatılamadı.");
+    }
+  }
+  useEffect(() => {
+    if (!connected) return;
+    document.body.classList.add("connected");
+    return surface.current.open(report, end, () => setMetrics(false));
+  }, [connected]);
+  return (
+    <>
+      <header>
+        <Monitor size={20} />
+        <strong>Remote Screen</strong>
+        {connected && (
+          <>
+            <span id="status">{data?.status || "Bağlanıyor…"}</span>
+            <button id="logout" onClick={logout} aria-label="Çıkış">
+              <LogOut size={19} />
+            </button>
+          </>
+        )}
+      </header>
+      <main>
+        {!connected && (
+          <Login message={message} onSuccess={() => setConnected(true)} />
+        )}
+        <Controls connected={connected} metrics={metrics} toggle={toggle} />
+        <Performance
+          data={data}
+          visible={metrics}
+          dismiss={() => setMetrics(false)}
+        />
+      </main>
+    </>
+  );
+}
+createRoot(document.getElementById("root")).render(<App />);

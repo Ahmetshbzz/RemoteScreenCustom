@@ -1,4 +1,17 @@
-# Remote Screen Custom — local prototype
+# Remote Screen Custom
+
+## Canlı sürüm · geliştirme dalı
+
+[Kurulum, ağ yapılandırması ve test sonuçları](realtime/README.md)
+
+Swift ScreenCaptureKit → VideoToolbox H.264 → Rust / Axum → WebRTC → React.
+Giriş için WebRTC DataChannel, yedek aktarım için WebSocket kullanılır.
+Mac’te `./build.sh` ile derleyip `./Start.command` ile başlatın.
+Sunucu yalnızca `127.0.0.1:8790` üzerinde dinler. Tünel kendiliğinden açılmaz.
+
+---
+
+## Legacy Python prototype (port 8768)
 
 **This is not yet a remotely accessible iPhone desktop.** The server binds to
 `127.0.0.1:8768` only. Mock mode is completely simulated. A real iPhone cannot

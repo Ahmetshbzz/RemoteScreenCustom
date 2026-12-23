@@ -1,0 +1,80 @@
+# Remote Screen · canlı geliştirme sürümü
+
+## Başlatma
+
+macOS üzerinde Swift ve ScreenCaptureKit içeren Xcode araçları, Rust 2024 araç zinciri, Node.js ve npm gerekir. Depo kökünde çalıştırın.
+
+```sh
+./build.sh
+./Start.command
+```
+
+Derleme React paketini yerelde oluşturur ve Rust ikilisine gömer. Panel çalışma sırasında CDN kullanmaz. Kaynak değiştiğinde yeniden derleyin. İlk çalıştırmada yapı eksikse Start.command derlemeyi de başlatır. Sunucu ve yardımcı programın target içindeki göreli konumlarını koruyun.
+
+En az 16 karakterlik benzersiz bir geçici parola girin. Parola terminalde görünmez. Yerel adres http://127.0.0.1:8790 yalnızca aynı Mac’te açılır. macOS Ekran Kaydı ve Erişilebilirlik izinlerini denetler. İzin yoksa canlı oturum başlamaz. Terminalde Ctrl+C sunucuyu durdurur. Eski Python uygulaması kendi portunda bağımsız kalabilir.
+
+## iPhone ve uzak ağ
+
+1. Ayrı bir Cloudflare Tunnel ana makine adını Mac'teki http://127.0.0.1:8790 servisine yönlendirin. Mevcut çalışan yönlendirmeyi koruyun. Host başlığını değiştirmeyin. Önbelleği kapatın ve WebSocket yükseltmesine izin verin.
+2. Sunucunun ortamında RS_ORIGIN değerini yalnızca izin verilen tam HTTPS kökeni olarak ayarlayın. Yol, port veya sondaki eğik çizgi kabul edilmez. Bu sürüm kendisi tünel açmaz.
+3. RS_ICE isteğe bağlı bir JSON dizisidir. Her nesnede urls (dizi), username ve credential (dizge) bulunur. STUN için son iki alan boş dizgedir. Uzak kullanım için STUN ile kısa ömürlü TURN kullanıcı bilgilerini birlikte sağlayın. Varsayılan boş liste yalnızca host adaylarını kullanır. Kimlik bilgilerini sunucu başlatılmadan önce güvenli bir kaynaktan yükleyin. Değerleri koda veya Git'e koymayın. Her iki eş aynı listeyi kullanır ve giriş yapan istemci bu değerleri alır. Sağlayıcının kalıcı API anahtarını kesinlikle vermeyin. Bu sürüm TURN bilgilerini otomatik yenilemez.
+4. Start.command dosyasını bu ortamdan çalıştırın. iPhone Safari’de izin verilen HTTPS kökenini açın. Oturum açınca WSS üzerinden SDP ve toplanmış ICE adayları değişilir. WebRTC medya bağlantısı doğrudan veya TURN üzerinden kurulur. Standart HTTP tüneli WebRTC UDP rölesi sağlamaz.
+5. ICE başarısız olursa veya 12 saniyede ilk kare gelmezse ayrı bir ikili WebSocket ve WebCodecs H.264 çözücü denenir. Safari sürümünün VideoDecoder desteği gerekir. Bu yolda TCP kayıpları ve tünel tamponları gecikmeyi artırabilir. Bağlantı koparsa yeniden oturum açın.
+
+[Cloudflare TURN](https://developers.cloudflare.com/realtime/turn/) · [WebSockets](https://developers.cloudflare.com/network/websockets/) · [SCStream kare aralığı](https://developer.apple.com/documentation/screencapturekit/scstreamconfiguration/minimumframeinterval)
+
+## Akış ve denetim
+
+- Eski kök uygulama her kare için HTTP isteği, ekran görüntüsü, JPEG ve Base64 işlemleri yapıyordu. fast-capture ayrı bir deneydi. Yeni yürütme yolunda Python sunucusu veya JPEG yoktur.
+- SCStream ana ekranı en boy oranını koruyarak NV12 olarak alır. İlk hedef 1280×800 ve 1/60 saniye. Kuyruk derinliği üç, kodlayıcıya aynı anda verilen kare sayısı en fazla ikidir. VideoToolbox doğrudan piksel tamponu alır. Gerçek zamanlı H.264, kapalı kare yeniden sıralaması ve yaklaşık bir saniyelik anahtar kare aralığı kullanılır. Donanım oturumu kurulamazsa VideoToolbox yazılım kodlayıcısı denenir.
+- Rust, Swift yardımcısını yalnızca doğrulanmış kontrol bağlantısı için başlatır. stdout üzerinde big-endian u32 uzunluk, ardından beş u32 alan ve bir Annex B erişim birimi taşınır. Alanlar sırasıyla görüntü yaşı ve kodlama süresi (µs), donanım bayrağı, PTS (µs, alt 32 bit) ve atlanan kaynak karesidir. stdin komutları görüntü içermez.
+- Tokio watch en son kareyi tutar. Sıra boşluğunda bağımlı kareler sonraki IDR'ye kadar atılır. WebRTC PLI ile yenileme isteyebilir. RTP 90 kHz saati kaynak zamanından türetilir. Safari WebRTC akışını playsinline video ile oynatır.
+- Güvenilir, sıralı DataChannel ilk komutta hazırsa giriş buradan geçer. Diğer durumda kontrol WebSocket’i kullanılır. Komut sırasını korumak için oturum içinde gelişigüzel yol değiştirilmez. Sürükleme başlangıç, hareket ve bırakma olaylarından oluşur. Üç saniye hareketsizlikte güvenlik amaçlı bırakılır. Kaydırma piksel tabanlıdır. İki parmakla yerel yakınlaştırma, yakın planda tek parmakla gezinme, Türkçe metin, IME ve basılı silme desteklenir.
+- Hareket ve kaydırma yaklaşık 15 ms aralıkla sınırlandırılır. Darboğaz algılanan iki ölçümden sonra kalite düşer. On iyi ölçümden sonra yükselir. Sinyaller RTT, kayıp, düşen kareler ve kaynak ile sunum hızlarının farkıdır. Bu basamaklar hedef değerlerdir.
+
+| Boyut sınırı | FPS | Ortalama hedef Mb/s |
+|---|---:|---:|
+| 1280×800 | 60 | 7 |
+| 1280×800 | 45 | 4,5 |
+| 1024×640 | 30 | 2,6 |
+| 768×480 | 24 | 1,2 |
+
+## Oturum
+
+Sunucu yalnızca loopback üzerinde dinler. Tam Host ve Origin kontrolü, POST niyet başlığı, HttpOnly ve SameSite=Strict çerezi kullanır. Uzak modda Secure ve __Host- öneki eklenir. Parola tuzlu PBKDF2-SHA256 ile bellekte doğrulanır. Bir dakikada beş başarısız girişten sonra geçici sınır uygulanır. Tek etkin oturum vardır. Yeni giriş eskisini iptal eder. Giriş komutu olmadan 30 dakika veya toplam dört saat sonra oturum biter. Çıkış, aktif medya ve kontrol bağlantılarını geçersiz kılar.
+
+## Doğrulama
+
+```sh
+./build.sh
+cargo test --release --locked
+cargo clippy --all-targets -- -D warnings
+npm --prefix realtime test
+swift realtime/tests/Target.swift
+```
+
+Hedef penceresi iki dakika açıktır. Ölçüm menüsünden tık gecikmesini seçin ve siyah/beyaz bölgenin ortasına dokunun. Uygulama komut öncesi renk örneğini, imleçten uzak bir noktada sonraki karelerle karşılaştırır. WebRTC için tarayıcının beklenen sunum zamanını, WebSocket için canvas çizimini kullanır. Parmak temasının başlangıcını veya fiziksel ekran ışığını ölçmez. Başka bir hareket yanlış sonuç verebilir. Hedef penceresinde sürükleyip bağlantıyı keserek bırakma olayını da doğrulayabilirsiniz.
+
+Salt okunur kaynak testi için hareketli içerik oynarken aşağıdaki komutları ayrı ayrı çalıştırın. Test sekiz saniye boyunca ikili akışı bellekte tüketir. Durağan ekranda SCStream daha az tam kare üretir.
+
+```sh
+python3 realtime/bench.py
+python3 realtime/bench.py --software
+```
+
+### VM sonuçları
+
+VirtualMac2,1, macOS 26.6.2, 1280×800, aynı makinedeki tarayıcılar. Renk animasyonlu kaynak testi ile hareketli dikdörtgen ve tıklamayla renk değiştiren pencere testi ayrı çalıştırıldı.
+
+| Kaynak testi | FPS | Mb/s | Kodlama ortanca / p95 | Kaynak atlaması |
+|---|---:|---:|---:|---:|
+| Sanallaştırılmış donanım | 55,64 | 3,86 | 7,98 / 10,68 ms | 0 |
+| Yazılım | 54,98 | 3,78 | 5,05 / 8,66 ms | 0 |
+
+- Masaüstü WebKit, WebRTC ve DataChannel ile iki ayrı saniyelik örnekte 56,7 ve 51,8 sunum FPS’i gösterdi. Son örnekte 0,7 Mb/s, kontrol RTT 1 ms, kodlama 5,1 ms, çözme 4,1 ms okundu. Beş tıklama 94, 81, 65, 67 ve 67 ms sürdü. Ortanca 67 ms.
+- Chrome’da WebRTC ve DataChannel ile sürükleme testinde 54 kaynak ve 45 sunum FPS’i görüldü. Normal bırakma ve bağlantı kesilmesi ayrı ayrı mouseUp üretti.
+- Chrome’da zorlanan WebSocket yedeğinde son örnek 54 çizim/s, 0,8 Mb/s ve toplam 10 alıcı düşüşü gösterdi. Beş tıklamanın çizime kadar ortancası 56,5 ms. Çizim ile sunum farklı ölçüm noktalarıdır.
+- Her iki taşıma yolunda elle tetiklenen 1280×800 → 1024×640 → 768×480 → 1280×800 geçişleri çalıştı. Otomatik ağ uyarlamasının internet koşullarındaki başarımı ölçülmedi.
+- Yakalama yaşı SCStream displayTime ile geri çağrı arasındaki pozitif farktır. VM zaman damgaları bazen ileridedir. Panel bu durumda çizgi gösterir. Kaynak testinde sıfıra kırpılmış farkın p95 değeri donanımda 0,50 ms, yazılımda 1,05 ms oldu. Düşüş sayacı kaynakta dolu kodlayıcı yuvalarını ve anlık gönderim hatalarını, alıcıda tarayıcı veya çözücü düşüşlerini kapsar. Ağdaki tüm kayıpları kapsamaz.
+
+Kaynak bu deneyde 60 tam kare/s üretmedi. Donanım ve yazılım hızlarının yakınlığı, yakalama ve ekran yenilemesinin incelenmesi gerektiğini gösteriyor. Chrome’da sunum tarafında da ek kayıp var. Fiziksel Mac, iPhone Safari, canlı Cloudflare Tunnel, NAT ve TURN üzerinden doğrulama yapılmadı. Bu değerler internet üzerinden 60 FPS veya 100 ms altı garantisi vermez.

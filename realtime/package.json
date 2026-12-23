@@ -1,0 +1,16 @@
+{
+  "name": "remote-screen-ui",
+  "private": true,
+  "scripts": {
+    "build": "esbuild main.jsx --bundle --minify --target=safari16 --outfile=../target/panel.js",
+    "test": "node test_gestures.js"
+  },
+  "dependencies": {
+    "lucide-react": "1.96.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}
