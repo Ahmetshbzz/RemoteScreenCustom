@@ -3,7 +3,7 @@
   "private": true,
   "scripts": {
     "build": "esbuild main.jsx --bundle --minify --target=safari16 --outfile=../target/panel.js",
-    "test": "node test_gestures.js"
+    "test": "node test_gestures.js && node --test tests/resume.test.mjs"
   },
   "dependencies": {
     "lucide-react": "1.96.0",

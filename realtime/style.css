@@ -413,3 +413,11 @@ form [type="submit"] {
     display: none;
   }
 }
+#screen {
+  position: relative;
+}
+#canvas {
+  position: absolute;
+  inset: 0;
+  background: #030406;
+}

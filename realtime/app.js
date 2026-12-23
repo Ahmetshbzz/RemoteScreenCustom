@@ -75,6 +75,12 @@ export function bindSurface() {
     const url =
       (location.protocol === "https:" ? "wss://" : "ws://") + location.host;
     const control = new WebSocket(url + "/control");
+    let lastReply = performance.now();
+    let wsOnly = false,
+      rtcReady = false;
+    const firstFrameTimer = setTimeout(() => {
+      if (!frames) fail("Görüntü alınamadı", true);
+    }, 15000);
     let channel,
       route,
       pc,
@@ -110,7 +116,8 @@ export function bindSurface() {
       clearInterval(timer);
       clearTimeout(timeout);
       control.close();
-      video?.close();
+      clearTimeout(firstFrameTimer);
+      stopPreview();
       pc?.close();
       if (decoder?.state === "configured") decoder.close();
       if (callback) player.cancelVideoFrameCallback(callback);
@@ -119,11 +126,11 @@ export function bindSurface() {
       canvas.hidden = true;
       player.hidden = false;
     }
-    function fail(message) {
+    function fail(message, temporary = false) {
       if (closed) return;
-      onError(message);
+      onError(message, temporary);
     }
-    control.onclose = () => fail("Bağlantı kesildi. Yeniden bağlan.");
+    control.onclose = () => fail("Bağlantı kesildi. Yeniden bağlan.", true);
     const probeCtx = document
       .createElement("canvas")
       .getContext("2d", { willReadFrequently: true });
@@ -169,7 +176,7 @@ export function bindSurface() {
       // Keep one ordered path for the entire gesture and keyboard sequence.
       route ??= channel?.readyState === "open" ? channel : control;
       if (route.readyState !== "open" && route.readyState !== 1)
-        return fail("Giriş bağlantısı kesildi");
+        return fail("Giriş bağlantısı kesildi", true);
       if (route.bufferedAmount > 8192) {
         if (data.kind === "dragMove" || data.kind === "scroll") return;
         return fail("Giriş kuyruğu doldu");
@@ -177,6 +184,10 @@ export function bindSurface() {
       route.send(JSON.stringify(data));
     }
     function presented(display) {
+      if (!frames) {
+        clearTimeout(firstFrameTimer);
+        report({ status: video ? "WS · Bağlı" : "RTC · Bağlı" });
+      }
       frames++;
       if (!probe) return;
       const color = pixel(probe.point);
@@ -193,8 +204,14 @@ export function bindSurface() {
       }
     }
     function frame(now, meta) {
-      if (video || closed) return;
+      if (wsOnly || closed) return;
       clearTimeout(timeout);
+      if (!rtcReady) {
+        rtcReady = true;
+        stopPreview();
+        bytes = previous.bytes = 0;
+        decode = undefined;
+      }
       dimensions(player.videoWidth, player.videoHeight);
       presented(meta.expectedDisplayTime ?? now);
       callback = player.requestVideoFrameCallback(frame);
@@ -204,7 +221,7 @@ export function bindSurface() {
       pc = new RTCPeerConnection({ iceServers: ice });
       channel = pc.createDataChannel("input", { ordered: true });
       channel.onclose = () => {
-        if (route === channel && !video) fail("Giriş kanalı kapandı");
+        if (route === channel && !wsOnly) fail("Giriş kanalı kapandı", true);
       };
       const tr = pc.addTransceiver("video", { direction: "recvonly" });
       const codecs = RTCRtpReceiver.getCapabilities?.("video")?.codecs.filter(
@@ -214,7 +231,7 @@ export function bindSurface() {
       );
       if (codecs?.length) tr.setCodecPreferences?.(codecs);
       pc.ontrack = (e) => {
-        if (video || closed) return;
+        if (wsOnly || closed) return;
         try {
           if ("jitterBufferTarget" in e.receiver)
             e.receiver.jitterBufferTarget = 0;
@@ -234,26 +251,52 @@ export function bindSurface() {
           };
           setTimeout(resolve, 3500);
         });
-      if (!video && !closed) signal({ offer: pc.localDescription });
+      if (!wsOnly && !closed) signal({ offer: pc.localDescription });
     }
     function fallback() {
-      if (video || closed) return;
+      if (wsOnly || closed) return;
       clearTimeout(timeout);
+      wsOnly = true;
       route = control;
       signal({ fallback: true });
       pc?.close();
+      player.srcObject = null;
+      if (video) return;
       frames = 0;
       bytes = 0;
       previous.bytes = previous.frames = 0;
-      player.srcObject = null;
       if (!globalThis.VideoDecoder)
         return fail(
           "WebRTC bağlantısı kurulamadı. TURN ayarlarını kontrol et.",
         );
+      startPreview();
+    }
+    function stopPreview() {
+      if (!video) return;
+      video.onopen = video.onclose = video.onmessage = null;
+      video.close();
+      video = null;
+      if (decoder && decoder.state !== "closed") decoder.close();
+      submitted.clear();
+      canvas.hidden = true;
+      canvas.width = 0;
+    }
+    // Bootstrap over the tunnel while ICE gathers. Keep the video element
+    // visible beneath the canvas so WebKit can present its first RTC frame.
+    control.onopen = () => {
+      if (!closed && globalThis.VideoDecoder) startPreview();
+    };
+    function startPreview() {
+      if (closed || video) return;
       video = new WebSocket(url + "/video");
+      const socket = video;
+      function previewFailed() {
+        if (closed || video !== socket) return;
+        stopPreview();
+        if (wsOnly) fail("Video bağlantısı kesildi", true);
+      }
       video.binaryType = "arraybuffer";
-      player.hidden = true;
-      canvas.hidden = false;
+
       let needKey = true,
         pts = 0,
         lastPTS,
@@ -262,6 +305,11 @@ export function bindSurface() {
       const ctx = canvas.getContext("2d", { alpha: false });
       decoder = new VideoDecoder({
         output: (f) => {
+          if (closed || socket !== video) {
+            f.close();
+            return;
+          }
+          canvas.hidden = false;
           decode = performance.now() - submitted.get(f.timestamp);
           submitted.delete(f.timestamp);
           if (
@@ -276,11 +324,12 @@ export function bindSurface() {
           f.close();
           presented(performance.now());
         },
-        error: () => fail("H.264 çözücü hatası"),
+        error: previewFailed,
       });
       video.onopen = () => signal({ idr: true });
-      video.onclose = () => fail("Video bağlantısı kesildi");
+      video.onclose = previewFailed;
       video.onmessage = (e) => {
+        if (closed || video !== socket) return;
         const data = new Uint8Array(e.data, 20),
           t = new DataView(e.data).getUint32(12);
         bytes += data.length;
@@ -316,7 +365,11 @@ export function bindSurface() {
         }
         if (needKey || (key && config !== decoderConfig)) {
           decoderConfig = config;
-          decoder.configure({ codec: config, optimizeForLatency: true });
+          try {
+            decoder.configure({ codec: config, optimizeForLatency: true });
+          } catch {
+            return previewFailed();
+          }
           needKey = false;
         }
         submitted.set(pts, performance.now());
@@ -340,7 +393,7 @@ export function bindSurface() {
           fallback();
         }
       }
-      if (m.answer && !video) {
+      if (m.answer && !wsOnly) {
         try {
           await pc.setRemoteDescription(m.answer);
         } catch {
@@ -349,22 +402,27 @@ export function bindSurface() {
       }
       if (m.fallback) fallback();
       if (m.pong != null) {
-        rtt = performance.now() - m.pong;
+        lastReply = performance.now();
+        rtt = lastReply - m.pong;
         stats = m.stats;
       }
     };
     screenBox.addEventListener("pointerdown", resume);
     function resume() {
-      if (!video && player.paused && player.srcObject)
+      if (!wsOnly && player.paused && player.srcObject)
         player.play().catch(() => {});
     }
     const fmt = (v) => (Number.isFinite(v) ? v.toFixed(1) : "—");
     async function sample() {
-      if (closed || control.readyState !== 1) return;
+      if (closed) return;
+      if (performance.now() - lastReply > 10000)
+        return fail("Bağlantı zaman aşımına uğradı", true);
+      if (control.readyState !== 1) return;
       signal({ ping: performance.now() });
       let total, count, lost;
       if (pc && !video) {
         const report = await pc.getStats();
+        if (closed || video) return;
         report.forEach((s) => {
           if (s.type === "inbound-rtp" && s.kind === "video") {
             bytes = s.bytesReceived;
@@ -440,7 +498,7 @@ export function bindSurface() {
           rows: [
             [
               "Giriş",
-              route === control || video
+              route === control || wsOnly
                 ? "WebSocket"
                 : channel?.readyState === "open"
                   ? "DataChannel"

@@ -18,6 +18,7 @@ import {
   CornerDownLeft,
   ArrowLeft,
 } from "lucide-react";
+import { followSession } from "./resume.mjs";
 import { post, bindSurface } from "./app.js";
 
 function Login({ onSuccess, message }) {
@@ -120,7 +121,7 @@ function Performance({ data, visible, dismiss }) {
         />
       </svg>
       <div id="numbers">
-        {data?.rows.map(([key, value]) => (
+        {data?.rows?.map(([key, value]) => (
           <div key={key}>
             <span>{key} </span>
             <b>{value}</b>
@@ -235,8 +236,12 @@ function App() {
   }
   useEffect(() => {
     if (!connected) return;
-    document.body.classList.add("connected");
-    return surface.current.open(report, end, () => setMetrics(false));
+    return followSession({
+      open: surface.current.open,
+      report,
+      end,
+      dismiss: () => setMetrics(false),
+    });
   }, [connected]);
   return (
     <>

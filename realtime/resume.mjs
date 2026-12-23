@@ -1,0 +1,106 @@
+// The cookie owns the session. Each foreground connection is disposable.
+export function followSession({ open, report, end, dismiss }) {
+  let dispose,
+    pending,
+    retry,
+    generation = 0,
+    attempts = 0,
+    stopped = false,
+    away = false;
+  function pause() {
+    generation++;
+    clearTimeout(retry);
+    pending?.abort();
+    pending = null;
+    dispose?.();
+    dispose = null;
+    dismiss();
+  }
+  function unavailable() {
+    return stopped || away || document.hidden || navigator.onLine === false;
+  }
+  function reconnect() {
+    pause();
+    report({
+      status: navigator.onLine === false ? "Çevrimdışı" : "Yeniden bağlanıyor…",
+    });
+    if (!unavailable())
+      retry = setTimeout(
+        () => resume(),
+        Math.min(5000, 300 * 2 ** Math.min(attempts++, 5)),
+      );
+  }
+  async function resume(verified = false) {
+    if (unavailable() || dispose || pending) return;
+    clearTimeout(retry);
+    const id = ++generation;
+    if (!verified) {
+      const controller = new AbortController();
+      pending = controller;
+      const timeout = setTimeout(() => controller.abort(), 6000);
+      try {
+        const response = await fetch("/api/status", {
+          cache: "no-store",
+          credentials: "same-origin",
+          signal: controller.signal,
+        });
+        if (id !== generation) return;
+        if (response.status === 401) {
+          stopped = true;
+          end("Oturum sona erdi. Tekrar giriş yap.");
+          return;
+        }
+        if (!response.ok) return reconnect();
+      } catch {
+        if (id === generation) reconnect();
+        return;
+      } finally {
+        clearTimeout(timeout);
+        if (pending === controller) pending = null;
+      }
+    }
+    if (id !== generation || unavailable()) return;
+    document.body.classList.add("connected");
+    dispose = open(
+      (data) => {
+        if (id !== generation) return;
+        if (data.status.includes("fps")) attempts = 0;
+        report(data);
+      },
+      (reason, temporary) => {
+        if (id !== generation) return;
+        if (temporary) return reconnect();
+        stopped = true;
+        pause();
+        end(reason);
+      },
+      dismiss,
+    );
+  }
+  const hide = () => {
+    away = true;
+    pause();
+    report({ status: "Yeniden bağlanıyor…" });
+  };
+  const show = () => {
+    away = false;
+    resume();
+  };
+  const visibility = () => (document.hidden ? hide() : show());
+  const listeners = [
+    [document, "visibilitychange", visibility],
+    [window, "pagehide", hide],
+    [window, "pageshow", show],
+    [window, "offline", reconnect],
+    [window, "online", show],
+  ];
+  for (const [target, event, fn] of listeners)
+    target.addEventListener(event, fn);
+  resume(true);
+  return () => {
+    stopped = true;
+    for (const [target, event, fn] of listeners)
+      target.removeEventListener(event, fn);
+    pause();
+  };
+}
