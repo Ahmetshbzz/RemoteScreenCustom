@@ -125,26 +125,22 @@ final class Capture {
     let ring = self.ring
     let status = AudioDeviceCreateIOProcIDWithBlock(&proc, aggregate, queue) { _, input, _, _, _ in
       let buffers = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: input))
+      // The aggregate lists the output device's own inputs first. The tap is last.
+      // Each tap buffer is interleaved stereo, not one channel per buffer.
+      guard buffers.count > 0 else { return }
+      let buffer = buffers[buffers.count - 1]
+      guard let data = buffer.mData else { return }
+      let channels = max(1, Int(buffer.mNumberChannels))
+      let count = Int(buffer.mDataByteSize) / MemoryLayout<Float>.size
+      let samples = data.assumingMemoryBound(to: Float.self)
       var mono: [Float] = []
-      if buffers.count == 1, let data = buffers[0].mData {
-        let channels = max(1, Int(buffers[0].mNumberChannels))
-        let count = Int(buffers[0].mDataByteSize) / MemoryLayout<Float>.size
-        let samples = data.assumingMemoryBound(to: Float.self)
-        mono.reserveCapacity(count / channels)
-        var i = 0
-        while i + channels <= count {
-          var sum: Float = 0
-          for c in 0..<channels { sum += samples[i + c] }
-          mono.append(sum / Float(channels))
-          i += channels
-        }
-      } else if buffers.count >= 2 {
-        let frames = Int(buffers[0].mDataByteSize) / MemoryLayout<Float>.size
-        guard let left = buffers[0].mData?.assumingMemoryBound(to: Float.self),
-          let right = buffers[1].mData?.assumingMemoryBound(to: Float.self)
-        else { return }
-        mono.reserveCapacity(frames)
-        for i in 0..<frames { mono.append((left[i] + right[i]) * 0.5) }
+      mono.reserveCapacity(count / channels)
+      var i = 0
+      while i + channels <= count {
+        var sum: Float = 0
+        for c in 0..<channels { sum += samples[i + c] }
+        mono.append(sum / Float(channels))
+        i += channels
       }
       if !mono.isEmpty { ring.push(mono) }
     }
