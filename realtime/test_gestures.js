@@ -386,6 +386,29 @@ vm.runInContext(
 );
 assert.deepEqual(swipe(-66, 0), [{ kind: "shortcut", key: "right" }]);
 assert.deepEqual(swipe(0, -66), [{ kind: "shortcut", key: "mission" }]);
+// One finger leads by 30px before its partner catches up on iOS.
+const surface = elem("viewport").listeners;
+for (const [dx, dy, key] of [
+  [1, 0, "left"], [-1, 0, "right"], [0, 1, "windows"], [0, -1, "mission"],
+]) {
+  sends = [];
+  const pair = (a, b) => touch(190 + a * dx, 165 + a * dy, 190 + b * dx, 165 + b * dy);
+  surface.touchstart(pair(-45, 45));
+  surface.touchmove(pair(-45, 75));
+  surface.touchmove(pair(-5, 87));
+  surface.touchmove(pair(15, 108));
+  surface.touchend({ touches: [] });
+  assert.equal(vm.runInContext("zoomScale", sandbox), 1);
+  assert.deepEqual(sends, [{ kind: "shortcut", key }]);
+}
+sends = [];
+surface.touchstart(touch(140, 150, 240, 150));
+surface.touchmove(touch(140, 150, 270, 150));
+surface.touchmove(touch(110, 150, 270, 150));
+assert.equal(vm.runInContext("zoomScale", sandbox), 1.6);
+surface.touchend({ touches: [] });
+assert.deepEqual(sends, []);
+vm.runInContext("applyZoom(1)", sandbox);
 console.log(
   "PASS: two-finger horizontal/vertical scroll, secondary click, Spaces and Mission Control",
 );

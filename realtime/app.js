@@ -867,12 +867,13 @@ export function bindSurface() {
         if (moved.length < 2 || Math.min(...moved) < 2) return;
       }
       const travel = Math.hypot(dx, dy);
-      // A two-finger swipe on a phone almost always changes finger spacing a
-      // little. Wait until the gesture is clear, and scroll unless the fingers
-      // are plainly opening or closing.
-      if (travel < 12 && spread < 20) return;
-      if (spread >= 20 && spread > travel * 1.6) g.kind = "pinch";
+      // Safari can report one finger a frame before the other. A single
+      // moving finger changes spacing by at most twice the midpoint travel.
+      // Wait for opposing motion before locking into zoom.
+      if (spread >= 20 && spread > 2 * travel + 5) g.kind = "pinch";
       else if (travel >= 12) {
+        if (!finish && spread >= 20 && spread > 1.6 * travel && travel < 32)
+          return;
         g.horizontal = Math.abs(dx) > Math.abs(dy);
         g.kind = g.scale > 1
           ? "pan"
