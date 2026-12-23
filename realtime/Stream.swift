@@ -223,6 +223,9 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
       try await capture.stream.stopCapture()
       return
     }
+    var activity: Task<Void, Never>?
+    if #available(macOS 14.2, *) { activity = Dictation.watch() }
+    defer { activity?.cancel() }
     watchFields()
     let board = NSPasteboard.general
     var revision = board.changeCount

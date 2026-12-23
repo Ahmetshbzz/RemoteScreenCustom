@@ -297,7 +297,7 @@ function App() {
               surface={surface}
               closeStats={() => setMetrics(false)}
             />{" "}
-            <Microphone />
+            <Microphone surface={surface} />
             <button id="logout" onClick={logout} aria-label="Çıkış">
               <LogOut size={19} />
             </button>

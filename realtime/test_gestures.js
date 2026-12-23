@@ -346,9 +346,10 @@ assert.ok(sends.at(-1).tapID);
 console.log("PASS: touch focuses a mapped text field, not an unrelated target");
 
 const actions = [];
-sandbox.window = { dispatchEvent: (e) => actions.push(e.detail) };
+sandbox.window = { dispatchEvent: (e) => actions.push([e.type, e.detail]) };
 sandbox.CustomEvent = class {
-  constructor(_, init) {
+  constructor(type, init) {
+    this.type = type;
     this.detail = init.detail;
   }
 };
@@ -369,10 +370,14 @@ tapButton(3, true, 0);
 vm.runInContext('preference("autoMic",true,false)', sandbox);
 tapButton(3, false, 0);
 tapButton(3, true, 1500);
-assert.deepEqual(actions, []);
+assert.deepEqual(actions, [["mic-request", 3]]);
 tapButton(3, true, 0);
 tapButton(4, true, 0);
-assert.deepEqual(actions, [3, 4]);
+assert.deepEqual(actions, [
+  ["mic-request", 3],
+  ["mic-tap", 3],
+  ["mic-tap", 4],
+]);
 console.log(
   "PASS: automatic mic requires opt-in, trusted touch and a recent target",
 );

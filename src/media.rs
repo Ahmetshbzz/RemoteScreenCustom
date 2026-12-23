@@ -298,7 +298,7 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
                 if let Some(payload)=line.strip_prefix("event:")
                     && !paused.load(std::sync::atomic::Ordering::Relaxed)
                     && let Ok(value)=serde_json::from_str::<Value>(payload)
-                    && (value["fields"].is_array() || value["fieldTap"].is_number() || value["clipboard"].is_i64()) {
+                    && (value["fields"].is_array() || value["fieldTap"].is_number() || value["clipboard"].is_i64() || value["dictation"].is_boolean()) {
                     send(&mut ws,value).await?;
                 }
                 continue

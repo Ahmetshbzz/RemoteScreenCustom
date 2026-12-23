@@ -1,12 +1,24 @@
 import React, { useState, useRef, useEffect } from "react";
 import { Mic, MicOff } from "lucide-react";
 
-export default function Microphone() {
+import { createPortal } from "react-dom";
+export default function Microphone({ surface }) {
+  const [ask, setAsk] = useState(false);
+  const [remember, setRemember] = useState(true);
+
+  const lastDecision = useRef(-Infinity);
+  useEffect(() => {
+    if (!ask) return;
+    const id = setTimeout(() => setAsk(false), 12000);
+    return () => clearTimeout(id);
+  }, [ask]);
   const session = useRef(null);
   const [state, setState] = useState("off"),
     [error, setError] = useState("");
   function stop(message = "") {
+    setAsk(false);
     const current = session.current;
+    if (current) lastDecision.current = performance.now();
     session.current = null;
     current?.stream?.getTracks().forEach((t) => t.stop());
     current?.socket?.close();
@@ -19,9 +31,11 @@ export default function Microphone() {
   }
   useEffect(() => {
     const hide = () => {
-      if (document.hidden) stop();
+      if (document.hidden) end();
     };
-    const end = () => stop();
+    const end = () => {
+      stop();
+    };
     const stopAutomatic = () => {
       if (session.current?.auto) stop();
     };
@@ -30,6 +44,30 @@ export default function Microphone() {
       if (detail === 4 || session.current?.auto) return stopAutomatic();
       if (detail === 3 && !session.current) toggle(true);
     }
+    function prompt({ detail }) {
+      if (document.hidden) return;
+      if (detail === 4) {
+        setAsk(false);
+        stopAutomatic();
+        return;
+      }
+      if (!session.current) setAsk(true);
+    }
+    function dictation({ detail }) {
+      if (document.hidden) return;
+
+      if (!detail.active) {
+        setAsk(false);
+        stopAutomatic();
+        return;
+      }
+      if (session.current || performance.now() - lastDecision.current < 1800)
+        return;
+      if (detail.recent && surface.current.prefs.autoMic) toggle(true);
+      else setAsk(true);
+    }
+    window.addEventListener("dictation", dictation);
+    window.addEventListener("mic-request", prompt);
     window.addEventListener("mic-tap", micTap);
     window.addEventListener("auto-mic-off", stopAutomatic);
     document.addEventListener("visibilitychange", hide);
@@ -37,6 +75,8 @@ export default function Microphone() {
     window.addEventListener("remote-disconnect", end);
     return () => {
       document.removeEventListener("visibilitychange", hide);
+      window.removeEventListener("dictation", dictation);
+      window.removeEventListener("mic-request", prompt);
       window.removeEventListener("mic-tap", micTap);
       window.removeEventListener("auto-mic-off", stopAutomatic);
       window.removeEventListener("pagehide", end);
@@ -44,7 +84,8 @@ export default function Microphone() {
       stop();
     };
   }, []);
-  async function toggle(auto = false) {
+  async function toggle(auto = false, save = false) {
+    setAsk(false);
     if (session.current) return stop();
     const current = { auto };
     session.current = current;
@@ -77,6 +118,7 @@ export default function Microphone() {
         return;
       }
       current.stream = stream;
+      if (save) surface.current.preference("autoMic", true);
       stream.getAudioTracks()[0].onended = () => fail("Mikrofon kapandı");
       if (!(await running)) return fail("Ses başlatılamadı. Yeniden dene.");
       await context.audioWorklet.addModule("/voice.js");
@@ -122,6 +164,46 @@ export default function Microphone() {
   }
   return (
     <>
+      {ask &&
+        createPortal(
+          <div className="voiceShade">
+            <section
+              className="voicePrompt"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="voiceTitle"
+            >
+              <Mic size={26} />
+              <h2 id="voiceTitle">Mac için iPhone mikrofonu kullanılsın mı?</h2>
+              <p>
+                Remote Screen, sesini bu Mac’e canlı gönderir. Kırmızı mikrofon
+                simgesinden durdurabilirsin.
+              </p>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={remember}
+                  onChange={(e) => setRemember(e.target.checked)}
+                />
+                Sonraki dikte dokunuşlarında otomatik aç
+              </label>
+              <div className="clipActions">
+                <button
+                  onClick={() => {
+                    lastDecision.current = performance.now();
+                    setAsk(false);
+                  }}
+                >
+                  Şimdi değil
+                </button>
+                <button onClick={() => toggle(true, remember)}>
+                  Mikrofonu kullan
+                </button>
+              </div>
+            </section>
+          </div>,
+          document.body,
+        )}
       <button
         id="mic"
         onClick={() => toggle()}

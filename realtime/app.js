@@ -33,7 +33,8 @@ export function bindSurface() {
     fields = [],
     fieldsAt = 0,
     tapID = 0,
-    tappedAt = 0;
+    tappedAt = 0,
+    trustedTap = -Infinity;
   function underTapPoint([x, y, w, h], p) {
     return p.x >= x && p.x <= x + w && p.y >= y && p.y <= y + h;
   }
@@ -104,6 +105,7 @@ export function bindSurface() {
     pinch = gesture = null;
     blockSingle = false;
     fields = [];
+    trustedTap = -Infinity;
     tapID++;
     restoreZoom = undefined;
     zoomScale = 1;
@@ -481,6 +483,18 @@ export function bindSurface() {
       const m = JSON.parse(e.data);
       if (closed) return;
       if (m.error) return fail(m.error);
+      if (typeof m.dictation === "boolean") {
+        if (!suspended && !document.hidden && !m.initial)
+          window.dispatchEvent(
+            new CustomEvent("dictation", {
+              detail: {
+                active: m.dictation,
+                recent: performance.now() - trustedTap < 1600,
+              },
+            }),
+          );
+        return;
+      }
       if (Number.isSafeInteger(m.clipboard)) {
         if (!document.hidden && !suspended)
           window.dispatchEvent(
@@ -651,6 +665,7 @@ export function bindSurface() {
     function suspend() {
       if (closed || !frames || control.readyState !== 1) return false;
       suspended = true;
+      trustedTap = -Infinity;
       clearTimeout(refreshTimer);
       clearTimeout(frameDeadline);
       frameWait.hidden = false;
@@ -1024,6 +1039,7 @@ export function bindSurface() {
       tapID++;
       tappedAt = performance.now();
       const sent = send({ kind: g.mode, ...end, ...(tap ? { tapID } : {}) });
+      trustedTap = tap && sent && e.isTrusted ? tappedAt : -Infinity;
       fieldChanged();
       if (tap && sent && tappedAt - fieldsAt < 1800) {
         const underTap = (f) => underTapPoint(f, end);
@@ -1031,13 +1047,14 @@ export function bindSurface() {
         if (button) {
           if (
             e.isTrusted &&
-            prefs.autoMic &&
             !document.hidden &&
             tappedAt - fieldsAt < 1100 &&
             underTapPoint(button, g.point)
           )
             window.dispatchEvent(
-              new CustomEvent("mic-tap", { detail: button[4] }),
+              new CustomEvent(prefs.autoMic ? "mic-tap" : "mic-request", {
+                detail: button[4],
+              }),
             );
         } else {
           const match = fields.find(underTap);
