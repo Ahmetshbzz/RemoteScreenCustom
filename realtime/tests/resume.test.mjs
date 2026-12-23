@@ -197,3 +197,17 @@ test("mobile return after suspension verifies once and reopens only a valid sess
     else delete navigator.maxTouchPoints;
   }
 });
+
+
+test("lower-rate idle media still detects a stalled decoder without reacting to true source idleness", async () => {
+  const { videoStallCount } = await import("../app.js");
+  let stalls = 0;
+  for (let i = 1; i <= 4; i++) {
+    stalls = videoStallCount(stalls, 4, 0);
+    assert.equal(stalls, i);
+  }
+  assert.equal(videoStallCount(stalls, 4, 4), 0);
+  assert.equal(videoStallCount(stalls, 60, 60), 0);
+  assert.equal(videoStallCount(stalls, 0, 0), 0);
+  assert.equal(videoStallCount(stalls, NaN, 0), 0);
+});

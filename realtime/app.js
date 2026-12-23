@@ -16,6 +16,11 @@ export async function post(path, data, signal) {
   return res.json();
 }
 ("use strict");
+// Source liveness and presented media are separate: an idle source is
+// healthy, but new source frames with no presentations require recovery.
+export function videoStallCount(previousStalls, sourceFPS, presentedFPS) {
+  return sourceFPS > 0 && presentedFPS === 0 ? previousStalls + 1 : 0;
+}
 export function bindSurface() {
   const $ = (id) => document.getElementById(id);
   let mode = "tap",
@@ -791,7 +796,7 @@ export function bindSurface() {
         // Idle video intentionally runs at 4 fps. A healthy idle stream
         // presents frames; if the source advances but the phone never presents,
         // retain the same bounded recovery even at the lower rate.
-        stalls = captureFPS > 0 && fps === 0 ? stalls + 1 : 0;
+        stalls = videoStallCount(stalls, captureFPS, fps);
         if (stalls === 2) signal({ idr: true });
         if (stalls >= 4) {
           stalls = 0;
