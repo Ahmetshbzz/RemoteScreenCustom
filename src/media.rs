@@ -381,7 +381,7 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
                     if hidden { drag = None; }
                     paused.store(hidden,std::sync::atomic::Ordering::Relaxed);
                     heartbeat=Instant::now();
-                    input.write_all(if hidden{b"release\n"}else{b"idr\n"}).await?;
+                    input.write_all(if hidden{b"suspend\n".as_slice()}else{b"resume\n".as_slice()}).await?;
                     continue
                 }
                 if v["ping"].is_number() {
@@ -594,5 +594,31 @@ mod tests {
         assert_eq!(clock.stamp(0), 0);
         assert_eq!(clock.stamp(16667), 1500);
         assert_eq!(clock.stamp(1000000), 90000);
+    }
+    #[test]
+    fn idle_cadence_keeps_continuity_and_rtp_time() {
+        let mut clock = RtpClock {
+            previous: None,
+            ticks: 0,
+            remainder: 0,
+        };
+        let mut continuity = Continuity::default();
+        for (index, pts) in [0, 250_000, 500_000, 750_000, 766_667, 783_334]
+            .into_iter()
+            .enumerate()
+        {
+            let frame = Frame {
+                seq: index as u64 + 1,
+                data: Bytes::new(),
+                key: index == 0,
+                pts,
+            };
+            assert!(
+                continuity.accept(&frame),
+                "Slower timestamps are not lost frames"
+            );
+            assert_eq!(clock.stamp(pts), (u64::from(pts) * 9 / 100) as u32);
+        }
+        assert_eq!(continuity.skipped, 0);
     }
 }

@@ -24,21 +24,23 @@ Mevcut tünelin portunu korumak için önce o porttaki eski sunucuyu kapatın. �
 3. RS_ICE isteğe bağlı bir JSON dizisidir. Her nesnede urls (dizi), username ve credential (dizge) bulunur. STUN için son iki alan boş dizgedir. Uzak kullanım için STUN ile kısa ömürlü TURN kullanıcı bilgilerini birlikte sağlayın. Varsayılan boş liste yalnızca host adaylarını kullanır. Kimlik bilgilerini sunucu başlatılmadan önce güvenli bir kaynaktan yükleyin. Değerleri koda veya Git'e koymayın. Her iki eş aynı listeyi kullanır ve giriş yapan istemci bu değerleri alır. Sağlayıcının kalıcı API anahtarını kesinlikle vermeyin. Bu sürüm TURN bilgilerini otomatik yenilemez.
 4. Start.command dosyasını bu ortamdan çalıştırın. iPhone Safari’de izin verilen HTTPS kökenini açın. Oturum açınca WSS üzerinden SDP ve toplanmış ICE adayları değişilir. WebRTC medya bağlantısı doğrudan veya TURN üzerinden kurulur. Standart HTTP tüneli WebRTC UDP rölesi sağlamaz.
 5. WebCodecs destekleniyorsa WebRTC kurulurken ilk görüntü ayrı bir ikili WebSocket bağlantısıyla gelir. İlk WebRTC karesi sunulduğunda geçici video bağlantısı kapanır. WebRTC 12 saniye içinde görüntü vermezse WebSocket akışı sürer. Bu yolda TCP kayıpları ve tünel tamponları gecikmeyi artırabilir.
-6. Safari arka plana geçince görüntü iletimi duraklar, sürükleme bırakılır ve mikrofon kapanır. Dokunmatik cihazlarda 3 saniyeden, diğerlerinde 12 saniyeden kısa dönüşlerde panel mevcut bağlantıyı uyandırmayı dener. Bağlantı kapanmışsa HttpOnly çerezini doğrulayarak tekrar bağlanır. Geçici ağ kesintisinde artan aralıklarla tekrar dener. Parolayı tarayıcıya kaydetmez. İptal edilen veya süresi dolan oturum için yeniden giriş gerekir.
+6. Safari arka plana geçince, resim içinde resim etkin değilse, görüntü iletimi ve kodlama duraklar; sürükleme bırakılır ve mikrofon kapanır. Geri dönüşte beklemeden bir anahtar kare istenir. Dokunmatik cihazlarda 3 saniyeden, diğerlerinde 12 saniyeden kısa dönüşlerde panel mevcut bağlantıyı uyandırmayı dener. Bağlantı kapanmışsa HttpOnly çerezini doğrulayarak tekrar bağlanır. Geçici ağ kesintisinde artan aralıklarla tekrar dener. Parolayı tarayıcıya kaydetmez. İptal edilen veya süresi dolan oturum için yeniden giriş gerekir.
 
 [Cloudflare TURN](https://developers.cloudflare.com/realtime/turn/) · [WebSockets](https://developers.cloudflare.com/network/websockets/) · [SCStream kare aralığı](https://developer.apple.com/documentation/screencapturekit/scstreamconfiguration/minimumframeinterval)
 
 ## Akış ve denetim
 
 - Eski kök uygulama her kare için HTTP isteği, ekran görüntüsü, JPEG ve Base64 işlemleri yapıyordu. fast-capture ayrı bir deneydi. Yeni yürütme yolunda Python sunucusu veya JPEG yoktur.
-- SCStream ana ekranı en boy oranını koruyarak NV12 olarak alır. İlk hedef 1920×1200 ve 1/60 saniye. Kuyruk derinliği üç, kodlayıcıya aynı anda verilen kare sayısı en fazla ikidir. VideoToolbox doğrudan piksel tamponu alır. Gerçek zamanlı H.264, kapalı kare yeniden sıralaması ve yaklaşık bir saniyelik anahtar kare aralığı kullanılır. Donanım oturumu kurulamazsa VideoToolbox yazılım kodlayıcısı denenir.
+- SCStream ana ekranı en boy oranını koruyarak NV12 olarak alır. İlk hedef 1920×1200 ve 1/60 saniye. Değişen ekran kareleri gecikmeden (60 FPS’ye kadar) gönderilir. Masaüstü durduğunda kısa etkileşim süresi ardından aynı kare tekrarları 4 FPS’ye düşer; giriş ve görüntü değişiminde tam hız geri gelir. Kuyruk derinliği üç, kodlayıcıya aynı anda verilen kare sayısı en fazla ikidir. VideoToolbox doğrudan piksel tamponu alır. Gerçek zamanlı H.264, kapalı kare yeniden sıralaması ve yaklaşık bir saniyelik anahtar kare aralığı kullanılır. Donanım oturumu kurulamazsa VideoToolbox yazılım kodlayıcısı denenir.
 - Rust, Swift yardımcısını yalnızca doğrulanmış kontrol bağlantısı için başlatır. stdout üzerinde big-endian u32 uzunluk, ardından beş u32 alan ve bir Annex B erişim birimi taşınır. Alanlar sırasıyla görüntü yaşı ve kodlama süresi (µs), bayraklar (bit 0 donanım, bit 1 HEVC, bit 2 anahtar kare), PTS (µs, alt 32 bit) ve atlanan kaynak karesidir. stdin komutları görüntü içermez.
 - WebRTC, H.264 kullanır. Bağlantı ikili WebSocket’e geçtiğinde panel WebCodecs desteğini sorgular. Uyumlu istemcilerde VideoToolbox donanımlı HEVC Main denenir. Donanım kodlayıcısı yoksa veya tarayıcı çözemezse H.264 kullanılır. Ölçüm panelinde ilk çözülen kareden itibaren etkin biçim görünür. Yerel kodlayıcı testi için derlemeden sonra depo kökünde `python3 realtime/bench.py --hevc` çalıştırın.
 - Tokio watch en son kareyi tutar. Sıra boşluğunda bağımlı kareler sonraki IDR'ye kadar atılır. WebRTC PLI ile yenileme isteyebilir. RTP 90 kHz saati kaynak zamanından türetilir. Safari WebRTC akışını playsinline video ile oynatır.
 - Güvenilir, sıralı DataChannel ilk komutta hazırsa giriş buradan geçer. Diğer durumda kontrol WebSocket’i kullanılır. Komut sırasını korumak için oturum içinde gelişigüzel yol değiştirilmez. Sürükleme başlangıç, hareket ve bırakma olaylarından oluşur. Üç saniye hareketsizlikte güvenlik amaçlı bırakılır. Kaydırma piksel tabanlıdır. İki parmakla yerel yakınlaştırma, yakın planda tek parmakla gezinme, Türkçe metin, IME ve basılı silme desteklenir.
 - Hareket ve kaydırma yaklaşık 15 ms aralıkla sınırlandırılır. Otomatik modda iki olumsuz ölçümden sonra önce bit hızı azaltılır. Gecikme, paket kaybı veya kare düşüşü sürerse çözünürlük de azaltılır. Bağlantı iyileşince bit hızı ve ardından çözünürlük artar. Yakınlaştırırken çözünürlük daha erken toparlanır. Tabloda H.264 için üst hedefler bulunur. HEVC için bunların %75’i hedeflenir.
 
-| Boyut sınırı | FPS | Ortalama hedef Mb/s |
+Durgun görüntü için tekrarlar yaklaşık 4 FPS’dir; tabloda hareket sırasındaki üst FPS sınırı yer alır.
+
+| Boyut sınırı | En çok FPS | Ortalama hedef Mb/s |
 |---|---:|---:|
 | 1920×1200 | 60 | 13 |
 | 1600×1000 | 60 | 9,5 |
@@ -76,6 +78,8 @@ Sunucu yalnızca loopback üzerinde dinler. Tam Host ve Origin kontrolü, POST n
 cargo test --release --locked
 cargo clippy --all-targets -- -D warnings
 npm --prefix realtime test
+swiftc -O -parse-as-library -D CADENCE_TEST realtime/*.swift realtime/tests/FrameCadenceTest.swift -o target/frame-cadence-test
+./target/frame-cadence-test
 swiftc -parse-as-library realtime/Keyboard.swift realtime/tests/KeyboardTest.swift -o target/key-test
 ./target/key-test
 swiftc -parse-as-library realtime/Clipboard.swift realtime/tests/ClipboardTest.swift -o target/clip-test

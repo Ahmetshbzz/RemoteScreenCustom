@@ -788,7 +788,10 @@ export function bindSurface() {
       history.push(fps);
       if (history.length > 60) history.shift();
       if (stats && frames && !document.hidden) {
-        stalls = captureFPS > 5 && fps === 0 ? stalls + 1 : 0;
+        // Idle video intentionally runs at 4 fps. A healthy idle stream
+        // presents frames; if the source advances but the phone never presents,
+        // retain the same bounded recovery even at the lower rate.
+        stalls = captureFPS > 0 && fps === 0 ? stalls + 1 : 0;
         if (stalls === 2) signal({ idr: true });
         if (stalls >= 4) {
           stalls = 0;

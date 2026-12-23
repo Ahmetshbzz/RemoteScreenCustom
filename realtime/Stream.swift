@@ -89,18 +89,16 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
   }
   var drops = 0
   var latest: CMSampleBuffer?
-  var lastSubmit = 0.0
-  let frameInterval = 1.0 / 60
+  var cadence = FrameCadence()
   var activeSize: CGSize = .zero
-  var lastReal = 0.0
   var pacer: DispatchSourceTimer?
   func refresh() {
     force = true
-    if let latest { submit(latest, repeatFrame: true, age: 0) }
+    if let latest { submit(latest, age: 0) }
   }
   let display: SCDisplay
   init(_ display: SCDisplay) { self.display = display }
-  func encoder(_ width: Int, _ height: Int, _ fps: Int, _ rate: Int, _ hw: Bool, hevc: Bool = false) throws
+  static func encoder(_ width: Int, _ height: Int, _ fps: Int, _ rate: Int, _ hw: Bool, hevc: Bool = false) throws
     -> VTCompressionSession
   {
     var vt: VTCompressionSession?
@@ -138,7 +136,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
     return vt
   }
   func configure(_ level: Int) async throws {
-    // Keep motion at the Mac display rate. Lower levels only shrink the picture.
+    // Real display updates retain 60 Hz; idle duplicate frame pacing is independent.
     let (w, h, fps, rate) = [
       (768, 480, 60, 2_000_000), (1024, 640, 60, 3_500_000), (1280, 800, 60, 5_500_000),
       (1280, 800, 60, 7_000_000), (1600, 1000, 60, 9_500_000), (1920, 1200, 60, 13_000_000),
@@ -156,11 +154,11 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
     let canUseHardware = !CommandLine.arguments.contains("--software")
     let hevcRate = rate * 75 / 100
     let h265 = wantsHEVC && canUseHardware
-      ? try? encoder(conf.width, conf.height, fps, hevcRate * budget / 100, true, hevc: true)
+      ? try? Self.encoder(conf.width, conf.height, fps, hevcRate * budget / 100, true, hevc: true)
       : nil
     let accelerated = h265 ?? (canUseHardware
-      ? try? encoder(conf.width, conf.height, fps, rate * budget / 100, true) : nil)
-    let next = try accelerated ?? encoder(conf.width, conf.height, fps, rate * budget / 100, false)
+      ? try? Self.encoder(conf.width, conf.height, fps, rate * budget / 100, true) : nil)
+    let next = try accelerated ?? Self.encoder(conf.width, conf.height, fps, rate * budget / 100, false)
     nominalRate = h265 == nil ? rate : hevcRate
     wantsHEVC = h265 != nil
     quality = level
@@ -188,16 +186,14 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
   func startPacer() {
     pacer?.cancel()
     let timer = DispatchSource.makeTimerSource(queue: queue)
-    timer.schedule(deadline: .now() + frameInterval, repeating: frameInterval, leeway: .milliseconds(2))
+    let tick = FrameCadence.activeInterval
+    timer.schedule(deadline: .now() + tick, repeating: tick, leeway: .milliseconds(2))
     timer.setEventHandler { [weak self] in
       guard let self, let latest = self.latest else { return }
-      // ScreenCaptureKit goes quiet when the desktop is still. Repeat the last
-      // frame so the phone keeps receiving a steady 60 fps stream.
-      // Avoid injecting duplicate frames between two real display updates.
-      let t = now()
-      if t - self.lastReal > self.frameInterval * 1.45 &&
-          t - self.lastSubmit >= self.frameInterval * 0.85 {
-        self.submit(latest, repeatFrame: true, age: 0)
+      // Duplicate frames keep the decoder warm without spending 60 Hz on a
+      // static desktop. Recovery frames bypass the cadence, including on idle.
+      if self.cadence.shouldRepeat(at: now(), force: self.force) {
+        self.submit(latest, age: 0)
       }
     }
     timer.resume()
@@ -212,14 +208,14 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
         as? [[SCStreamFrameInfo: Any]],
       a.first?[.status] as? Int == SCFrameStatus.complete.rawValue
     else { return }
-    lastReal = now()
+    cadence.changed(at: now())
     latest = sample
     let displayTime = a.first?[.displayTime] as? UInt64 ?? mach_absolute_time()
     let stamp = CMClockMakeHostTimeFromSystemUnits(displayTime).seconds
-    submit(sample, repeatFrame: false, age: Int(max(0, now() - stamp) * 1e6))
+    submit(sample, age: Int(max(0, now() - stamp) * 1e6))
   }
-  func submit(_ sample: CMSampleBuffer, repeatFrame: Bool, age: Int) {
-    guard let image = sample.imageBuffer, let session else { return }
+  func submit(_ sample: CMSampleBuffer, age: Int) {
+    guard !cadence.suspended, let image = sample.imageBuffer, let session else { return }
     guard slots.wait(timeout: .now()) == .success else {
       drops += 1
       return
@@ -227,7 +223,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
     let options = force ? [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary : nil
     force = false
     let start = now()
-    lastSubmit = start
+    cadence.submitted(at: start)
     // Live frames and repeated idle frames must share one clock. Mixing the
     // ScreenCaptureKit stamp with the host clock makes the phone drop frames
     // and the displayed rate falls into the single digits.
@@ -249,6 +245,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
     }
   }
 }
+#if !CADENCE_TEST
 @main struct Main {
   static func main() async {
     do { try await run() } catch {
@@ -314,6 +311,18 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
     releaseStuckModifiers()
     defer { input.release() }
     while let line = await Task.detached(operation: { readLine() }).value {
+      if line == "suspend" {
+        input.release()
+        capture.queue.async { capture.cadence.suspend() }
+        continue
+      }
+      if line == "resume" {
+        capture.queue.async {
+          capture.cadence.resume(at: now())
+          capture.refresh()
+        }
+        continue
+      }
       if line == "release" {
         input.release()
         continue
@@ -340,6 +349,8 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
       guard let req = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
         input.handle(req)["ok"] as? Bool == true
       else { return }
+      capture.queue.async { capture.cadence.interacted(at: now()) }
     }
   }
 }
+#endif
