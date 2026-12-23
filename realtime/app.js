@@ -47,6 +47,7 @@ export function bindSurface() {
     canvas = $("canvas"),
     screenBox = $("screen");
   // Retain only geometry, never pixels or typed text, across a mobile reload.
+  const MAX_ZOOM = 7;
   const viewKey = "rs-resume-view";
   // Keep the user's chosen center separate from transient Safari layout.
   // A keyboard or address-bar resize can clamp scrollTop before pagehide.
@@ -91,7 +92,7 @@ export function bindSurface() {
         if (view && Date.now() - view.at < 300000 &&
             [view.scale, view.anchor.x, view.anchor.y].every(Number.isFinite)) {
           viewCenter = view.anchor;
-          zoomScale = clamp(view.scale, 1, 5);
+          zoomScale = clamp(view.scale, 1, MAX_ZOOM);
         }
       } catch {}
     }
@@ -841,7 +842,7 @@ export function bindSurface() {
     };
     anchor = anchor || norm(focus, true);
     if (!anchor) return;
-    zoomScale = clamp(scale, 1, 5);
+    zoomScale = clamp(scale, 1, MAX_ZOOM);
     if (zoomScale < 1.015) zoomScale = 1;
     const zoom = zoomScale > 1;
     if (zoom) requestSharp();
@@ -952,7 +953,9 @@ export function bindSurface() {
     // Pointer moves arrive one finger at a time. Touch moves already contain
     // both fingers, so only the pointer path waits for the second finger.
     if (!g.kind) {
-      if (Math.hypot(dx, dy) > 7 || spread > 7) g.moved = true;
+      // Ignore small changes in spacing as the second finger lands.
+      // Keep tolerances in screen pixels, independent of desktop zoom.
+      if (Math.hypot(dx, dy) >= 12 || spread >= 18) g.moved = true;
       if (!touchPairState && !finish) {
         const moved = [...pointers.values()].map((v, i) =>
           g.first[i]
@@ -1143,21 +1146,30 @@ export function bindSurface() {
     pointers.clear();
     blockSingle = false;
   }
+  function finishPair() {
+    updatePinch(true);
+    const g = pinch;
+    if (!g?.anchor || g.kind || g.moved || performance.now() - g.started > 480)
+      return;
+    g.kind = "right";
+    if (send({ kind: "right", ...g.anchor }) === false) return;
+    const ring = $("rightFeedback");
+    if (ring?.animate) {
+      const rect = $("viewport").getBoundingClientRect();
+      ring.style.left = g.start.clientX - rect.left + "px";
+      ring.style.top = g.start.clientY - rect.top + "px";
+      ring.animate([
+        { transform: "translate(-50%, -50%) scale(.55)", opacity: 1 },
+        { transform: "translate(-50%, -50%) scale(1.35)", opacity: 0 },
+      ], { duration: 340, easing: "ease-out" });
+    }
+    fieldChanged();
+  }
   function finishTouchPinch(e) {
     if (!e.touches.length && !pointers.size) blockSingle = false;
     if (!touchPairState && !pinch) return;
-    if (pinch) {
-      updatePinch(true);
-      if (
-        !pinch.kind &&
-        !pinch.moved &&
-        performance.now() - pinch.started < 350 &&
-        pinch.anchor
-      ) {
-        send({ kind: "right", ...pinch.anchor });
-        fieldChanged();
-      }
-    }
+    if (e.cancelable) e.preventDefault();
+    if (pinch) finishPair();
     touchPairState = null;
     pinch = null;
     if (!e.touches.length) blockSingle = false;
@@ -1191,7 +1203,7 @@ export function bindSurface() {
     },
     { passive: false },
   );
-  $("viewport").addEventListener("touchend", finishTouchPinch);
+  $("viewport").addEventListener("touchend", finishTouchPinch, { passive: false });
   $("viewport").addEventListener("touchcancel", cancelAll);
   globalThis.addEventListener?.("blur", cancelAll);
   globalThis.addEventListener?.("pagehide", cancelAll);
@@ -1222,16 +1234,7 @@ export function bindSurface() {
       pointers.has(e.pointerId)
     ) {
       pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-      updatePinch(true);
-      if (
-        !pinch.kind &&
-        !pinch.moved &&
-        performance.now() - pinch.started < 350 &&
-        pinch.anchor
-      ) {
-        send({ kind: "right", ...pinch.anchor });
-        fieldChanged();
-      }
+      finishPair();
     }
     pointers.delete(e.pointerId);
     if (touchPairState) return;

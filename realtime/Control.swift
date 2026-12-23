@@ -85,6 +85,7 @@ final class Input {
         if let id = req["tapID"] as? Int { checkFocus(id, at: point) }
       } else if kind == "right" {
         releaseStuckModifiers()
+        postMouse(.mouseMoved, at: point, button: .left)
         for type in [CGEventType.rightMouseDown, .rightMouseUp] {
           postMouse(type, at: point, button: .right)
         }

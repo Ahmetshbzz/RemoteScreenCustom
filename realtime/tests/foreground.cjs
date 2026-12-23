@@ -12,6 +12,19 @@ async function check(browser, path, delay) {
   await page.addInitScript((transport) => {
     Object.defineProperty(navigator, "maxTouchPoints", { value: 5 });
     if (transport === "WS") window.RTCPeerConnection = undefined;
+    // Check the command without opening a real context menu on the test Mac.
+    window.rightClicks = [];
+    for (const proto of [WebSocket.prototype, window.RTCDataChannel?.prototype]) {
+      if (!proto) continue;
+      const original = proto.send;
+      proto.send = function (data) {
+        if (typeof data === "string" && data.includes('"kind":"right"')) {
+          window.rightClicks.push(JSON.parse(data));
+          return;
+        }
+        return original.call(this, data);
+      };
+    }
   }, path);
   await page.goto("http://127.0.0.1:8896/");
   await page.fill("#password", password);
@@ -56,7 +69,26 @@ async function check(browser, path, delay) {
       viewport.dispatchEvent(event);
     }
   });
+  await page.evaluate(() => {
+    const viewport = document.querySelector("#viewport");
+    function fingers(name, distance) {
+      const event = new Event(name, {cancelable: true});
+      event.touches = distance ? [-1, 1].map(sign => ({
+        clientX: 195 + sign * distance / 2, clientY: 360,
+      })) : [];
+      viewport.dispatchEvent(event);
+    }
+    fingers("touchstart", 60);
+    fingers("touchmove", 240);
+    fingers("touchend", 0);
+    fingers("touchstart", 90);
+    fingers("touchmove", 102);
+    fingers("touchend", 0);
+  });
   const before = await center();
+  const clicks = await page.evaluate(() => window.rightClicks);
+  assert.equal(clicks.length, 1);
+  assert(Math.abs(before - clicks[0].x) < 0.005);
   assert(before > 0.6, String(before));
   const visibility = (hidden) => page.evaluate((value) => {
     Object.defineProperty(document, "hidden", { value, configurable: true });
@@ -70,7 +102,7 @@ async function check(browser, path, delay) {
   await visibility(false);
   await waitForFrame();
   assert.equal(await page.evaluate(() => performance.timeOrigin), initial);
-  assert.equal(await page.textContent("#zoomValue"), "2.0×");
+  assert.equal(await page.textContent("#zoomValue"), "7.0×");
   assert(await page.isVisible("#screen"));
   await page.waitForTimeout(500);
   const after = await center();

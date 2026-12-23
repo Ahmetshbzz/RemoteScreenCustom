@@ -201,6 +201,7 @@ function Surface({ connected, metrics, toggle }) {
             <canvas id="canvas" hidden />
           </div>
         </div>
+        <span id="rightFeedback" aria-hidden="true" />
         <button id="releaseDrag" hidden type="button">Bırak</button>
         <div id="frameWait" role="status" aria-live="polite">
           <span aria-hidden="true" />

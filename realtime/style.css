@@ -250,6 +250,16 @@ form [type="submit"] {
   height: 100%;
   pointer-events: none;
 }
+#rightFeedback {
+  position: absolute;
+  pointer-events: none;
+  opacity: 0;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 2px solid #43dcb4;
+  box-shadow: 0 0 0 1px #082d2a99;
+}
 #releaseDrag {
   position: absolute;
   left: 10px;

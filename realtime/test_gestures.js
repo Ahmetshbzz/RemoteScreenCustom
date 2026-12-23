@@ -483,6 +483,28 @@ sends = [];
 surface.touchstart(touch(140, 150, 240, 150));
 surface.touchcancel({ touches: [] });
 assert.deepEqual(sends, []);
+for (const scale of [5, 6, 7, 9]) {
+  vm.runInContext(`applyZoom(${scale})`, sandbox);
+  assert.equal(vm.runInContext("zoomScale", sandbox), Math.min(scale, 7));
+  const anchor = vm.runInContext("norm({clientX:190,clientY:150})", sandbox);
+  sends = [];
+  fire("pointerdown", 140, 150);
+  fire("pointerdown", 240, 150, "touch", 2);
+  surface.touchstart(touch(140, 150, 240, 150));
+  surface.touchmove(touch(135, 153, 247, 155));
+  now += 295;
+  fire("pointerup", 247, 155, "touch", 2);
+  surface.touchend({ touches: [{clientX:135,clientY:153}] });
+  fire("pointerup", 135, 153);
+  surface.touchend({ touches: [] });
+  assert.deepEqual(sends, [{kind: "right", ...anchor}]);
+  sends = [];
+  surface.touchstart(touch(140, 150, 240, 150));
+  surface.touchmove(touch(107, 150, 273, 150));
+  surface.touchend({ touches: [] });
+  assert.deepEqual(sends, []);
+}
+console.log("PASS: 5–7x two-finger taps with Safari movement and staggered lift");
 vm.runInContext("applyZoom(1)", sandbox);
 console.log(
   "PASS: two-finger horizontal/vertical scroll, secondary click, Spaces and Mission Control",
