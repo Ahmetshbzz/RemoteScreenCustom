@@ -1,0 +1,14 @@
+.DS_Store
+__pycache__/
+*.py[cod]
+.venv/
+*.app/
+/Native
+/fast-capture/NativeFast
+/fast-capture/bench-encode
+/fast-capture/rollback/
+*.log
+*.secret
+*.sock
+.env
+.env.*
