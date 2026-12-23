@@ -197,7 +197,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
       exit(3)
     }
   }
-  static func run() async throws {
+  @MainActor static func run() async throws {
     signal(SIGPIPE, SIG_IGN)
     let bench = CommandLine.arguments.contains("--bench")
     guard CGPreflightScreenCaptureAccess(), bench || AXIsProcessTrusted() else {

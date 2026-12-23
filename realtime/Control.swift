@@ -3,7 +3,9 @@ import ApplicationServices
 import CoreGraphics
 import ScreenCaptureKit
 
+@MainActor
 final class Input {
+  private let keyboard = Keyboard()
   var dragging: CGPoint?
   func release() {
     guard let p = dragging else { return }
@@ -23,14 +25,7 @@ final class Input {
       guard let text = req["text"] as? String, text.utf16.count <= 512 else {
         return ["ok": false, "error": "bad text"]
       }
-      for scalar in text.unicodeScalars {
-        var units = Array(String(scalar).utf16)
-        for isDown in [true, false] {
-          let event = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: isDown)
-          event?.keyboardSetUnicodeString(stringLength: units.count, unicodeString: &units)
-          event?.post(tap: .cghidEventTap)
-        }
-      }
+      keyboard.events(for: text) { $0.post(tap: .cghidEventTap) }
     } else if kind == "key" {
       let codes: [String: CGKeyCode] = [
         "Backspace": 51, "Enter": 36, "Escape": 53, "Tab": 48, "ArrowLeft": 123, "ArrowRight": 124,

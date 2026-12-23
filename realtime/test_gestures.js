@@ -272,3 +272,12 @@ assert.equal(repeat, null);
 assert.equal(sends.length, 4);
 assert.ok(sends.every((x) => x.key === "Backspace"));
 console.log("PASS: held delete and cancellation");
+
+sends = [];
+const emailAndLetters = "eEe deneme@example.com iİıI çÇğĞöÖşŞüÜ";
+for (const c of emailAndLetters) {
+  text.value = sentinel + c;
+  key("input", { inputType: "insertText", data: c });
+}
+assert.equal(sends.map(x => x.text).join(""), emailAndLetters);
+console.log("PASS: e/E, repeated letters, email and Turkish keyboard");

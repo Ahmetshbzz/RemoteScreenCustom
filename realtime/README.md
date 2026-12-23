@@ -53,6 +53,8 @@ Sunucu yalnızca loopback üzerinde dinler. Tam Host ve Origin kontrolü, POST n
 cargo test --release --locked
 cargo clippy --all-targets -- -D warnings
 npm --prefix realtime test
+swiftc -parse-as-library realtime/Keyboard.swift realtime/tests/KeyboardTest.swift -o target/key-test
+./target/key-test
 swift realtime/tests/Target.swift
 ```
 
