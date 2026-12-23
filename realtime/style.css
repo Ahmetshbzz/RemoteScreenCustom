@@ -516,12 +516,17 @@ form [type="submit"] {
   padding: 7px;
   border-radius: 8px;
 }
-#mic {
+#mic,
+#speaker {
   color: var(--muted);
 }
 #mic[aria-pressed="true"] {
   background: var(--error);
   color: var(--bg);
+}
+#speaker[aria-pressed="true"] {
+  background: var(--soft);
+  color: var(--accent);
 }
 .micError {
   position: absolute;
@@ -547,7 +552,8 @@ form [type="submit"] {
     padding: 0 7px;
   }
 }
-.typing-open:has(#mic[aria-pressed="true"]) header {
+.typing-open:has(#mic[aria-pressed="true"]) header,
+.typing-open:has(#speaker[aria-pressed="true"]) header {
   display: flex;
   position: absolute;
   right: 6px;
@@ -556,10 +562,11 @@ form [type="submit"] {
   height: 34px;
   padding: 0;
 }
-.typing-open header > *:not(#mic) {
+.typing-open header > *:not(#mic):not(#speaker) {
   display: none;
 }
-.typing-open #mic {
+.typing-open #mic,
+.typing-open #speaker {
   min-height: 32px;
 }
 .scrim {

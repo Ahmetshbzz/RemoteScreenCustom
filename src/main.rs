@@ -45,6 +45,7 @@ struct Session {
     control: Arc<Semaphore>,
     video: Arc<Semaphore>,
     mic: Arc<Semaphore>,
+    speaker: Arc<Semaphore>,
     clipboard: Semaphore,
     refresh: tokio::sync::Notify,
     frames: watch::Sender<Option<Frame>>,
@@ -60,6 +61,7 @@ impl Session {
             control: Arc::new(Semaphore::new(1)),
             video: Arc::new(Semaphore::new(1)),
             mic: Arc::new(Semaphore::new(1)),
+            speaker: Arc::new(Semaphore::new(1)),
             clipboard: Semaphore::new(1),
             refresh: tokio::sync::Notify::new(),
             frames: watch::channel(None).0,
@@ -213,8 +215,11 @@ async fn socket(
     let s = session(&app, &h)?;
     let control = uri.path() == "/control";
     let mic = uri.path() == "/mic";
+    let speaker = uri.path() == "/audio";
     let permit = if mic {
         &s.mic
+    } else if speaker {
+        &s.speaker
     } else if control {
         &s.control
     } else {
@@ -230,6 +235,8 @@ async fn socket(
             let _permit = permit;
             if mic {
                 tokio::select! {_=s.expired()=>{},_=media::microphone(ws,&s)=>{}}
+            } else if speaker {
+                tokio::select! {_=s.expired()=>{},_=media::speaker(ws,&s)=>{}}
             } else if control {
                 tokio::select! {
                     _ = s.expired() => {}
@@ -249,7 +256,7 @@ async fn socket(
 async fn guard(State(app): State<App>, req: Request<Body>, next: Next) -> Response {
     let h = req.headers();
     let post = req.method() == "POST";
-    let socket = matches!(req.uri().path(), "/control" | "/video" | "/mic");
+    let socket = matches!(req.uri().path(), "/control" | "/video" | "/mic" | "/audio");
     if header(h, "host") != app.origin.split_once("://").unwrap().1
         || ((post || socket || h.contains_key("origin")) && header(h, "origin") != app.origin)
         || (post
@@ -413,6 +420,16 @@ async fn main() -> anyhow::Result<()> {
         .route("/control", get(socket))
         .route("/video", get(socket))
         .route("/mic", get(socket))
+        .route("/audio", get(socket))
+        .route(
+            "/listen.js",
+            get(|| async {
+                (
+                    [("content-type", "application/javascript")],
+                    include_str!("../realtime/audio/listen.js"),
+                )
+            }),
+        )
         .route(
             "/voice.js",
             get(|| async {

@@ -435,6 +435,47 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
     Ok(())
 }
 
+pub async fn speaker(mut ws: WebSocket, s: &Session) -> Result<()> {
+    use std::process::Stdio;
+    ensure!(s.control.available_permits() == 0);
+    let path = std::env::current_exe()?
+        .parent()
+        .unwrap()
+        .join("../speaker");
+    let mut child = Command::new(path)
+        .env_clear()
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
+    let mut output = child.stdout.take().unwrap();
+    ensure!(
+        timeout(Duration::from_secs(5), output.read_u8()).await?? == 1
+    );
+    ws.send(Message::Text("ready".into())).await?;
+    let mut frame = vec![0; 1920];
+    loop {
+        tokio::select! {
+            read = output.read_exact(&mut frame) => {
+                read?;
+                timeout(
+                    Duration::from_millis(200),
+                    ws.send(Message::Binary(frame.clone().into())),
+                )
+                .await??;
+            }
+            message = ws.recv() => {
+                match message {
+                    Some(Ok(Message::Close(_))) | None => break,
+                    Some(Ok(_)) => {}
+                    Some(Err(error)) => return Err(error.into()),
+                }
+            }
+        }
+        ensure!(s.valid() && s.control.available_permits() == 0);
+    }
+    Ok(())
+}
+
 pub async fn microphone(mut ws: WebSocket, s: &Session) -> Result<()> {
     use std::process::Stdio;
     ensure!(s.control.available_permits() == 0);

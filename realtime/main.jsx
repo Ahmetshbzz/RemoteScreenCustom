@@ -1,5 +1,6 @@
 import Tools from "./Tools.jsx";
 import Microphone from "./audio/Microphone.jsx";
+import Speaker from "./audio/Speaker.jsx";
 import React, { useState, useLayoutEffect, useEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import {
@@ -312,6 +313,7 @@ function App() {
               surface={surface}
               closeStats={() => setMetrics(false)}
             />{" "}
+            <Speaker connected={connected} />
             <Microphone surface={surface} />
             <button id="logout" onClick={logout} aria-label="Çıkış">
               <LogOut size={19} />
