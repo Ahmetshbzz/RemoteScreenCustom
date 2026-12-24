@@ -29,6 +29,9 @@ Yalnızca yerelde denemek için:
 
 Benzersiz bir parola oluşturun ve aynı Mac’te [yerel paneli](http://127.0.0.1:8790) açın. Mac’in ekran kaydı ve erişilebilirlik izinleri gerekir. İnternetten bağlanmadan önce [HTTPS, tünel, ICE ve oturum ayarlarını](realtime/README.md) inceleyin.
 
+- **Bilgisayar ve tablet** için Mac görüntüsüne tıklayın. Fare hareketi, sağ tık, çift tık, basılı sürükleme ve iki eksende tekerlek veya trackpad kaydırması desteklenir. Dokunmatik ekran hareketleri aynı cihazda kullanılabilir. Destekleyen tarayıcılarda **Tam ekran** düğmesi görünür.
+- **Fiziksel klavye** görüntü odaktayken çalışır. Shift + Esc ile odağı bırakın. Ctrl veya ⌘ ile A, C, X, V, Z, Y, F, S, B, I, U ve Shift + Z Mac kısayollarına çevrilir. Ctrl + V Mac panosunu kullanır. Yerel panodaki metin için panelin yapıştır komutunu kullanın.
+- **Trackpad** üzerinde tarayıcının ilettiği kıstırma hareketi veya Ctrl + tekerlek yakınlaştırır. Yakınken Alt + kaydırma görüntüyü taşır. Ctrl + yön tuşları masaüstlerini ve pencere görünümünü yönetir. İşletim sistemi bazı hareketleri veya kısayolları yakalarsa **Trackpad ve pano** menüsündeki masaüstü ve pencere düğmelerini kullanın.
 - **Görüntü** otomatik kalitede 1920×1200 ve 60 FPS hedefiyle başlar. Sonuç ekran, kodlayıcı ve ağ koşullarına bağlıdır.
 - **Trackpad ve pano** ile iki parmak hareketlerini ayarlayabilir, düz metni iki yönde aktarabilirsiniz. **Kopyala** seçimi iki panoya taşır. Tarayıcı izin verirse Mac’te kopyalanan metin otomatik aktarılır. Safari dokunma gerektirirse bildirimden aktarabilirsiniz.
 - **Sağ tık** için iki parmakla aynı anda kısa dokunun. Hedefe bir parmağınızı koyup kısa bir aradan sonra diğeriyle yanına dokunursanız sağ tık ilk parmağın altında açılır. İki hızlı tek parmak dokunuşu çift tık gönderir. Görüntüyü 10×’e kadar büyütebilirsiniz.

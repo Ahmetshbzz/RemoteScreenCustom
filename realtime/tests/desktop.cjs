@@ -1,0 +1,153 @@
+// Yerel test sunucusunda görüntüyü al, deneme girdilerini Mac'e göndermeden yakala.
+const assert = require("node:assert/strict");
+const { webkit, chromium } = require("playwright");
+const password = require("node:fs").readFileSync(0, "utf8").trim();
+const engine = process.env.ENGINE === "chromium" ? chromium : webkit;
+(async () => {
+  const browser = await engine.launch({
+    executablePath:
+      engine === webkit ? process.env.WEBKIT_PATH : process.env.CHROMIUM_PATH,
+  });
+  try {
+    const page = await browser.newPage({
+      viewport: { width: 1280, height: 800 },
+    });
+    const errors = [];
+    page.on("pageerror", (e) => errors.push(e.message));
+    await page.addInitScript(() => {
+      window.RTCPeerConnection = undefined;
+      localStorage.setItem("rs-audio-speaker", "off");
+      const send = WebSocket.prototype.send;
+      window.commands = [];
+      WebSocket.prototype.send = function (data) {
+        if (typeof data === "string" && data.startsWith("{")) {
+          const message = JSON.parse(data);
+          if (message.kind) {
+            commands.push(message);
+            return;
+          }
+        }
+        return send.call(this, data);
+      };
+    });
+    await page.goto("http://127.0.0.1:8896/");
+    await page.fill("#password", password);
+    await page.locator("form").evaluate((el) => el.requestSubmit());
+    await page.waitForFunction(
+      () => document.querySelector("#frameWait")?.hidden,
+    );
+    const screen = page.locator("#screen");
+    const r = await screen.boundingBox();
+    const x = r.x + r.width / 2,
+      y = r.y + r.height / 2;
+    await page.mouse.move(x, y);
+    await page.waitForFunction(() => commands.some((c) => c.kind === "move"));
+    await page.mouse.click(x, y, { button: "right" });
+    await page.mouse.dblclick(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 60, y + 45, { steps: 4 });
+    await page.mouse.up();
+    await page.mouse.wheel(13, 50);
+    await page.waitForFunction(() => commands.some((c) => c.kind === "scroll"));
+    for (const key of [
+      "e",
+      "Control+c",
+      "Control+v",
+      "Meta+x",
+      "Control+Shift+z",
+      "Control+ArrowUp",
+      "Shift+ArrowRight",
+    ])
+      await page.keyboard.press(key);
+    const sent = await page.evaluate(() => commands);
+    const kinds = sent.map((c) => c.kind);
+    for (const kind of [
+      "right",
+      "dragStart",
+      "dragMove",
+      "dragEnd",
+      "text",
+      "scroll",
+    ])
+      assert(kinds.includes(kind), kind);
+    assert.equal(sent.find((c) => c.kind === "text").text, "e");
+    assert.equal(sent.filter((c) => c.kind === "tap").length, 2);
+    assert(sent.some((c) => c.clicks === 2));
+    assert(sent.some((c) => c.kind === "scroll" && c.dy < 0 && c.dx < 0));
+    assert.deepEqual(
+      sent.filter((c) => c.kind === "shortcut").map((c) => c.key),
+      ["copy", "paste", "cut", "redo", "mission"],
+    );
+    assert(sent.some((c) => c.key === "ArrowRight" && c.shift));
+    await page.keyboard.press("Shift+Escape");
+    await page.keyboard.press("u");
+    assert.equal(
+      await page.evaluate(
+        () => commands.filter((c) => c.kind === "text").length,
+      ),
+      1,
+    );
+    await screen.dispatchEvent("wheel", {
+      ctrlKey: true,
+      clientX: x,
+      clientY: y,
+      deltaY: -100,
+    });
+    await page.waitForFunction(
+      () => document.querySelector("#zoomValue").textContent !== "2×",
+    );
+    await page.click("#zoom");
+    if (await page.locator("#fullscreen").isVisible()) {
+      await page.click("#fullscreen");
+      await page.waitForFunction(() => !!document.fullscreenElement);
+      await page.click("#fullscreen");
+      await page.waitForFunction(() => !document.fullscreenElement);
+      console.log("PASS fullscreen enter and exit");
+    }
+    await page.click("#settings");
+    await page.locator("button").filter({ hasText: "Önceki masaüstü" }).click();
+    await page
+      .locator("button")
+      .filter({ hasText: "Sonraki masaüstü" })
+      .click();
+    assert.deepEqual(
+      await page.evaluate(() =>
+        commands
+          .filter((c) => c.kind === "shortcut")
+          .slice(-2)
+          .map((c) => c.key),
+      ),
+      ["left", "right"],
+    );
+    await page.locator(".settings .metricTitle button").click();
+    for (const [width, height] of [
+      [390, 844],
+      [820, 1180],
+      [1366, 768],
+    ]) {
+      await page.setViewportSize({ width, height });
+      await page.emulateMedia({
+        colorScheme: width === 820 ? "dark" : "light",
+      });
+      await page.waitForTimeout(180);
+      const controls = page.locator(".controls");
+      assert(await controls.evaluate((el) => el.scrollWidth <= el.clientWidth));
+      assert((await screen.boundingBox()).height > 200);
+      if (process.env.CHECK_LAYOUT)
+        await controls.screenshot({ path: "controls-" + width + ".png" });
+    }
+    assert.deepEqual(errors, []);
+    console.log(
+      "PASS",
+      engine.name(),
+      "desktop input, keyboard focus, zoom and responsive controls",
+    );
+    await page.locator("#logout").evaluate((el) => el.click());
+    await page.waitForSelector("#password");
+  } finally {
+    await browser.close();
+  }
+})().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});

@@ -75,6 +75,7 @@ const sandbox = {
   console,
 };
 vm.createContext(sandbox);
+vm.runInContext(fs.readFileSync("desktop.js", "utf8").replaceAll("export function", "function"), sandbox);
 vm.runInContext(
   fs
     .readFileSync("app.js", "utf8")
@@ -143,7 +144,11 @@ vm.runInContext('mode="tap"', sandbox);
 fire("pointerdown", 200, 110, "mouse");
 fire("pointermove", 200, 190, "mouse");
 fire("pointerup", 200, 200, "mouse");
-assert.equal(sends.length, 0);
+assert.deepEqual(sends.map(s => s.kind), ["dragStart","dragMove","dragEnd"]);
+sends = [];
+fire("pointermove",220,175,"mouse");
+assert.deepEqual(sends, [{kind:"move",x:0.5,y:0.5}]);
+sends = [];
 sends = [];
 fire("pointerdown", 200, 110);
 fire("pointercancel", 200, 120);
@@ -668,3 +673,24 @@ assert.equal(sends.length, 1);
 assert.equal(sends[0].kind, "right");
 assert.equal(sends[0].x, 0.3);
 console.log("PASS: Finder double click, staggered close two-finger tap");
+
+vm.runInContext('cancelAll();mode="tap";applyZoom(1)',sandbox);
+sends = [];
+fire("pointerdown",200,160,"mouse");
+fire("pointermove",220,170,"mouse");
+repeat();
+fire("pointercancel",220,170,"mouse");
+assert.deepEqual(sends.map(x=>x.kind),["dragStart","dragMove","dragHold","dragEnd"]);
+sends = [];
+fire("pointerdown",200,160,"touch",2);
+fire("pointermove",240,175,"mouse");
+fire("pointerup",200,160,"touch",2);
+assert.deepEqual(sends.map(x=>x.kind),["tap"]);
+const mapKey = vm.runInContext("desktopKey",sandbox);
+assert.equal(mapKey({key:"ş"}).text,"ş");
+assert.equal(mapKey({key:"@",ctrlKey:true,altKey:true,getModifierState:()=>true}).text,"@");
+assert.equal(mapKey({key:"Tab",altKey:true}),undefined);
+assert.equal(mapKey({key:"e",isComposing:true}),undefined);
+assert.equal(mapKey({key:"ArrowRight",ctrlKey:true}).key,"right");
+assert.equal(mapKey({key:"f",metaKey:true}).key,"find");
+console.log("PASS: hybrid input, held drag cancellation, Turkish keyboard, AltGr and shortcuts");

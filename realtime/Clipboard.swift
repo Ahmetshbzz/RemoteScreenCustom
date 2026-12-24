@@ -90,15 +90,23 @@ func releaseStuckModifiers() {
   }
 }
 
-func shortcut(_ action: String) -> Bool {
+func shortcutStroke(_ action: String) -> (CGKeyCode, CGKeyCode, CGEventFlags)? {
   let keys: [String: (CGKeyCode, CGKeyCode, CGEventFlags)] = [
     "copy": (8, 55, .maskCommand), "paste": (9, 55, .maskCommand),
+    "cut": (7, 55, .maskCommand), "redo": (6, 55, [.maskCommand, .maskShift]),
+    "save": (1, 55, .maskCommand), "find": (3, 55, .maskCommand),
+    "bold": (11, 55, .maskCommand), "italic": (34, 55, .maskCommand),
+    "underline": (32, 55, .maskCommand),
     "selectAll": (0, 55, .maskCommand), "undo": (6, 55, .maskCommand),
     "back": (33, 55, .maskCommand), "forward": (30, 55, .maskCommand),
     "left": (123, 59, .maskControl), "right": (124, 59, .maskControl),
     "mission": (126, 59, .maskControl), "windows": (125, 59, .maskControl),
   ]
-  guard let (key, modifier, flags) = keys[action] else { return false }
+  return keys[action]
+}
+
+func shortcut(_ action: String) -> Bool {
+  guard let (key, modifier, flags) = shortcutStroke(action) else { return false }
   // Press and release the modifier itself. Flag-only events leave Control down,
   // and the next tap then opens a context menu.
   let source = CGEventSource(stateID: .hidSystemState)

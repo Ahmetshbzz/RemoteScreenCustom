@@ -405,7 +405,7 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
         count += 1;
         // Bursts of buffered motion should not evict a drag release or a click.
         ensure!(count <= 240 && s.valid());
-        if count > 90 && matches!(v["kind"].as_str(), Some("scroll" | "dragMove")) {
+        if count > 90 && matches!(v["kind"].as_str(), Some("scroll" | "dragMove" | "move")) {
             continue;
         }
         let line = if v["idr"] == true {
