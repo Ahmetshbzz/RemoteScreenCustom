@@ -473,6 +473,9 @@ export function bindSurface() {
         drops = 0;
         decode = undefined;
         resetEvidence();
+        // A WebSocket preview may already have hidden the waiting overlay.
+        // Announce the actual RTC handoff without waiting for getStats().
+        if(frameWait.hidden)report({status:"RTC · Bağlı"});
       }
       dimensions(player.videoWidth, player.videoHeight);
       presented(meta.expectedDisplayTime ?? now);

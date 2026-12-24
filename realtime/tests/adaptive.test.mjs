@@ -50,3 +50,9 @@ test("persistent high but stable changed route relearns its RTT floor",()=>{
   feed(q,{...good,rtt:350},60,20000);
   assert.equal(q.level,5);assert.equal(q.budget,100);
 });
+
+test("normal idle RTC frame dwell is not network congestion",()=>{
+  const q=new AdaptiveQuality();
+  assert.deepEqual(feed(q,{...good,idle:true,sourceFps:4,fps:4,jitterMs:250},15),[]);
+  assert(feed(q,{...good,idle:true,sourceFps:4,fps:4,jitterMs:600},6,15000).some(c=>c.budget<100));
+});

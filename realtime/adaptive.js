@@ -63,7 +63,11 @@ export class AdaptiveQuality {
     let delayGrowth=rtt!==undefined && this.rttFloor!==undefined &&
       rtt-this.rttFloor>Math.max(80,this.rttFloor*.6);
     const queue=Number.isFinite(s.queueMs)&&s.queueMs>180;
-    const jitter=Number.isFinite(s.jitterMs)&&s.jitterMs>180;
+    // A jitter buffer holds frames on their source cadence. 250 ms of
+    // dwell can be normal for a 4 Hz stream, unlike sustained motion.
+    const jitterLimit=Number.isFinite(s.sourceFps)&&s.sourceFps>0
+      ? Math.max(180,1400/s.sourceFps):180;
+    const jitter=Number.isFinite(s.jitterMs)&&s.jitterMs>jitterLimit;
     const lossy=(s.lost??0)>=3 && Number.isFinite(s.lossRatio)&&s.lossRatio>.025;
     const drops=(s.drops??0)>=4;
     // A changed but now stable route (e.g. Wi-Fi to mobile) may have a
