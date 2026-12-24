@@ -7,21 +7,40 @@ export default function Microphone({ surface }) {
   const [ask, setAsk] = useState(false);
   const [remember, setRemember] = useState(true);
 
-  const lastDecision = useRef(-Infinity);
+  const generation = useRef(0);
+  const blocked = useRef(false);
+  const lastStop = useRef(-Infinity);
+  const dismissed = useRef(false);
+  useEffect(() => {
+    try {
+      dismissed.current = sessionStorage.getItem("rs-mic-dismissed") === "1";
+    } catch {
+      // Sekme deposu kapalıysa yalnızca bu panel açıkken hatırla.
+    }
+  }, []);
+  function dismiss() {
+    dismissed.current = true;
+    try {
+      sessionStorage.setItem("rs-mic-dismissed", "1");
+    } catch {
+      // Bellekteki tercih panel kapanana kadar geçerli.
+    }
+    setAsk(false);
+  }
   useEffect(() => {
     if (!ask) return;
-    const id = setTimeout(() => setAsk(false), 25000);
+    const id = setTimeout(dismiss, 25000);
     return () => clearTimeout(id);
   }, [ask]);
   const session = useRef(null);
-  const retries = useRef(0);
   const enabled = useRef(audioEnabled("mic", false));
   const [state, setState] = useState("off"),
     [error, setError] = useState("");
   function stop(message = "") {
     setAsk(false);
     const current = session.current;
-    if (current) lastDecision.current = performance.now();
+    generation.current++;
+    if (current) lastStop.current = performance.now();
     session.current = null;
     current?.stream?.getTracks().forEach((t) => t.stop());
     current?.socket?.close();
@@ -30,63 +49,72 @@ export default function Microphone({ surface }) {
     current?.context?.close().catch(() => {});
     clearTimeout(current?.timer);
     clearTimeout(current?.limit);
+    clearTimeout(current?.retry);
     setState("off");
     setError(message);
   }
   useEffect(() => {
-    let generation = 0;
+    const end = () => stop();
     const hide = () => {
       if (document.hidden) end();
     };
-    const end = () => {
-      generation++;
-      stop();
-    };
-    const restore = async () => {
-      if (!enabled.current || document.hidden || session.current) return;
-      const id = ++generation;
-      // A saved preference cannot grant access. Do not generate prompts on
-      // reconnect if Safari needs a user gesture or a new permission.
+    // Kayıtlı tercih izin yerine geçmez. Arka plandan dönüş ve Mac bildirimleri
+    // yalnızca tarayıcı izni kesin olarak doğruladığında mikrofonu açabilir.
+    async function resumeGranted(auto) {
+      if (blocked.current || document.hidden || session.current) return;
+      const id = ++generation.current;
       let permission;
       try {
         permission = await navigator.permissions.query({ name: "microphone" });
-      } catch {}
-      if (id !== generation || !enabled.current || document.hidden || session.current) return;
-      if (permission?.state === "denied") {
-        setError("Mikrofonu sürdürmek için mikrofon simgesine dokun.");
+      } catch {
         return;
       }
-      toggle(false, false, true);
+      if (
+        id !== generation.current ||
+        document.hidden ||
+        session.current ||
+        permission?.state !== "granted"
+      )
+        return;
+      if (auto ? surface.current.prefs.autoMic : enabled.current)
+        toggle(auto, false, true);
+    }
+    const restore = () => {
+      if (enabled.current) resumeGranted(false);
     };
-    const stopAutomatic = () => {
+    function stopAutomatic() {
+      generation.current++;
+      setAsk(false);
       if (session.current?.auto) stop();
-    };
+    }
     function micTap({ detail }) {
       if (document.hidden) return;
       if (detail === 4 || session.current?.auto) return stopAutomatic();
-      if (detail === 3 && !session.current) toggle(true);
+      if (detail === 3 && !session.current && !blocked.current) toggle(true);
     }
     function prompt({ detail }) {
-      if (document.hidden) return;
-      if (detail === 4) {
-        setAsk(false);
-        stopAutomatic();
-        return;
-      }
-      if (!session.current) setAsk(true);
+      if (detail === 4) return stopAutomatic();
+      if (
+        detail === 3 &&
+        !document.hidden &&
+        !session.current &&
+        !dismissed.current &&
+        !blocked.current
+      )
+        setAsk(true);
     }
     function dictation({ detail }) {
-      if (document.hidden) return;
-
-      if (!detail.active) {
-        setAsk(false);
-        stopAutomatic();
+      if (!detail.active) return stopAutomatic();
+      if (
+        !detail.recent ||
+        performance.now() - lastStop.current < 1800 ||
+        document.hidden ||
+        session.current ||
+        blocked.current
+      )
         return;
-      }
-      if (session.current || performance.now() - lastDecision.current < 1800)
-        return;
-      if (detail.recent && surface.current.prefs.autoMic) toggle(true);
-      else setAsk(true);
+      if (surface.current.prefs.autoMic) resumeGranted(true);
+      else if (!dismissed.current) setAsk(true);
     }
     window.addEventListener("remote-ready", restore);
     window.addEventListener("dictation", dictation);
@@ -98,7 +126,6 @@ export default function Microphone({ surface }) {
     window.addEventListener("remote-disconnect", end);
     return () => {
       document.removeEventListener("visibilitychange", hide);
-      generation++;
       window.removeEventListener("remote-ready", restore);
       window.removeEventListener("dictation", dictation);
       window.removeEventListener("mic-request", prompt);
@@ -118,7 +145,9 @@ export default function Microphone({ surface }) {
       }
       return stop();
     }
-    const current = { auto };
+    generation.current++;
+    if (!auto && !restoring) blocked.current = false;
+    const current = { auto, retries: 0 };
     session.current = current;
     setError("");
     setState("waiting");
@@ -152,52 +181,66 @@ export default function Microphone({ surface }) {
       if (save) surface.current.preference("autoMic", true);
       stream.getAudioTracks()[0].onended = () => {
         if (current !== session.current) return;
-        const auto = current.auto;
-        stop();
-        if (!document.hidden && (enabled.current || auto)) {
-          setTimeout(() => {
-            if (!session.current && !document.hidden) toggle(auto, false, true);
-          }, 400);
-          return;
-        }
-        setError("Mikrofon kapandı");
+        blocked.current = true;
+        fail("Mikrofon kapandı");
       };
       if (!(await running)) return fail("Ses başlatılamadı. Yeniden dene.");
       await context.audioWorklet.addModule("/voice.js");
       if (current !== session.current) return;
-      const socket = (current.socket = new WebSocket(
-        (location.protocol === "https:" ? "wss://" : "ws://") +
-          location.host +
-          "/mic",
-      ));
       clearTimeout(current.timer);
-      current.timer = setTimeout(
-        () => fail("Mikrofon bağlantısı kurulamadı"),
-        8000,
-      );
-      socket.onclose = () => {
+      function connect() {
         if (current !== session.current) return;
-        const auto = current.auto;
-        stop();
-        if (!document.hidden && retries.current < 3 && (enabled.current || auto)) {
-          retries.current += 1;
-          setTimeout(() => {
-            if (!session.current && !document.hidden) toggle(auto, false, true);
-          }, 500);
-          return;
+        if (document.hidden) return stop();
+        let socket;
+        try {
+          socket = current.socket = new WebSocket(
+            (location.protocol === "https:" ? "wss://" : "ws://") +
+              location.host +
+              "/mic",
+          );
+        } catch {
+          return fail("Mikrofon bağlantısı kurulamadı");
         }
-        retries.current = 0;
-        setError("Mac’te BlackHole 2ch bağlantısını kontrol et");
-      };
-      socket.onmessage = (e) => {
-        if (current !== session.current || e.data !== "ready" || current.node)
-          return;
-        clearTimeout(current.timer);
+        current.timer = setTimeout(
+          () => fail("Mikrofon bağlantısı kurulamadı"),
+          8000,
+        );
+        socket.onclose = () => {
+          if (current !== session.current || current.socket !== socket) return;
+          clearTimeout(current.timer);
+          current.socket = null;
+          current.ready = false;
+          if (document.hidden || current.retries >= 3)
+            return fail("Mac’te BlackHole 2ch bağlantısını kontrol et");
+          // Yalnızca soketi yenile. Ses iznini ve iki dakikalık sınırı yenileme.
+          setState("waiting");
+          current.retry = setTimeout(connect, 300 * 2 ** current.retries++);
+        };
+        socket.onmessage = (e) => {
+          if (
+            current !== session.current ||
+            current.socket !== socket ||
+            e.data !== "ready"
+          )
+            return;
+          clearTimeout(current.timer);
+          current.ready = true;
+          if (!current.node) attach();
+          if (current === session.current) setState("on");
+        };
+      }
+      function attach() {
         try {
           const node = (current.node = new AudioWorkletNode(context, "voice"));
           node.onprocessorerror = () => fail("Mikrofon akışı durdu");
           node.port.onmessage = ({ data }) => {
-            if (socket.readyState === 1 && socket.bufferedAmount < 48000)
+            const socket = current.socket;
+            if (
+              current === session.current &&
+              current.ready &&
+              socket?.readyState === 1 &&
+              socket.bufferedAmount < 48000
+            )
               socket.send(data);
           };
           context.createMediaStreamSource(stream).connect(node);
@@ -216,16 +259,15 @@ export default function Microphone({ surface }) {
             enabled.current = true;
             saveAudio("mic", true);
           }
-          retries.current = 0;
-          setState("on");
         } catch {
           fail("Mikrofon akışı başlatılamadı");
         }
-      };
+      }
+      connect();
     } catch {
       if (current !== session.current) return;
+      blocked.current = true;
       fail("Safari’de mikrofon iznini kontrol et");
-      if (auto && !document.hidden) setAsk(true);
     }
   }
   return (
@@ -254,14 +296,7 @@ export default function Microphone({ surface }) {
                 Sonraki dikte dokunuşlarında otomatik aç
               </label>
               <div className="clipActions">
-                <button
-                  onClick={() => {
-                    lastDecision.current = performance.now();
-                    setAsk(false);
-                  }}
-                >
-                  Şimdi değil
-                </button>
+                <button onClick={dismiss}>Şimdi değil</button>
                 <button onClick={() => toggle(true, remember)}>
                   Mikrofonu kullan
                 </button>
@@ -285,11 +320,15 @@ export default function Microphone({ surface }) {
         <div className="micError" role="status">
           <button onClick={() => setError("")}>{error} ×</button>
           {enabled.current && (
-            <button onClick={() => {
-              enabled.current = false;
-              saveAudio("mic", false);
-              stop();
-            }}>Kapalı tut</button>
+            <button
+              onClick={() => {
+                enabled.current = false;
+                saveAudio("mic", false);
+                stop();
+              }}
+            >
+              Kapalı tut
+            </button>
           )}
         </div>
       )}

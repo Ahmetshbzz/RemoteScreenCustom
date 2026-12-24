@@ -11,7 +11,8 @@ export default function Speaker({ connected }) {
   function stop(message = "") {
     const current = session.current;
     session.current = null;
-    if (current?.resume) window.removeEventListener("pointerdown", current.resume);
+    if (current?.resume)
+      window.removeEventListener("pointerdown", current.resume);
     current?.socket?.close();
     current?.node?.disconnect();
     current?.context?.close().catch(() => {});
@@ -28,9 +29,22 @@ export default function Speaker({ connected }) {
       const context = (current.context = new AudioContext({
         latencyHint: "interactive",
       }));
-      const unlock = () => context.resume().catch(() => {});
-      unlock();
-      const resume = () => unlock();
+      // Safari ses bağlamını askıya alırsa her pakette yeni bir istek başlatma.
+      let pending = null;
+      let retryAt = 0;
+      const resume = (event) => {
+        if (context.state === "running" || session.current !== current) return;
+        // Kullanıcı dokunuşu, hareket bekleyen ilk isteği çözebilir.
+        if (!event && (pending || performance.now() < retryAt)) return;
+        retryAt = performance.now() + 1500;
+        const request = context.resume();
+        pending = request;
+        const finish = () => {
+          if (pending === request) pending = null;
+        };
+        request.then(finish, finish);
+      };
+      resume();
       current.resume = resume;
       window.addEventListener("pointerdown", resume);
       await context.audioWorklet.addModule("/listen.js");
@@ -49,7 +63,7 @@ export default function Speaker({ connected }) {
           if (event.data === "ready") setOn(true);
           return;
         }
-        if (context.state !== "running") unlock();
+        if (context.state !== "running") resume();
         node.port.postMessage(event.data, [event.data]);
       };
       socket.onclose = () => {
