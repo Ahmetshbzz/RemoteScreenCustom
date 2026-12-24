@@ -37,11 +37,25 @@ const engine = process.env.ENGINE === "chromium" ? chromium : webkit;
     await page.fill("#password",password);
     await page.locator("form").evaluate(el=>el.requestSubmit());
     await page.waitForFunction(()=>document.querySelector("#frameWait")?.hidden);
-    await page.locator("#screen").click({position:{x:50,y:50}});
-    await page.waitForFunction(()=>{
-      const i=powerEvents.indexOf("suspend:suspended");
-      return i>=0 && powerEvents.slice(i+1).includes("resume:running");
-    },{},{timeout:12000});
+    // A real click on the speaker control grants browser audio activation
+    // even when a programmatic start from remote-ready is initially blocked.
+    await page.waitForFunction(()=>document.querySelector("#speaker")?.getAttribute("aria-label")==="Mac sesini kapat");
+    await page.click("#speaker");
+    await page.waitForFunction(()=>document.querySelector("#speaker")?.getAttribute("aria-label")==="Mac sesini aç");
+    await page.click("#speaker");
+    try {
+      await page.waitForFunction(()=>{
+        const i=powerEvents.indexOf("suspend:suspended");
+        return i>=0 && powerEvents.slice(i+1).includes("resume:running");
+      },{},{timeout:15000});
+    } catch (error) {
+      console.error("SPEAKER_DIAGNOSTIC",engine.name(),errors,await page.evaluate(()=>({
+        powerEvents,status:document.querySelector("#status")?.textContent,
+        speaker:document.querySelector("#speaker")?.getAttribute("aria-label"),
+        frameReady:document.querySelector("#frameWait")?.hidden,
+      })));
+      throw error;
+    }
     assert.deepEqual(errors,[]);
     const transitions = await page.evaluate(()=>powerEvents);
     console.log("PASS",engine.name(),"real muted AudioWorklet context lifecycle:",transitions.join(" → "));

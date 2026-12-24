@@ -17,7 +17,8 @@ import VideoToolbox
     for plane in 0..<2 {
       let count = CVPixelBufferGetBytesPerRowOfPlane(pixel, plane)
         * CVPixelBufferGetHeightOfPlane(pixel, plane)
-      memset(CVPixelBufferGetBaseAddressOfPlane(pixel, plane), plane == 0 ? 70 : 128, count)
+      let luminance=UInt8(CommandLine.arguments.dropFirst().first ?? "70") ?? 70
+      memset(CVPixelBufferGetBaseAddressOfPlane(pixel, plane), plane == 0 ? Int32(luminance) : 128, count)
     }
     CVPixelBufferUnlockBaseAddress(pixel, [])
     let flags = [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary
