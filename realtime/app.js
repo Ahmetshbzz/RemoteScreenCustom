@@ -1,5 +1,6 @@
 import { desktopKey, desktopMotion } from "./desktop.js";
 import { AdaptiveQuality, RelativeDelay, positiveDelta } from "./adaptive.js";
+import { DecoderPolicy } from "./decoderPolicy.js";
 export async function post(path, data, signal) {
   const res = await fetch("/api/" + path, {
     method: "POST",
@@ -299,6 +300,8 @@ export function bindSurface() {
       submitted = new Map();
     const adaptive = new AdaptiveQuality();
     const relativeDelay = new RelativeDelay();
+    const decoderPolicy = new DecoderPolicy();
+    let wsHardwarePreference;
     let queueLag, lastArrival, jitterMs, decoderInfo, trackId, pairId;
     let hevcActive = false, hevcTimer;
     let previous = { time: performance.now(), frames, bytes, drops };
@@ -548,7 +551,9 @@ export function bindSurface() {
       video.close();
       video = null;
       if (decoder && decoder.state !== "closed") decoder.close();
+      decoder=null;
       submitted.clear();
+      wsHardwarePreference=undefined;
       canvas.hidden = true;
       canvas.width = 0;
     }
@@ -583,8 +588,7 @@ export function bindSurface() {
         needKey = true;
         decoderConfig = undefined;
         submitted.clear();
-        if (decoder.state !== "closed") decoder.close();
-        decoder = createDecoder();
+        replaceDecoder();
       }
       function previewFailed() {
         if (closed || video !== socket) return;
@@ -599,44 +603,80 @@ export function bindSurface() {
         config,
         decoderConfig;
       const ctx = canvas.getContext("2d", { alpha: false });
-      const createDecoder = () =>
-        new VideoDecoder({
-          output: (f) => {
-            if (closed || socket !== video) {
-              f.close();
-              return;
-            }
-            if (decoderConfig === hevcCodec) clearTimeout(hevcTimer);
-            hevcActive = decoderConfig === hevcCodec;
-            canvas.hidden = false;
-            decode = performance.now() - submitted.get(f.timestamp);
-            submitted.delete(f.timestamp);
-            if (
-              canvas.width !== f.displayWidth ||
-              canvas.height !== f.displayHeight
-            ) {
-              canvas.width = f.displayWidth;
-              canvas.height = f.displayHeight;
-              dimensions(canvas.width, canvas.height);
-            }
-            ctx.drawImage(f, 0, 0);
-            f.close();
-            presented(performance.now());
+      let generation=0;
+      function decoderFailure() {
+        if (closed || socket!==video) return;
+        const codec=decoderConfig;
+        // A hardware hint may be rejected asynchronously, including on
+        // Safari. Retry the same codec with the browser default just once.
+        if (decoderPolicy.retryWithoutHardware(codec)) {
+          needKey=true;
+          decoderConfig=undefined;
+          wsHardwarePreference=false;
+          clearTimeout(hevcTimer);
+          submitted.clear();
+          replaceDecoder();
+          signal({idr:true});
+          return;
+        }
+        if (codec===hevcCodec) rejectHEVC();
+        else previewFailed();
+      }
+      function replaceDecoder() {
+        const id=++generation;
+        if(decoder&&decoder.state!=="closed")decoder.close();
+        decoder=new VideoDecoder({
+          output: (f)=>{
+            try {
+              if(closed||socket!==video||id!==generation)return;
+              if(decoderConfig===hevcCodec)clearTimeout(hevcTimer);
+              hevcActive=decoderConfig===hevcCodec;
+              canvas.hidden=false;
+              decode=performance.now()-submitted.get(f.timestamp);
+              submitted.delete(f.timestamp);
+              if(canvas.width!==f.displayWidth||canvas.height!==f.displayHeight){
+                canvas.width=f.displayWidth;
+                canvas.height=f.displayHeight;
+                dimensions(canvas.width,canvas.height);
+              }
+              ctx.drawImage(f,0,0);
+              presented(performance.now());
+            } catch {
+              decoderFailure();
+            } finally { f.close(); }
           },
-          error: () =>
-            decoderConfig === hevcCodec ? rejectHEVC() : previewFailed(),
+          error:()=>{if(id===generation)decoderFailure();},
         });
-      decoder = createDecoder();
+      }
+      replaceDecoder();
       video.onopen = () => signal({ idr: true });
       video.onclose = previewFailed;
       video.onmessage = (e) => {
         if (closed || video !== socket) return;
+        if (!(e.data instanceof ArrayBuffer) || e.data.byteLength<25) {
+          drops++;
+          signal({idr:true});
+          return;
+        }
         const header = new DataView(e.data);
         const data = new Uint8Array(e.data, 20),
           t = header.getUint32(12);
         bytes += data.length;
-        pts += lastPTS === undefined ? 1 : (t - lastPTS) >>> 0;
-        lastPTS = t;
+        const delta=lastPTS===undefined?1:(t-lastPTS)>>>0;
+        if(delta>0x80000000) {
+          // A stale capture callback is not a 71-minute time jump. Recover
+          // from a fresh sync frame, keeping the decoder timeline monotonic.
+          drops++;
+          relativeDelay.reset();
+          lastPTS=undefined;
+          decoder.reset();
+          submitted.clear();
+          needKey=true;
+          signal({idr:true});
+          return;
+        }
+        pts+=Math.max(1,delta);
+        lastPTS=t;
         lastArrival=performance.now();
         queueLag=relativeDelay.observe(lastArrival,pts/1000);
         const flags = header.getUint32(8);
@@ -655,7 +695,8 @@ export function bindSurface() {
         // A 60 fps stream can briefly queue a few frames on the phone.
         // Resetting at two queued frames forces a keyframe wait and the
         // visible rate collapses until the next IDR.
-        if (decoder.decodeQueueSize > 14 || submitted.size > 24) {
+        const oldest=submitted.size?performance.now()-submitted.values().next().value:0;
+        if (decoder.decodeQueueSize > 14 || submitted.size > 24 || oldest>400) {
           drops += submitted.size;
           decoder.reset();
           submitted.clear();
@@ -677,9 +718,9 @@ export function bindSurface() {
           }
           decoderConfig = config;
           try {
-            decoder.configure({ codec: config, optimizeForLatency: true });
+            wsHardwarePreference=decoderPolicy.configure(decoder,config);
           } catch {
-            return hevc ? rejectHEVC() : previewFailed();
+            return decoderFailure();
           }
           needKey = false;
         }
@@ -693,7 +734,7 @@ export function bindSurface() {
             }),
           );
         } catch {
-          return hevc ? rejectHEVC() : previewFailed();
+          return decoderFailure();
         }
       };
     }
@@ -865,7 +906,7 @@ export function bindSurface() {
           rows: [
             ["Bit hızı hedefi", "%" + adaptive.budget],
             ["Mac kodlayıcı",stats? (stats.hw?"Donanım":"Yazılım"):"—"],
-            ["Telefon çözücü", video ? "WebCodecs (tercih; donanım doğrulanmadı)" : decoderInfo??"RTC · bilinmiyor"],
+            ["Telefon çözücü", video ? (wsHardwarePreference===true?"Donanım öncelikli (doğrulanmadı)":wsHardwarePreference===false?"Otomatik (doğrulanmadı)":"WebCodecs · bilinmiyor") : decoderInfo??"RTC · bilinmiyor"],
             ["Ek video kuyruğu / jitter",fmt(queueMs)+" / "+fmt(jitterMs)+" ms"],
             ["Akış", stats?.idle == null ? "—" : stats.idle ? "Durgun · 4 FPS hedefi" : "Hareket · 60 FPS hedefi"],
             [
