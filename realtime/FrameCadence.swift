@@ -24,14 +24,17 @@ struct FrameCadence {
   mutating func shouldSubmitSample(at time: Double, meaningful: Bool, force: Bool) -> Bool {
     guard !suspended else { return false }
     if meaningful { changed(at: time) }
-    return force || isActive(at: time) || time - lastSubmit >= Self.idleInterval
+    // Tek bir ekran değişimi, özdeş kareleri yeniden 60 Hz'e çıkarmasın.
+    // Girişten sonra küçük imleç ve yazı değişimlerini de hemen ilet.
+    return force || meaningful || time - lastInput < Self.activeTail
+      || time - lastSubmit >= Self.idleInterval
   }
 
   func shouldRepeat(at time: Double, force: Bool) -> Bool {
     guard !suspended else { return false }
     if force { return true }
-    let active = isActive(at: time)
-    let interval = active ? Self.activeInterval * 0.85 : Self.idleInterval
+    let pendingInput = lastInput > lastSubmit
+    let interval = pendingInput ? Self.activeInterval * 0.85 : Self.idleInterval
     return time - lastChange > Self.activeInterval * 1.45
       && time - lastSubmit >= interval
   }

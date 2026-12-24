@@ -126,7 +126,8 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
       kVTCompressionPropertyKey_AverageBitRate: rate,
       kVTCompressionPropertyKey_ExpectedFrameRate: fps,
       kVTCompressionPropertyKey_MaxKeyFrameInterval: fps,
-      kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration: 1,
+      // Tam hızda kare sınırı bir saniyedir. Durgun ekranda büyük IDR paketlerini seyrekleştir.
+      kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration: 4,
     ]
     try check(VTSessionSetProperties(vt, propertyDictionary: props as CFDictionary))
     VTSessionSetProperty(

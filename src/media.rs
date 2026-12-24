@@ -426,7 +426,9 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
                 "avc".into()
             }
         } else if let Some(budget) = v["budget"].as_u64() {
-            if !(45..=100).contains(&budget) { continue; }
+            if !(45..=100).contains(&budget) {
+                continue;
+            }
             format!("budget:{budget}")
         } else if let Some(level) = v["level"].as_u64() {
             if level > 5 || last_level.elapsed().as_millis() < 250 {
@@ -464,6 +466,31 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
     Ok(())
 }
 
+// 48 kHz mono, 20 ms. Kısa duraklamalarda oynatma tamponunu koru.
+// Sadece tam sıfır paketlerini at, düşük seviyeli sesleri kesme.
+#[derive(Default)]
+struct SpeakerStream {
+    silent_frames: u16,
+}
+
+impl SpeakerStream {
+    fn packet(&mut self, frame: &[u8; 1920]) -> Option<Message> {
+        if frame.iter().any(|&byte| byte != 0) {
+            self.silent_frames = 0;
+        } else {
+            self.silent_frames += 1;
+            if self.silent_frames == 510 {
+                self.silent_frames = 10;
+                return Some(Message::Text("quiet".into()));
+            }
+            if self.silent_frames > 10 {
+                return None;
+            }
+        }
+        Some(Message::Binary(Bytes::copy_from_slice(frame)))
+    }
+}
+
 pub async fn speaker(mut ws: WebSocket, s: &Session) -> Result<()> {
     use std::process::Stdio;
     ensure!(s.control.available_permits() == 0);
@@ -477,20 +504,23 @@ pub async fn speaker(mut ws: WebSocket, s: &Session) -> Result<()> {
         .kill_on_drop(true)
         .spawn()?;
     let mut output = child.stdout.take().unwrap();
-    ensure!(
-        timeout(Duration::from_secs(5), output.read_u8()).await?? == 1
-    );
+    ensure!(timeout(Duration::from_secs(5), output.read_u8()).await?? == 1);
     ws.send(Message::Text("ready".into())).await?;
-    let mut frame = vec![0; 1920];
+    let mut stream = SpeakerStream::default();
+    let mut frame = [0; 1920];
+    let mut filled = 0;
     loop {
         tokio::select! {
-            read = output.read_exact(&mut frame) => {
-                read?;
-                timeout(
-                    Duration::from_millis(200),
-                    ws.send(Message::Binary(frame.clone().into())),
-                )
-                .await??;
+            read = output.read(&mut frame[filled..]) => {
+                let n = read?;
+                ensure!(n > 0, "speaker disconnected");
+                filled += n;
+                if filled == frame.len() {
+                    filled = 0;
+                    if let Some(packet) = stream.packet(&frame) {
+                        timeout(Duration::from_millis(200), ws.send(packet)).await??;
+                    }
+                }
             }
             message = ws.recv() => {
                 match message {
@@ -532,7 +562,8 @@ pub async fn microphone(mut ws: WebSocket, s: &Session) -> Result<()> {
     let mut packets = 0;
     // Phone audio can pause briefly when Safari stalls the audio thread.
     // Closing after five seconds made a live call die in the middle.
-    while let Some(Ok(Message::Binary(frame))) = timeout(Duration::from_secs(30), ws.recv()).await? {
+    while let Some(Ok(Message::Binary(frame))) = timeout(Duration::from_secs(30), ws.recv()).await?
+    {
         if start.elapsed().as_secs() >= 1 {
             start = Instant::now();
             packets = 0
@@ -549,6 +580,35 @@ pub async fn microphone(mut ws: WebSocket, s: &Session) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn silence_keeps_socket_alive_and_preserves_first_sample() {
+        let mut stream = SpeakerStream::default();
+        let mut audio = [0; 1920];
+        let mut binary = 0;
+        let mut keepalive = 0;
+        for _ in 0..3000 {
+            match stream.packet(&audio) {
+                Some(Message::Binary(_)) => binary += 1,
+                Some(Message::Text(text)) if text == "quiet" => keepalive += 1,
+                None => {}
+                _ => panic!("unexpected audio message"),
+            }
+        }
+        assert_eq!((binary, keepalive), (10, 5));
+        audio[1918] = 1;
+        assert_eq!(
+            stream.packet(&audio),
+            Some(Message::Binary(Bytes::copy_from_slice(&audio)))
+        );
+        for _ in 0..10 {
+            assert!(matches!(
+                stream.packet(&[0; 1920]),
+                Some(Message::Binary(_))
+            ));
+        }
+        assert_eq!(stream.packet(&[0; 1920]), None);
+    }
+
     #[test]
     fn gaps_require_idr() {
         let mut c = Continuity::default();

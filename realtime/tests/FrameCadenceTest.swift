@@ -7,6 +7,27 @@ import VideoToolbox
 // with synthetic times, then encode those scheduled frames from NV12 buffers.
 @main struct FrameCadenceTest {
   static func main() throws {
+    // Her saniye bir değişim, aralarda aynı görüntüyü bildiren 60 Hz compositor.
+    var periodic = FrameCadence()
+    var packets = 0
+    for i in 0..<600 {
+      let time = Double(i) / 60
+      let changed = i % 60 == 0
+      let submit = periodic.shouldSubmitSample(at: time, meaningful: changed, force: false)
+      precondition(!changed || submit)
+      if submit || periodic.shouldRepeat(at: time, force: false) {
+        periodic.submitted(at: time)
+        packets += 1
+      }
+    }
+    precondition(packets == 40, "Unexpected repeated frames after isolated changes")
+    periodic.interacted(at: 10)
+    precondition(periodic.shouldRepeat(at: 10, force: false))
+    periodic.submitted(at: 10)
+    precondition(!periodic.shouldRepeat(at: 10.02, force: false))
+    precondition(periodic.shouldSubmitSample(at: 10.021, meaningful: false, force: false))
+    print("PASS periodic changes: \(packets) frames/10s")
+
     var cadence = FrameCadence()
     var scheduled: [(Double, Bool)] = []
     func emit(_ t: Double, changed: Bool = false, force: Bool = false) {
