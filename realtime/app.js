@@ -1975,6 +1975,12 @@ export function bindSurface() {
       editSelection(false);
       return;
     }
+    if (key === "Enter") {
+      // Enter başarılı biçimde iletilince telefonun klavyesini kapat.
+      if (keyboardOpen() && send({ kind: "key", key }) !== false)
+        toggleTyping(false);
+      return;
+    }
     send({ kind: "key", key });
     fieldChanged();
   }

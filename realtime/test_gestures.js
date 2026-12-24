@@ -48,11 +48,13 @@ function elem(id) {
 }
 const heldDelete = elem("delete");
 heldDelete.dataset = { key: "Backspace" };
+const enterButton = elem("enter");
+enterButton.dataset = { key: "Enter" };
 let timer, repeat;
 const sandbox = {
   document: {
     getElementById: elem,
-    querySelectorAll: () => [heldDelete],
+    querySelectorAll: () => [heldDelete, enterButton],
     addEventListener() {},
   },
   fetch: async () => ({ ok: false }),
@@ -615,6 +617,39 @@ assert.equal(elem("typing").hidden, false);
 assert.equal(sandbox.document.activeElement, text);
 assert.ok(sends.at(-1).tapID);
 console.log("PASS: touch focuses a mapped text field, not an unrelated target");
+
+// Enter yalnız başarılı gönderimde klavyeyi kapatmalı; IME ve çift olay korunur.
+text.blur = () => { sandbox.document.activeElement = null; };
+const openKeyboard = () => vm.runInContext("toggleTyping(true)", sandbox);
+for (const submit of [
+  () => key("keydown", { key: "Enter" }),
+  () => key("beforeinput", { inputType: "insertLineBreak" }),
+  () => key("beforeinput", { inputType: "insertParagraph" }),
+  () => enterButton.onclick(),
+]) {
+  openKeyboard();
+  sends = [];
+  submit();
+  assert.deepEqual(sends, [{ kind: "key", key: "Enter" }]);
+  assert.equal(elem("typing").hidden, true);
+  assert.equal(sandbox.document.activeElement, null);
+  assert.equal(body.classList.contains("typing-open"), false);
+  key("beforeinput", { inputType: "insertLineBreak" });
+  assert.equal(sends.length, 1);
+}
+openKeyboard();
+sends = [];
+key("keydown", { key: "Enter", isComposing: true });
+assert.deepEqual(sends, []);
+assert.equal(elem("typing").hidden, false);
+const captureSuccess = sandbox.capture;
+sandbox.capture = () => false;
+key("keydown", { key: "Enter" });
+assert.equal(elem("typing").hidden, false);
+assert.equal(sandbox.document.activeElement, text);
+sandbox.capture = captureSuccess;
+vm.runInContext("toggleTyping(false)", sandbox);
+console.log("PASS: Enter closes keyboard only after successful delivery (native, software, panel, IME, failure)");
 
 const actions = [];
 sandbox.window = { dispatchEvent: (e) => actions.push([e.type, e.detail]) };
