@@ -244,14 +244,20 @@ async fn rtc(
                     let timestamp = clock.stamp(f.pts);
                     let fragments = payloader.payload(1180, &f.data.slice(20..))?;
                     let count = fragments.len();
-                    for (index, payload) in fragments.into_iter().enumerate() {
-                        let header = Header {
-                            version: 2, marker: index + 1 == count, sequence_number: sequence,
-                            timestamp, ..Default::default()
-                        };
-                        track.write_rtp(&Packet {header, payload}).await?;
-                        sequence = sequence.wrapping_add(1);
-                    }
+                    // A saturated/failed RTC write must not hold an old frame
+                    // indefinitely. Abort this peer and let the existing WS
+                    // fallback request a fresh sync frame.
+                    timeout(Duration::from_millis(350), async {
+                        for (index, payload) in fragments.into_iter().enumerate() {
+                            let header = Header {
+                                version: 2, marker: index + 1 == count, sequence_number: sequence,
+                                timestamp, ..Default::default()
+                            };
+                            track.write_rtp(&Packet {header, payload}).await?;
+                            sequence = sequence.wrapping_add(1);
+                        }
+                        Ok::<(), anyhow::Error>(())
+                    }).await??;
                 }
             }
         }
