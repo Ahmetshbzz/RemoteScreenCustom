@@ -72,8 +72,13 @@ export function desktopMotion(send) {
     if (event.kind === "scroll") {
       event.dx = Math.max(-720, Math.min(720, Math.round(dx)));
       event.dy = Math.max(-720, Math.min(720, Math.round(dy)));
-      dx -= Math.round(dx);
-      dy -= Math.round(dy);
+      // Büyük tekerlek farklarını tek bir pakete kırpıp kaybetme.
+      dx -= event.dx;
+      dy -= event.dy;
+      if (Math.abs(dx) >= 0.5 || Math.abs(dy) >= 0.5) {
+        pending = { kind: "scroll", x: event.x, y: event.y };
+        timer = setTimeout(flush, Math.ceil(1000 / 60));
+      }
       if (!event.dx && !event.dy) return;
     }
     last = performance.now();
@@ -82,8 +87,9 @@ export function desktopMotion(send) {
   function queue(kind, point, x = 0, y = 0) {
     if (kind === "move" && pending?.kind === "scroll") return;
     pending = { kind, ...point };
-    dx += x;
-    dy += y;
+    // Ağ tıkandığında sınırsız kuyruk veya saniyelerce gecikmiş kaydırma oluşturma.
+    dx = Math.max(-2880, Math.min(2880, dx + (Number.isFinite(x) ? x : 0)));
+    dy = Math.max(-2880, Math.min(2880, dy + (Number.isFinite(y) ? y : 0)));
     if (timer != null) return;
     const delay = 1000 / 60 - (performance.now() - last);
     if (delay <= 0) flush();

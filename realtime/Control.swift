@@ -68,11 +68,18 @@ final class Input {
       guard let key = req["key"] as? String, let code = codes[key] else {
         return ["ok": false, "error": "bad key"]
       }
-      for isDown in [true, false] {
-        let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: isDown)
-        event?.flags = req["shift"] as? Bool == true ? .maskShift : []
+      let shifted = req["shift"] as? Bool == true
+      func keyEvent(_ code: CGKeyCode, down: Bool, flags: CGEventFlags) {
+        let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)
+        event?.flags = flags
         event?.post(tap: .cghidEventTap)
       }
+      // Flag-only Shift olayları fiziksel tuşu basılı bırakabilir.
+      if shifted { keyEvent(56, down: true, flags: .maskShift) }
+      for isDown in [true, false] {
+        keyEvent(code, down: isDown, flags: shifted ? .maskShift : [])
+      }
+      if shifted { keyEvent(56, down: false, flags: []) }
     } else {
       guard let x = req["x"] as? Double, let y = req["y"] as? Double,
         x.isFinite, y.isFinite, (0...1).contains(x), (0...1).contains(y)
