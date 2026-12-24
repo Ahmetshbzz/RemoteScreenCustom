@@ -201,7 +201,10 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
     timer.resume()
     pacer = timer
   }
-  func stream(_ stream: SCStream, didStopWithError error: Error) { exit(3) }
+  func stream(_ stream: SCStream, didStopWithError error: Error) {
+    if !CGPreflightScreenCaptureAccess() || !AXIsProcessTrusted() { exit(2) }
+    exit(3)
+  }
   func stream(
     _ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType
   ) {
@@ -272,6 +275,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
     // After login the display and TCC grants can lag the panel for a few seconds.
     var ready = CGPreflightScreenCaptureAccess() && (bench || AXIsProcessTrusted())
     var permissionWaits = 0
+    if !ready && !bench { reportEvent(["permissionPending": true]) }
     while !ready && permissionWaits < 40 {
       try await Task.sleep(for: .milliseconds(500))
       ready = CGPreflightScreenCaptureAccess() && (bench || AXIsProcessTrusted())
@@ -354,10 +358,16 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
         if level != capture.quality { try await capture.configure(level) }
         continue
       }
-      guard let req = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
-        input.handle(req)["ok"] as? Bool == true
-      else { return }
-      capture.queue.async { capture.cadence.interacted(at: now()) }
+      switch input.receive(line) {
+      case .accepted:
+        capture.queue.async { capture.cadence.interacted(at: now()) }
+      case .rejected:
+        reportEvent(["inputRejected": true])
+      case .permissionLost:
+        reportEvent(["permissionLost": true])
+        input.release()
+        exit(2)
+      }
     }
   }
 }

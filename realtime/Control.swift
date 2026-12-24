@@ -3,8 +3,19 @@ import ApplicationServices
 import CoreGraphics
 import ScreenCaptureKit
 
+enum InputResult: Equatable { case accepted, rejected, permissionLost }
+
 @MainActor
 final class Input {
+  private let permissions: () -> Bool
+  init(permissions: @escaping () -> Bool = { CGPreflightScreenCaptureAccess() && AXIsProcessTrusted() }) {
+    self.permissions = permissions
+  }
+  func receive(_ line: String) -> InputResult {
+    guard permissions() else { return .permissionLost }
+    guard let req = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any] else { return .rejected }
+    return handle(req)["ok"] as? Bool == true ? .accepted : .rejected
+  }
   private let keyboard = Keyboard()
   var dragging: CGPoint?
   func release() {
@@ -25,8 +36,7 @@ final class Input {
     if type != .mouseMoved { event.setIntegerValueField(.mouseEventClickState, value: clicks) }
     event.post(tap: .cghidEventTap)
   }
-  func handle(_ req: [String: Any]) -> [String: Any] {
-    guard CGPreflightScreenCaptureAccess(), AXIsProcessTrusted() else { return ["ok": false] }
+  private func handle(_ req: [String: Any]) -> [String: Any] {
     let action = req["action"] as? String
     let displayID = CGMainDisplayID()
     let bounds = CGDisplayBounds(displayID)

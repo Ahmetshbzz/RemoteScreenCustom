@@ -694,6 +694,15 @@ export function bindSurface() {
       if (closed) return;
       if (m.error)
         return fail(m.error, String(m.error).includes("Yakalama durdu"));
+      if (m.permissionPending === true && !frames) {
+        report({status:"Mac izinleri kontrol ediliyor…"});
+        awaitFrame(35000);
+        return;
+      }
+      if (m.inputRejected === true) {
+        feedback("Giriş olayı geçersiz; bağlantı açık.");
+        return;
+      }
       if (typeof m.dictation === "boolean") {
         if (!suspended && !document.hidden)
           window.dispatchEvent(
