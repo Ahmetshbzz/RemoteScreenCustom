@@ -13,9 +13,9 @@ Yalnızca paneli derleyip yerelde açmak için Swift ve ScreenCaptureKit içeren
 
 Derleme React paketini yerelde oluşturur ve Rust ikilisine gömer. Panel çalışma sırasında CDN kullanmaz. Kaynak değiştiğinde yeniden derleyin. İlk çalıştırmada yapı eksikse Start.command derlemeyi de başlatır. Sunucu ve yardımcı programın target içindeki göreli konumlarını koruyun.
 
-En az 16 karakterlik benzersiz bir geçici parola girin. Parola terminalde görünmez. Yerel adres http://127.0.0.1:8790 yalnızca aynı Mac’te açılır. macOS Ekran Kaydı ve Erişilebilirlik izinlerini denetler. İzin yoksa canlı oturum başlamaz. Terminalde Ctrl+C sunucuyu durdurur. Eski Python uygulaması kendi portunda bağımsız kalabilir.
+En az 16 karakterlik benzersiz bir geçici parola girin. Parola terminalde görünmez. Yerel adres http://127.0.0.1:8790 yalnızca aynı Mac’te açılır. macOS Ekran Kaydı ve Erişilebilirlik izinlerini denetler. İzin yoksa canlı oturum başlamaz. Terminalde Ctrl+C sunucuyu durdurur.
 
-Mevcut tünelin portunu korumak için önce o porttaki eski sunucuyu kapatın. Örneğin RS_PORT=8768 ile başlatabilirsiniz. Sunucu her durumda yalnızca loopback üzerinde dinler.
+Mevcut tünelin portunu korumak için sunucuyu boş ve eşleşen bir portta RS_PORT ortam değişkeniyle başlatabilirsiniz. Sunucu her durumda yalnızca loopback üzerinde dinler.
 
 ## iPhone ve uzak ağ
 
@@ -30,7 +30,7 @@ Mevcut tünelin portunu korumak için önce o porttaki eski sunucuyu kapatın. �
 
 ## Akış ve denetim
 
-- Eski kök uygulama her kare için HTTP isteği, ekran görüntüsü, JPEG ve Base64 işlemleri yapıyordu. fast-capture ayrı bir deneydi. Yeni yürütme yolunda Python sunucusu veya JPEG yoktur.
+- Canlı yürütme yolu Swift yardımcıları, Rust sunucusu ve React panelinden oluşur; kare aktarımında Python sunucusu veya JPEG kullanılmaz.
 - SCStream ana ekranı en boy oranını koruyarak NV12 olarak alır. İlk hedef 1920×1200 ve 1/60 saniye. Değişen ekran kareleri gecikmeden (60 FPS’ye kadar) gönderilir. Masaüstü durduğunda tekrarlar 4 FPS’ye düşer. Tek bir görsel değişim özdeş karelerin hızını yükseltmez. Son girişten sonraki 250 ms boyunca küçük değişimler de hemen gönderilir. Giriş ve anlamlı görüntü değişiminde tam hız geri gelir. ScreenCaptureKit yeni fakat görsel olarak aynı kareleri üretse de hafif NV12 parlaklık/renk örneklemesi bunları ayırır. Küçük değişimler en geç sıradaki tam kare tekrarında gösterilir ve kullanıcı girdisinde bekletilmez. Performans paneli hedef ritmi ve gerçek kodlanan/sunulan FPS’yi ayrı gösterir. Kuyruk derinliği üç, kodlayıcıya aynı anda verilen kare sayısı en fazla ikidir. VideoToolbox doğrudan piksel tamponu alır. Gerçek zamanlı H.264, kapalı kare yeniden sıralaması ve tam hızda yaklaşık bir saniyelik, durgun görüntüde en fazla dört saniyelik anahtar kare aralığı kullanılır. Donanım oturumu kurulamazsa VideoToolbox yazılım kodlayıcısı denenir.
 - Rust, Swift yardımcısını yalnızca doğrulanmış kontrol bağlantısı için başlatır. stdout üzerinde big-endian u32 uzunluk, ardından beş u32 alan ve bir Annex B erişim birimi taşınır. Alanlar sırasıyla görüntü yaşı ve kodlama süresi (µs), bayraklar (bit 0 donanım, bit 1 HEVC, bit 2 anahtar kare), PTS (µs, alt 32 bit) ve atlanan kaynak karesidir. stdin komutları görüntü içermez.
 - WebRTC, H.264 kullanır. Bağlantı ikili WebSocket’e geçtiğinde panel WebCodecs desteğini sorgular. Uyumlu istemcilerde VideoToolbox donanımlı HEVC Main denenir. Donanım kodlayıcısı yoksa veya tarayıcı çözemezse H.264 kullanılır. Ölçüm panelinde ilk çözülen kareden itibaren etkin biçim görünür. Yerel kodlayıcı testi için derlemeden sonra depo kökünde `python3 realtime/bench.py --hevc` çalıştırın.
