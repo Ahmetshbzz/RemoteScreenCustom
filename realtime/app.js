@@ -295,6 +295,7 @@ export function bindSurface() {
       callback,
       closed = false,
       stalls = 0;
+    let lastPresentation=performance.now(), checkedSequence, evidenceGeneration=0;
     let frames = 0,
       bytes = 0,
       drops = 0,
@@ -327,6 +328,9 @@ export function bindSurface() {
       }
     }
     function resetEvidence() {
+      evidenceGeneration++;
+      lastPresentation=performance.now();
+      checkedSequence=stats?.seq;
       adaptive.resetEvidence();
       relativeDelay.reset();
       queueLag=lastArrival=jitterMs=mediaRTT=decoderInfo=trackId=pairId=undefined;
@@ -444,6 +448,7 @@ export function bindSurface() {
         report({ status: video ? "WS · Bağlı" : "RTC · Bağlı" });
       }
       frames++;
+      lastPresentation=performance.now();
       if (!probe) return;
       const color = pixel(probe.point);
       if (display - probe.start > 2000) {
@@ -841,9 +846,10 @@ export function bindSurface() {
     async function sample() {
       let total, count, lost, received, emitted, jitterTotal;
       if (pc && !video && !wsOnly) {
-        const peer=pc;
+        const peer=pc,generation=evidenceGeneration,started=performance.now();
         const report=await peer.getStats();
-        if (closed || suspended || video || wsOnly || pc!==peer) return;
+        if (closed || suspended || video || wsOnly || pc!==peer ||
+            generation!==evidenceGeneration || performance.now()-started>1500) return;
         let inbound, selected;
         report.forEach((s) => {
           if (s.type==="inbound-rtp" && (s.kind==="video" || s.mediaType==="video") &&
@@ -894,14 +900,6 @@ export function bindSurface() {
       history.push(Number.isFinite(fps)?fps:0);
       if (history.length > 60) history.shift();
       if (stats && frames && !document.hidden && fresh) {
-        stalls = videoStallCount(stalls, captureFPS, fps);
-        if (stalls === 2) signal({ idr: true });
-        if (stalls >= 4) {
-          stalls = 0;
-          if (video) fail("Video akışı durdu", true);
-          else fallback();
-          return;
-        }
         if ($("quality").value==="auto") {
           applyQuality(adaptive.observe({fresh,rtt:video?rtt:(mediaRTT??rtt),fps,
             sourceFps:captureFPS,idle:stats.idle,queueMs,jitterMs,lost:lostDelta,
@@ -959,6 +957,20 @@ export function bindSurface() {
       if(control.readyState!==1)return;
       // Slow getStats must not accumulate promises or stop control keepalives.
       signal({ping:performance.now()});
+      // Source/presentation liveness is independent of getStats(), which
+      // some browsers resolve slowly or never resolve during a transition.
+      const sourceAdvanced=positiveDelta(stats?.seq,checkedSequence)>0;
+      checkedSequence=stats?.seq;
+      if(frames&&!document.hidden) {
+        stalls=videoStallCount(stalls,sourceAdvanced?1:0,performance.now()-lastPresentation>1500?0:1);
+        if(stalls===2)signal({idr:true});
+        if(stalls>=4){
+          stalls=0;
+          if(video)fail("Video akışı durdu",true);
+          else fallback();
+          return;
+        }
+      }
       if(sampling)return;
       sampling=true;
       sample().catch(()=>{if(!closed)feedback("Ölçüm alınamadı");}).finally(()=>{sampling=false;});
