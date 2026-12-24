@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { audioEnabled, saveAudio } from "./preferences.js";
 import { Volume2, VolumeX } from "lucide-react";
+import { speakerPower } from "./speakerPower.js";
 
 export default function Speaker({ connected }) {
   const session = useRef(null);
@@ -29,27 +30,16 @@ export default function Speaker({ connected }) {
       const context = (current.context = new AudioContext({
         latencyHint: "interactive",
       }));
-      // Safari ses bağlamını askıya alırsa her pakette yeni bir istek başlatma.
-      let pending = null;
-      let retryAt = 0;
-      const resume = (event) => {
-        if (context.state === "running" || session.current !== current) return;
-        // Kullanıcı dokunuşu, hareket bekleyen ilk isteği çözebilir.
-        if (!event && (pending || performance.now() < retryAt)) return;
-        retryAt = performance.now() + 1500;
-        const request = context.resume();
-        pending = request;
-        const finish = () => {
-          if (pending === request) pending = null;
-        };
-        request.then(finish, finish);
-      };
-      resume();
-      current.resume = resume;
-      window.addEventListener("pointerdown", resume);
+      const power = speakerPower(context, {
+        postMessage: (...args) => current.node?.port.postMessage(...args),
+      }, () => session.current === current);
+      power.resume();
+      current.resume = power.resume;
+      window.addEventListener("pointerdown", power.resume);
       await context.audioWorklet.addModule("/listen.js");
       if (session.current !== current) return;
       const node = (current.node = new AudioWorkletNode(context, "listen"));
+      node.port.onmessage = ({ data }) => power.drained(data);
       node.connect(context.destination);
       const socket = (current.socket = new WebSocket(
         (location.protocol === "https:" ? "wss://" : "ws://") +
@@ -61,10 +51,10 @@ export default function Speaker({ connected }) {
         if (session.current !== current) return;
         if (typeof event.data === "string") {
           if (event.data === "ready") setOn(true);
+          else if (event.data === "quiet") power.silence();
           return;
         }
-        if (context.state !== "running") resume();
-        node.port.postMessage(event.data, [event.data]);
+        power.packet(event.data);
       };
       socket.onclose = () => {
         if (session.current === current)

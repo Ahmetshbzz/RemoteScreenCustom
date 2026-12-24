@@ -479,8 +479,13 @@ impl SpeakerStream {
             self.silent_frames = 0;
         } else {
             self.silent_frames += 1;
-            if self.silent_frames == 510 {
-                self.silent_frames = 10;
+            // 200 ms sessizlikten sonra iPhone tamponunu boşaltıp
+            // hoparlörün ses bağlamını uyutabilir. 10 sn'de bir keepalive.
+            if self.silent_frames == 11 {
+                return Some(Message::Text("quiet".into()));
+            }
+            if self.silent_frames == 511 {
+                self.silent_frames = 11;
                 return Some(Message::Text("quiet".into()));
             }
             if self.silent_frames > 10 {
@@ -594,7 +599,7 @@ mod tests {
                 _ => panic!("unexpected audio message"),
             }
         }
-        assert_eq!((binary, keepalive), (10, 5));
+        assert_eq!((binary, keepalive), (10, 6));
         audio[1918] = 1;
         assert_eq!(
             stream.packet(&audio),
@@ -606,6 +611,7 @@ mod tests {
                 Some(Message::Binary(_))
             ));
         }
+        assert_eq!(stream.packet(&[0; 1920]), Some(Message::Text("quiet".into())));
         assert_eq!(stream.packet(&[0; 1920]), None);
     }
 
