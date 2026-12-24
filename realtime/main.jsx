@@ -1,3 +1,4 @@
+import { desktopLabels } from "./desktopLabels.js";
 import Tools from "./Tools.jsx";
 import Microphone from "./audio/Microphone.jsx";
 import Speaker from "./audio/Speaker.jsx";
@@ -5,6 +6,8 @@ import React, { useState, useLayoutEffect, useEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import {
   Monitor,
+  Maximize,
+  Minimize,
   MousePointer2,
   Keyboard,
   Mouse,
@@ -186,13 +189,43 @@ const keys = [
   ["ArrowDown", <ArrowDown />],
   ["ArrowRight", <ArrowRight />],
 ];
+function Fullscreen() {
+  const [active, setActive] = useState(Boolean(document.fullscreenElement));
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    const update = () => {
+      setFailed(false);
+      setActive(Boolean(document.fullscreenElement));
+    };
+    document.addEventListener("fullscreenchange", update);
+    return () => document.removeEventListener("fullscreenchange", update);
+  }, []);
+  if (!document.fullscreenEnabled) return null;
+  async function toggle() {
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen();
+      else await document.documentElement.requestFullscreen();
+      document.getElementById("screen").focus({ preventScroll: true });
+    } catch {
+      setFailed(true);
+    }
+  }
+  return (
+    <button id="fullscreen" onClick={toggle} aria-pressed={active}>
+      {active ? <Minimize /> : <Maximize />}
+      <span>{active ? desktopLabels.leave : desktopLabels.enter}</span>
+      {failed && <span role="status">{desktopLabels.failed}</span>}
+    </button>
+  );
+}
+
 function Surface({ connected, metrics, toggle }) {
   return (
     <section id="remote" hidden={!connected}>
       <div className="stage">
         <span id="spaceCue" hidden aria-hidden="true" />
         <div id="viewport">
-          <div id="screen">
+          <div id="screen" tabIndex={0} role="group" aria-label={desktopLabels.screen} aria-describedby="desktopHint">
             <video
               id="player"
               autoPlay
@@ -219,6 +252,7 @@ function Surface({ connected, metrics, toggle }) {
             <span id={id === "zoom" ? "zoomValue" : undefined}>{label}</span>
           </button>
         ))}
+        <Fullscreen />
         <button id="stats" aria-expanded={metrics} onClick={toggle}>
           <Activity />
           Ölçüm
@@ -260,6 +294,7 @@ function Surface({ connected, metrics, toggle }) {
         </div>
       </div>
       <div className="bottom">
+        <span id="desktopHint">{desktopLabels.hint}</span>
         <span id="hint">Dokun: tıkla · Basılı tut: sürükle · Kaydır: gez</span>
         <span id="feedback" aria-live="polite" />
       </div>

@@ -2,6 +2,11 @@ import AppKit
 
 @main struct ClipboardTest {
   @MainActor static func main() {
+    precondition(shortcutStroke("cut")?.0 == 7)
+    precondition(shortcutStroke("redo")?.2 == [.maskCommand, .maskShift])
+    precondition(shortcutStroke("copy")?.2 == .maskCommand)
+    precondition(shortcutStroke("mission")?.2 == .maskControl)
+    precondition(shortcutStroke("unknown") == nil)
     let board = NSPasteboard.withUniqueName()
     defer { board.releaseGlobally() }
     let text = Data("iİıI eE şğüÖç 😃\nSatır 2".utf8)

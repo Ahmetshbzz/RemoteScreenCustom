@@ -90,6 +90,8 @@ swift realtime/tests/Target.swift
 
 Mikrofon izinlerini test etmek için yalnızca 127.0.0.1 üzerinde 8896 portunda çalışan ayrı bir test sunucusu ve Playwright WebKit kullanın. Geçici test parolasını standart girdiden `node realtime/tests/microphone.cjs` komutuna verin. Test izinleri, sesi ve ses bağlantılarını taklit eder.
 
+Aynı yalıtılmış sunucuda `node realtime/tests/desktop.cjs` ile WebKit, `ENGINE=chromium node realtime/tests/desktop.cjs` ile Chromium testini çalıştırın. Geçici parolayı standart girdiden verin. Test görüntüyü alır, fare ve klavye komutlarını Mac’e ulaşmadan tarayıcıda doğrular. Tam ekran, odak, yakınlaştırma ve farklı pencere genişliklerini de denetler.
+
 Hedef penceresi iki dakika açıktır. Ölçüm menüsünden tık gecikmesini seçin ve siyah/beyaz bölgenin ortasına dokunun. Uygulama komut öncesi renk örneğini, imleçten uzak bir noktada sonraki karelerle karşılaştırır. WebRTC için tarayıcının beklenen sunum zamanını, WebSocket için canvas çizimini kullanır. Parmak temasının başlangıcını veya fiziksel ekran ışığını ölçmez. Başka bir hareket yanlış sonuç verebilir. Hedef penceresinde sürükleyip bağlantıyı keserek bırakma olayını da doğrulayabilirsiniz.
 
 Salt okunur kaynak testi için hareketli içerik oynarken aşağıdaki komutları ayrı ayrı çalıştırın. Test sekiz saniye boyunca ikili akışı bellekte tüketir. Durağan ekranda SCStream daha az tam kare üretir.

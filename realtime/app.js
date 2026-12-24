@@ -1,3 +1,4 @@
+import { desktopKey, desktopMotion } from "./desktop.js";
 export async function post(path, data, signal) {
   const res = await fetch("/api/" + path, {
     method: "POST",
@@ -217,9 +218,11 @@ export function bindSurface() {
   }
   const frameWait = $("frameWait");
   function reset() {
+    motion.cancel();
     endSpaceSwipe(false);
     priorTap = null;
     dropSelection(false);
+    clearInterval(gesture?.keepAlive);
     clearHold(gesture);
     frameWait.hidden = false;
     screenBox.naturalWidth = screenBox.naturalHeight = 0;
@@ -408,7 +411,7 @@ export function bindSurface() {
         return fail("Giriş bağlantısı kesildi", true);
       if (
         route.bufferedAmount > 2048 &&
-        (data.kind === "dragMove" || data.kind === "scroll")
+        (data.kind === "dragMove" || data.kind === "scroll" || data.kind === "move")
       )
         return false;
       if (route.bufferedAmount > 16384)
@@ -1079,6 +1082,7 @@ export function bindSurface() {
   }
   function finishDrag(g, point) {
     clearHold(g);
+    clearInterval(g?.keepAlive);
     if (selection) {
       dropSelection();
       return;
@@ -1308,8 +1312,50 @@ export function bindSurface() {
     }
     return true;
   }
+  const motion = desktopMotion((event) => send(event));
+  screenBox.addEventListener("keydown", (e) => {
+    if (document.activeElement !== screenBox || document.hidden || keyboardOpen()) return;
+    if (e.shiftKey && e.key === "Escape") {
+      e.preventDefault();
+      screenBox.blur();
+      return;
+    }
+    if (e.key === "Escape" && document.fullscreenElement) return;
+    const command = desktopKey(e);
+    if (!command) return;
+    e.preventDefault();
+    if (e.repeat && command.kind === "shortcut") return;
+    send(command);
+  });
+  screenBox.addEventListener("compositionend", (e) => {
+    if (document.activeElement === screenBox && !document.hidden && !keyboardOpen()
+        && e.data && e.data.length <= 512) send({kind:"text", text:e.data});
+  });
+  screenBox.addEventListener("contextmenu", (e) => e.preventDefault());
+  screenBox.addEventListener("wheel", (e) => {
+    const point = norm(e);
+    if (!point || document.hidden || pointers.size) return;
+    e.preventDefault();
+    const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? screenBox.clientHeight : 1;
+    const x = e.deltaX * unit, y = e.deltaY * unit;
+    if (e.ctrlKey) {
+      applyZoom(zoomScale * Math.exp(-y * 0.005), e, point);
+      recordCenter();
+    } else if (e.altKey && zoomScale > 1) {
+      $("viewport").scrollLeft += x;
+      $("viewport").scrollTop += y;
+      recordCenter();
+    } else {
+      const horizontal = e.shiftKey && !x;
+      motion.queue("scroll", point, horizontal ? -y : -x, horizontal ? 0 : -y);
+    }
+  }, {passive:false});
   $("screen").addEventListener("pointerdown", (e) => {
-    if (e.pointerType === "mouse" && !e.isPrimary) return;
+    const mouse = e.pointerType === "mouse";
+    if (mouse && (!e.isPrimary || pointers.size || (e.button !== undefined && ![0,2].includes(e.button)))) return;
+    motion.cancel();
+    if (selection && mouse) cancelAll();
+    if (!mouse && gesture?.type === "mouse") cancelAll();
     pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     $("screen").setPointerCapture(e.pointerId);
     e.preventDefault();
@@ -1324,6 +1370,7 @@ export function bindSurface() {
     const geometry = imageGeometry();
     const point = norm(e, false, geometry);
     if (!point) return;
+    if (mouse && !keyboardOpen()) screenBox.focus?.({preventScroll:true});
     gesture = {
       geometry,
       downAt: performance.now(),
@@ -1331,7 +1378,7 @@ export function bindSurface() {
       x: e.clientX,
       y: e.clientY,
       point,
-      mode,
+      mode: mouse && e.button === 2 ? "right" : mode,
       type: e.pointerType,
       zoom: zoomScale > 1,
       scrolling: false,
@@ -1342,6 +1389,11 @@ export function bindSurface() {
     armHold(gesture);
   });
   $("screen").addEventListener("pointermove", (e) => {
+    if (e.pointerType === "mouse" && !pointers.size && !e.buttons && !selection && !document.hidden) {
+      const point = norm(e);
+      if (point) motion.queue("move", point);
+      return;
+    }
     if (!pointers.has(e.pointerId)) return;
     pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (spaceSwipe?.count === 3 || spaceSwipe?.lifting) {
@@ -1367,6 +1419,8 @@ export function bindSurface() {
       Math.hypot(e.clientX - g.x, e.clientY - g.y) >= SWIPE_THRESHOLD
     )
       clearHold(g);
+    if (g.type === "mouse" && g.mode === "tap" && Math.hypot(e.clientX-g.x,e.clientY-g.y) >= 4)
+      g.mode = "drag";
     if (g.mode === "drag") {
       if (selection && !g.moved) {
         if (Math.hypot(e.clientX - g.x, e.clientY - g.y) < 6) return;
@@ -1375,8 +1429,11 @@ export function bindSurface() {
       const t = performance.now();
       if (!g.dragging) {
         if (Math.hypot(e.clientX - g.x, e.clientY - g.y) < 3) return;
+        if (send({ kind: "dragStart", ...g.point }) === false) return cancelAll();
         g.dragging = true;
-        send({ kind: "dragStart", ...g.point });
+        g.keepAlive = setInterval(() => {
+          if (gesture === g && send({kind:"dragHold"}) === false) cancelAll();
+        }, 1000);
       }
       if (t - g.sentAt >= MOVE_INTERVAL) {
         g.current = norm(e, true);
@@ -1391,6 +1448,7 @@ export function bindSurface() {
     if (scrollGesture(e)) e.preventDefault();
   });
   function cancelAll() {
+    motion.cancel();
     endSpaceSwipe(false);
     priorTap = null;
     finishDrag(gesture);
@@ -1499,6 +1557,7 @@ export function bindSurface() {
   $("screen").addEventListener("pointercancel", cancelPointer);
   $("screen").addEventListener("lostpointercapture", cancelPointer);
   $("screen").addEventListener("pointerup", (e) => {
+    if (!pointers.has(e.pointerId)) return;
     refocus();
     const g = gesture;
     const blocked = blockSingle || pointers.size >= 2;
@@ -1606,10 +1665,18 @@ export function bindSurface() {
       }
     }
   });
+  let trackpadScale;
   for (const event of ["gesturestart", "gesturechange", "gestureend"]) {
-    $("viewport").addEventListener(event, (e) => e.preventDefault(), {
-      passive: false,
-    });
+    $("viewport").addEventListener(event, (e) => {
+      e.preventDefault();
+      if (event === "gestureend") { trackpadScale = null; return; }
+      if (pointers.size || pinch || touchPairState || !globalThis.matchMedia?.("(any-pointer: fine)").matches) return;
+      if (event === "gesturestart") trackpadScale = zoomScale;
+      if (trackpadScale && e.scale > 0) {
+        applyZoom(trackpadScale * e.scale, norm(e) ? e : null);
+        recordCenter();
+      }
+    }, {passive:false});
   }
   function setMode(m) {
     if (gesture || selection) cancelAll();

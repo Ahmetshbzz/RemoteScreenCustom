@@ -1,6 +1,9 @@
+import { desktopLabels } from "./desktopLabels.js";
 import React, { useState, useRef, useEffect } from "react";
 import {
   SlidersHorizontal,
+  ArrowLeft,
+  ArrowRight,
   ClipboardCopy,
   ClipboardPaste,
   X,
@@ -425,6 +428,14 @@ export default function Tools({ surface, closeStats }) {
                   {name}
                 </button>
               ))}
+            </div>
+            <div className="clipActions">
+              <button onClick={() => surface.current.shortcut("left")}>
+                <ArrowLeft /> {desktopLabels.previous}
+              </button>
+              <button onClick={() => surface.current.shortcut("right")}>
+                {desktopLabels.next} <ArrowRight />
+              </button>
             </div>
             <label className="quality">
               Otomatik mikrofon

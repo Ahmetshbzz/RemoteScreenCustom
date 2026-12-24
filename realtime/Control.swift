@@ -63,13 +63,15 @@ final class Input {
       let codes: [String: CGKeyCode] = [
         "Backspace": 51, "Enter": 36, "Escape": 53, "Tab": 48, "ArrowLeft": 123, "ArrowRight": 124,
         "ArrowDown": 125, "ArrowUp": 126, "Delete": 117, "Space": 49,
+        "Home": 115, "End": 119, "PageUp": 116, "PageDown": 121,
       ]
       guard let key = req["key"] as? String, let code = codes[key] else {
         return ["ok": false, "error": "bad key"]
       }
       for isDown in [true, false] {
-        CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: isDown)?.post(
-          tap: .cghidEventTap)
+        let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: isDown)
+        event?.flags = req["shift"] as? Bool == true ? .maskShift : []
+        event?.post(tap: .cghidEventTap)
       }
     } else {
       guard let x = req["x"] as? Double, let y = req["y"] as? Double,
@@ -78,7 +80,9 @@ final class Input {
       let point = CGPoint(
         x: bounds.minX + x * max(0, bounds.width - 1),
         y: bounds.minY + y * max(0, bounds.height - 1))
-      if kind == "tap" {
+      if kind == "move" {
+        if dragging == nil { postMouse(.mouseMoved, at: point, button: .left) }
+      } else if kind == "tap" {
         releaseStuckModifiers()
         for type in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
           postMouse(type, at: point, button: .left, clicks: req["clicks"] as? Int == 2 ? 2 : 1)

@@ -894,3 +894,32 @@ div.micError button:last-child {
 .remember + button[type="submit"] {
   margin-top: 4px;
 }
+
+#desktopHint,
+.bottom:has(#feedback:not(:empty)) #desktopHint {
+  display: none;
+}
+#screen:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+@media (pointer: fine) {
+  #desktopHint {
+    display: inline;
+  }
+  #hint {
+    display: none;
+  }
+}
+@media (max-width: 550px) and (pointer: coarse) {
+  #fullscreen {
+    display: none;
+  }
+}
+#fullscreen [role="status"] {
+  position: absolute;
+  bottom: 85px;
+  background: var(--surface);
+  color: var(--error);
+  padding: 8px;
+}
