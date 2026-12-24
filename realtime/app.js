@@ -311,7 +311,7 @@ export function bindSurface() {
     const relativeDelay = new RelativeDelay();
     const decoderPolicy = new DecoderPolicy();
     let wsHardwarePreference;
-    let queueLag, lastArrival, jitterMs, decoderInfo, trackId, pairId;
+    let queueLag, lastArrival, lastWsIdle, jitterMs, decoderInfo, trackId, pairId;
     let hevcActive = false, hevcTimer;
     let previous = { time: performance.now(), frames, bytes, drops };
     let sentLevel=5, sentBudget=100;
@@ -333,7 +333,7 @@ export function bindSurface() {
       checkedSequence=stats?.seq;
       adaptive.resetEvidence();
       relativeDelay.reset();
-      queueLag=lastArrival=jitterMs=mediaRTT=decoderInfo=trackId=pairId=undefined;
+      queueLag=lastArrival=lastWsIdle=jitterMs=mediaRTT=decoderInfo=trackId=pairId=undefined;
       previous={time:performance.now(),frames,bytes,drops};
       stalls=0;
     }
@@ -705,6 +705,7 @@ export function bindSurface() {
         lastArrival=performance.now();
         queueLag=relativeDelay.observe(lastArrival,pts/1000);
         const flags = header.getUint32(8);
+        lastWsIdle=Boolean(flags&8);
         const key = Boolean(flags & 4),
           hevc = Boolean(flags & 2);
         if (hevc && hevcFailed) return;
@@ -721,7 +722,10 @@ export function bindSurface() {
         // Resetting at two queued frames forces a keyframe wait and the
         // visible rate collapses until the next IDR.
         const oldest=submitted.size?performance.now()-submitted.values().next().value:0;
-        if (decoder.decodeQueueSize > 14 || submitted.size > 24 || oldest>400) {
+        // A 4 Hz WebKit decoder may legitimately wait for several startup
+        // samples. Do not constantly reset it before the first presentation.
+        const lateMotion=frames>0 && !lastWsIdle && submitted.size>=4 && oldest>400;
+        if (decoder.decodeQueueSize > 14 || submitted.size > 24 || lateMotion) {
           drops += submitted.size;
           decoder.reset();
           submitted.clear();
@@ -894,7 +898,7 @@ export function bindSurface() {
       const receivedDelta=positiveDelta(received,previous.received);
       const lossRatio=lostDelta+receivedDelta>0?lostDelta/(lostDelta+receivedDelta):undefined;
       const queueMs=video && time-lastArrival<2000
-        ? Math.max(queueLag??0,submitted.size?time-submitted.values().next().value:0)
+        ? Math.max(queueLag??0,lastWsIdle===false&&submitted.size>=4?time-submitted.values().next().value:0)
         :undefined;
       const fresh=seconds>=.25 && seconds<=4 && sourceElapsed>0 && Number.isFinite(captureFPS);
       history.push(Number.isFinite(fps)?fps:0);
