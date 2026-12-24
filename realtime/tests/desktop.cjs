@@ -30,7 +30,7 @@ const engine = process.env.ENGINE === "chromium" ? chromium : webkit;
         return send.call(this, data);
       };
     });
-    await page.goto("http://127.0.0.1:8896/");
+    await page.goto(`http://127.0.0.1:${process.env.RS_TEST_PORT || 8896}/`);
     await page.fill("#password", password);
     await page.locator("form").evaluate((el) => el.requestSubmit());
     await page.waitForFunction(

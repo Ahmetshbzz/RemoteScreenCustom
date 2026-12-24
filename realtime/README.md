@@ -126,3 +126,21 @@ Kaynak bu deneyde 60 tam kare/s üretmedi. Donanım ve yazılım hızlarının y
 ### iPhone enerji ve ses ölçümü
 
 Fiziksel iPhone'da sıcaklık ve pil tüketimi ayrıca ölçülmelidir. Aynı Wi-Fi erişim noktası, parlaklık, kalite ve telefon kılıfı ile 10 dakikalık üç deneme yapın: sabit ekran/ses kapalı, sabit ekran/ses açık ama Mac sessiz, sabit ekran/ses açık ve konuşma. Her deneme için telefonu başlangıçtaki sıcaklığa döndürün; pil yüzdesi, yüzey sıcaklığı, panelin gerçek sunum FPS'i ve video Mb/s değerini kaydedin. Son olarak mikrofon açık konuşırken Mac hoparlörünü susturup yeniden ses verin ve ilk sözcüğün kaybolmadığını, sesin tekrar geldiğini, dikte ve arka plan dönüşünün sürdüğünü kontrol edin. Ekrandaki Mb/s sayacı yalnızca video; 48 kHz mono 16 bit aktif ses yükü yaklaşık 0,768 Mb/s, WebSocket ek yükü hariçtir. Yalıtılmış PCM testi tamponun son ve ilk ses örneğini doğrular; fiziksel iPhone ölçümü yerine geçmez.
+
+
+### Yalıtılmış uçtan uca regresyon
+
+Bu kontrol ekranı, gerçek klavyeyi, sistem sesini veya mikrofonu kullanmaz. VideoToolbox ile sabit sentetik piksel kodlanır; gerçek Rust sunucusu rastgele bir loopback portunda geçici hesap ve sahte yerel yardımcılarla çalıştırılır. Playwright WebKit ve Chromium kurulu olmalıdır. Gerekirse `NODE_PATH`, `WEBKIT_PATH` ve `CHROMIUM_PATH` ile kurulu Playwright yollarını seçin.
+
+```sh
+npm --prefix realtime run build
+cargo build --release --locked
+swiftc -O -parse-as-library -D CADENCE_TEST realtime/*.swift realtime/tests/SyntheticFrame.swift -o target/synthetic-frame
+./target/synthetic-frame > target/synthetic.packet
+python3 realtime/tests/isolated_panel.py
+python3 realtime/tests/watchdog_test.py
+swiftc -O -parse-as-library -D CADENCE_TEST realtime/*.swift realtime/tests/InputTest.swift -o target/input-test
+./target/input-test
+```
+
+Gerçek HTTP ve WebSocket oturumu, bozuk girdi sonrası çalışan bağlantı, açık izin kaybı mesajı, iki ses yönünün PCM verileri, fare/klavye/tam ekran ve mobil yerleşim, Safari mikrofon izinleri ve gerçek (sesi sıfıra indirilmiş) AudioWorklet uyku/uyanma akışı doğrulanır. Sahte yardımcı ile gönderilen izin kaybı fiziksel macOS izin değişikliği değildir. Fiziksel iPhone gecikmesi, sıcaklığı ve Safari'nin gerçek mikrofon izinleri ayrıca doğrulanmalıdır.
