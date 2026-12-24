@@ -265,7 +265,7 @@ export function bindSurface() {
     let lastReply = performance.now();
     let wsOnly = false,
       rtcReady = false;
-    let frameDeadline, refreshTimer;
+    let frameDeadline, refreshTimer, permissionPending = false;
     function awaitFrame(ms) {
       frameWait.hidden = false;
       clearTimeout(frameDeadline);
@@ -273,7 +273,7 @@ export function bindSurface() {
       refreshTimer = setTimeout(() => {
         if (!closed && !suspended && !frameWait.hidden) signal({ idr: true });
       }, 1200);
-      frameDeadline = setTimeout(() => fail("Görüntü alınamadı", true), ms);
+      frameDeadline = setTimeout(() => fail("Görüntü alınamadı", true), permissionPending ? Math.max(ms, 35000) : ms);
     }
     awaitFrame(15000);
     let channel,
@@ -427,6 +427,7 @@ export function bindSurface() {
     function presented(display) {
       if (closed || suspended || document.hidden) return;
       if (!frameWait.hidden) {
+        permissionPending = false;
         frameWait.hidden = true;
         window.dispatchEvent(new Event("remote-ready"));
         clearTimeout(refreshTimer);
@@ -531,10 +532,13 @@ export function bindSurface() {
       frames = 0;
       bytes = 0;
       previous.bytes = previous.frames = 0;
-      if (!globalThis.VideoDecoder)
+      if (!globalThis.VideoDecoder) {
+        // Bekleyen macOS izni, TURN/codec hatası olarak gösterilmemeli.
+        if (permissionPending) return;
         return fail(
           "WebRTC bağlantısı kurulamadı. TURN ayarlarını kontrol et.",
         );
+      }
       startPreview();
     }
     function stopPreview() {
@@ -695,6 +699,7 @@ export function bindSurface() {
       if (m.error)
         return fail(m.error, String(m.error).includes("Yakalama durdu"));
       if (m.permissionPending === true && !frames) {
+        permissionPending = true;
         report({status:"Mac izinleri kontrol ediliyor…"});
         awaitFrame(35000);
         return;
@@ -851,7 +856,7 @@ export function bindSurface() {
         report({
           status: frames
             ? (video ? "WS" : "RTC") + " · " + Math.round(fps) + " fps"
-            : "Bağlanıyor…",
+            : permissionPending ? "Mac izinleri kontrol ediliyor…" : "Bağlanıyor…",
           history: [...history],
           codec:
             (video ? "WebSocket" : "WebRTC") +

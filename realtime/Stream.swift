@@ -260,6 +260,8 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
 @main struct Main {
   static func main() async {
     do { try await run() } catch {
+      if !CGPreflightScreenCaptureAccess() ||
+          (!CommandLine.arguments.contains("--bench") && !AXIsProcessTrusted()) { exit(2) }
       fputs("Capture configuration failed\n", stderr)
       exit(3)
     }
