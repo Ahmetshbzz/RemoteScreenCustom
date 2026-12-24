@@ -85,3 +85,17 @@ test("idle speaker stays asleep on quiet heartbeats and unrelated taps", async (
   power.silence(); power.drained({drained:3}); power.packet(pcm(1));
   assert.deepEqual([suspended,resumed],[1,1]);
 });
+test("first Safari gesture can unlock audio even while the initial signal is quiet", async () => {
+  let resumed=0, suspended=0;
+  const context={state:"suspended",async resume(){resumed++;this.state="running";},
+    async suspend(){suspended++;this.state="suspended";}};
+  const power=speakerPower(context,{postMessage(){}},()=>true);
+  power.silence();
+  power.resume({type:"pointerdown"});
+  await tick();
+  assert.equal(resumed,1);
+  power.drained({drained:1});
+  await tick();
+  power.resume({type:"pointerdown"});
+  assert.deepEqual([resumed,suspended],[1,1]);
+});

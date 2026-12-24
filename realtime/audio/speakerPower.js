@@ -2,14 +2,22 @@
 // Mikrofonun ayrı AudioContext'ine dokunmaz.
 export function speakerPower(context, port, current) {
   let quiet = false, token = 0, pending, suspending, retryAt = 0;
+  let hasRun = context.state === "running";
   function resume(event, force = false) {
-    if (!current() || quiet || suspending || context.state === "running") return;
+    if (!current() || suspending) return;
+    if (context.state === "running") { hasRun = true; return; }
+    // İlk Safari dokunuşu sessizlik sırasında da izin kilidini açabilmeli.
+    // Daha önce çalmış bir bağlamı sessizken gereksiz uyandırma.
+    if (quiet && !(event && !hasRun)) return;
     if (!event && (pending || (!force && performance.now() < retryAt))) return;
     retryAt = performance.now() + 1500;
     let request;
     try { request = context.resume(); } catch { return; }
     pending = request;
-    const finish = () => { if (pending === request) pending = null; };
+    const finish = () => {
+      if (context.state === "running") hasRun = true;
+      if (pending === request) pending = null;
+    };
     request.then(finish, finish);
   }
   function silence() {
