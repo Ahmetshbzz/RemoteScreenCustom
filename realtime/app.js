@@ -1,4 +1,5 @@
 import { desktopKey, desktopMotion } from "./desktop.js";
+import { AdaptiveQuality, RelativeDelay, positiveDelta } from "./adaptive.js";
 export async function post(path, data, signal) {
   const res = await fetch("/api/" + path, {
     method: "POST",
@@ -296,43 +297,39 @@ export function bindSurface() {
       probe,
       armed = false,
       submitted = new Map();
-    let budget = 100,
-      hevcActive = false,
-      hevcTimer;
-    function setBudget(value) {
-      const next = clamp(value, 45, 100);
-      if (budget === next) return;
-      budget = next;
-      signal({ budget });
+    const adaptive = new AdaptiveQuality();
+    const relativeDelay = new RelativeDelay();
+    let queueLag, lastArrival, jitterMs, decoderInfo, trackId, pairId;
+    let hevcActive = false, hevcTimer;
+    let previous = { time: performance.now(), frames, bytes, drops };
+    let sentLevel=5, sentBudget=100;
+    function applyQuality(change) {
+      if (!change) return;
+      // An upward resize must carry the lower budget into encoder creation.
+      if (change.budget != null && change.budget !== sentBudget) {
+        sentBudget=change.budget;
+        signal({budget:sentBudget});
+      }
+      if (change.level != null && change.level !== sentLevel) {
+        sentLevel=change.level;
+        signal({level:sentLevel});
+      }
     }
-    let previous = { time: performance.now(), frames, bytes, drops },
-      level = 5,
-      good = 0,
-      bad = 0,
-      qualityHold = 0;
-    function setLevel(next) {
-      next = Math.max(0, Math.min(5, next));
-      if (next === level) return;
-      level = next;
-      signal({ level });
-      good = bad = 0;
-      // Rebuilding the encoder briefly stalls frames. Do not treat that as congestion.
-      qualityHold = performance.now() + 3000;
+    function resetEvidence() {
+      adaptive.resetEvidence();
+      relativeDelay.reset();
+      queueLag=lastArrival=jitterMs=mediaRTT=decoderInfo=trackId=pairId=undefined;
+      previous={time:performance.now(),frames,bytes,drops};
+      stalls=0;
     }
     requestSharp = () => {
-      // Zoom must not force an encoder rebuild on each pinch event.
-      if (
-        $("quality")?.value === "auto" &&
-        !bad &&
-        good >= 2 &&
-        level < 5 &&
-        performance.now() >= qualityHold
-      )
-        setLevel(level + 1);
+      if ($("quality")?.value === "auto")
+        applyQuality(adaptive.sharp(performance.now()));
     };
     function signal(data) {
-      if (control.readyState === 1 && !closed)
-        control.send(JSON.stringify(data));
+      if (control.readyState !== 1 || closed) return false;
+      try { control.send(JSON.stringify(data)); return true; }
+      catch { fail("Bağlantı kesildi. Yeniden bağlan.", true); return false; }
     }
     function close() {
       if (closed) return;
@@ -455,8 +452,10 @@ export function bindSurface() {
       if (!rtcReady) {
         rtcReady = true;
         stopPreview();
-        bytes = previous.bytes = 0;
+        bytes = 0;
+        drops = 0;
         decode = undefined;
+        resetEvidence();
       }
       dimensions(player.videoWidth, player.videoHeight);
       presented(meta.expectedDisplayTime ?? now);
@@ -523,6 +522,7 @@ export function bindSurface() {
       clearTimeout(timeout);
       wsOnly = true;
       route = control;
+      resetEvidence();
       signal({ fallback: true });
       tryHEVC();
       pc?.close();
@@ -531,7 +531,8 @@ export function bindSurface() {
       awaitFrame(8000);
       frames = 0;
       bytes = 0;
-      previous.bytes = previous.frames = 0;
+      drops = 0;
+      resetEvidence();
       if (!globalThis.VideoDecoder) {
         // Bekleyen macOS izni, TURN/codec hatası olarak gösterilmemeli.
         if (permissionPending) return;
@@ -558,10 +559,11 @@ export function bindSurface() {
     quality.onchange = () => {
       clearTimeout(qualityTimer);
       qualityTimer = setTimeout(() => {
-        level = quality.value === "auto" ? 5 : Number(quality.value);
-        signal({ level });
-        setBudget(100);
-        good = bad = 0;
+        if (quality.value === "auto") {
+          adaptive.resetEvidence();
+        } else {
+          applyQuality(adaptive.manual(Number(quality.value),performance.now()));
+        }
       }, 300);
     };
     control.onopen = () => {
@@ -635,6 +637,8 @@ export function bindSurface() {
         bytes += data.length;
         pts += lastPTS === undefined ? 1 : (t - lastPTS) >>> 0;
         lastPTS = t;
+        lastArrival=performance.now();
+        queueLag=relativeDelay.observe(lastArrival,pts/1000);
         const flags = header.getUint32(8);
         const key = Boolean(flags & 4),
           hevc = Boolean(flags & 2);
@@ -772,47 +776,63 @@ export function bindSurface() {
         player.play().catch(() => {});
     }
     const fmt = (v) => (Number.isFinite(v) ? v.toFixed(1) : "—");
+    let sampling=false;
     async function sample() {
-      if (closed || suspended) return;
-      if (performance.now() - lastReply > 10000)
-        return fail("Bağlantı zaman aşımına uğradı", true);
-      if (control.readyState !== 1) return;
-      signal({ ping: performance.now() });
-      let total, count, lost;
-      if (pc && !video) {
-        const report = await pc.getStats();
-        if (closed || video) return;
+      let total, count, lost, received, emitted, jitterTotal;
+      if (pc && !video && !wsOnly) {
+        const peer=pc;
+        const report=await peer.getStats();
+        if (closed || suspended || video || wsOnly || pc!==peer) return;
+        let inbound, selected;
         report.forEach((s) => {
-          if (s.type === "inbound-rtp" && s.kind === "video") {
-            bytes = s.bytesReceived;
-            drops = s.framesDropped ?? 0;
-            total = s.totalDecodeTime;
-            count = s.framesDecoded;
-            lost = s.packetsLost;
-            decode =
-              ((total - previous.total) * 1000) / (count - previous.count);
-          }
-          if (
-            s.type === "candidate-pair" &&
-            s.nominated &&
-            s.state === "succeeded"
-          )
-            mediaRTT = s.currentRoundTripTime * 1000;
+          if (s.type==="inbound-rtp" && (s.kind==="video" || s.mediaType==="video") &&
+              (!inbound || (s.bytesReceived??0)>(inbound.bytesReceived??0))) inbound=s;
+          if (s.type==="candidate-pair" && s.nominated && s.state==="succeeded") selected=s;
         });
+        if (inbound) {
+          if (trackId!==undefined && trackId!==inbound.id) resetEvidence();
+          trackId=inbound.id;
+          bytes=inbound.bytesReceived??0;
+          drops=inbound.framesDropped??0;
+          total=inbound.totalDecodeTime;
+          count=inbound.framesDecoded;
+          lost=inbound.packetsLost;
+          received=inbound.packetsReceived;
+          emitted=inbound.jitterBufferEmittedCount;
+          jitterTotal=inbound.jitterBufferDelay;
+          const decoded=positiveDelta(count,previous.count);
+          decode=decoded>0?positiveDelta(total,previous.total)*1000/decoded:undefined;
+          const emittedDelta=positiveDelta(emitted,previous.emitted);
+          jitterMs=emittedDelta>0?positiveDelta(jitterTotal,previous.jitterTotal)*1000/emittedDelta:undefined;
+          decoderInfo=typeof inbound.powerEfficientDecoder==="boolean"
+            ? (inbound.powerEfficientDecoder?"Verimli çözücü bildiriliyor":"Verimli çözücü bildirilmiyor")
+            : (typeof inbound.decoderImplementation==="string"?inbound.decoderImplementation.slice(0,80):undefined);
+        } else {
+          decode=jitterMs=decoderInfo=undefined;
+        }
+        if (selected) {
+          if (pairId!==undefined && pairId!==selected.id) adaptive.resetEvidence();
+          pairId=selected.id;
+          mediaRTT=Number.isFinite(selected.currentRoundTripTime)?selected.currentRoundTripTime*1000:undefined;
+        } else mediaRTT=undefined;
       }
-      const time = performance.now(),
-        seconds = (time - previous.time) / 1000;
-      const fps = (frames - previous.frames) / seconds,
-        mbps = ((bytes - previous.bytes) * 8) / seconds / 1e6;
-      const captureFPS =
-        ((stats?.seq - previous.seq) * 1000) /
-        (stats?.time - previous.sourceTime);
-      history.push(fps);
+      const time=performance.now(),seconds=(time-previous.time)/1000;
+      if(seconds<=0)return;
+      const fps=positiveDelta(frames,previous.frames)/seconds;
+      const mbps=positiveDelta(bytes,previous.bytes)*8/seconds/1e6;
+      const sourceElapsed=positiveDelta(stats?.time,previous.sourceTime);
+      const captureFPS=sourceElapsed>0?positiveDelta(stats?.seq,previous.seq)*1000/sourceElapsed:undefined;
+      const dropDelta=positiveDelta(drops,previous.drops);
+      const lostDelta=positiveDelta(lost,previous.lost);
+      const receivedDelta=positiveDelta(received,previous.received);
+      const lossRatio=lostDelta+receivedDelta>0?lostDelta/(lostDelta+receivedDelta):undefined;
+      const queueMs=video && time-lastArrival<2000
+        ? Math.max(queueLag??0,submitted.size?time-submitted.values().next().value:0)
+        :undefined;
+      const fresh=seconds>=.25 && seconds<=4 && sourceElapsed>0 && Number.isFinite(captureFPS);
+      history.push(Number.isFinite(fps)?fps:0);
       if (history.length > 60) history.shift();
-      if (stats && frames && !document.hidden) {
-        // Idle video intentionally runs at 4 fps. A healthy idle stream
-        // presents frames; if the source advances but the phone never presents,
-        // retain the same bounded recovery even at the lower rate.
+      if (stats && frames && !document.hidden && fresh) {
         stalls = videoStallCount(stalls, captureFPS, fps);
         if (stalls === 2) signal({ idr: true });
         if (stalls >= 4) {
@@ -821,37 +841,14 @@ export function bindSurface() {
           else fallback();
           return;
         }
-        // Zooming and encoder restarts drop presented frames on the phone
-        // even when the stream itself is fine. Only real delay, loss, or
-        // decoder drops should lower quality, and recovery should not wait
-        // through a long streak of perfect seconds.
-        const congested =
-          (video ? rtt : (mediaRTT ?? rtt)) > 220 ||
-          drops - previous.drops > 3 ||
-          lost - previous.lost > 8;
-        bad = congested ? bad + 1 : 0;
-        good = !congested && fps > 8 ? good + 1 : 0;
-        if ($("quality").value === "auto" && performance.now() >= qualityHold) {
-          // Preserve text resolution on short network dips. Adjust bitrate
-          // in place first; resize only after sustained congestion.
-          if (bad >= 2 && budget > 55) setBudget(Math.max(55, budget - 15));
-          else if (bad >= 5 && level > 0) setLevel(level - 1);
-          else if (good >= 2 && budget < 100) setBudget(budget + 10);
-          else if (good >= (zoomScale > 1 ? 3 : 5) && level < 5)
-            setLevel(level + 1);
+        if ($("quality").value==="auto") {
+          applyQuality(adaptive.observe({fresh,rtt:video?rtt:(mediaRTT??rtt),fps,
+            sourceFps:captureFPS,idle:stats.idle,queueMs,jitterMs,lost:lostDelta,
+            lossRatio,drops:dropDelta},time));
         }
       }
-      previous = {
-        time,
-        frames,
-        bytes,
-        drops,
-        total,
-        count,
-        lost,
-        seq: stats?.seq,
-        sourceTime: stats?.time,
-      };
+      previous={time,frames,bytes,drops,total,count,lost,received,emitted,jitterTotal,
+        seq:stats?.seq,sourceTime:stats?.time};
       if (!closed)
         report({
           status: frames
@@ -860,14 +857,16 @@ export function bindSurface() {
           history: [...history],
           codec:
             (video ? "WebSocket" : "WebRTC") +
-            (video && hevcActive ? " · HEVC / H.265" : " · H.264") +
-            (stats ? (stats.hw ? " HW" : " SW") : ""),
+            (video && hevcActive ? " · HEVC / H.265" : " · H.264"),
           resolution:
             (screenBox.naturalWidth || 0) +
             "×" +
             (screenBox.naturalHeight || 0),
           rows: [
-            ["Bit hızı hedefi", "%" + budget],
+            ["Bit hızı hedefi", "%" + adaptive.budget],
+            ["Mac kodlayıcı",stats? (stats.hw?"Donanım":"Yazılım"):"—"],
+            ["Telefon çözücü", video ? "WebCodecs (tercih; donanım doğrulanmadı)" : decoderInfo??"RTC · bilinmiyor"],
+            ["Ek video kuyruğu / jitter",fmt(queueMs)+" / "+fmt(jitterMs)+" ms"],
             ["Akış", stats?.idle == null ? "—" : stats.idle ? "Durgun · 4 FPS hedefi" : "Hareket · 60 FPS hedefi"],
             [
               "Giriş",
@@ -893,10 +892,16 @@ export function bindSurface() {
           ],
         });
     }
-    const timer = setInterval(
-      () => sample().catch(() => feedback("Ölçüm alınamadı")),
-      1000,
-    );
+    const timer=setInterval(()=>{
+      if(closed||suspended)return;
+      if(performance.now()-lastReply>10000)return fail("Bağlantı zaman aşımına uğradı",true);
+      if(control.readyState!==1)return;
+      // Slow getStats must not accumulate promises or stop control keepalives.
+      signal({ping:performance.now()});
+      if(sampling)return;
+      sampling=true;
+      sample().catch(()=>{if(!closed)feedback("Ölçüm alınamadı");}).finally(()=>{sampling=false;});
+    },1000);
     let watchdog,
       suspended = false;
     function suspend() {
@@ -906,6 +911,7 @@ export function bindSurface() {
       // Pausing or suspending here would freeze that window.
       if (pictureInPictureOpen()) return true;
       suspended = true;
+      resetEvidence();
       trustedTap = -Infinity;
       clearTimeout(refreshTimer);
       clearTimeout(hevcTimer);
@@ -930,6 +936,7 @@ export function bindSurface() {
         sessionStorage.removeItem(viewKey);
       } catch {}
       suspended = false;
+      resetEvidence();
       awaitFrame(3500);
       lastReply = performance.now();
       signal({ suspend: false });

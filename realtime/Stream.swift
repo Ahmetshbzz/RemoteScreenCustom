@@ -83,9 +83,11 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
   var budget = 100
   var nominalRate = 0
   func adjustBudget(_ percent: Int) {
-    guard let session, (45...100).contains(percent) else { return }
-    if VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AverageBitRate,
-      value: (nominalRate * percent / 100) as CFNumber) == noErr { budget = percent }
+    queue.sync {
+      guard let session, (45...100).contains(percent) else { return }
+      if VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AverageBitRate,
+        value: (nominalRate * percent / 100) as CFNumber) == noErr { budget = percent }
+    }
   }
   var drops = 0
   var latest: CMSampleBuffer?
