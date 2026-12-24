@@ -41,4 +41,4 @@ Benzersiz bir parola oluşturun ve aynı Mac’te [yerel paneli](http://127.0.0.
 
 Yalnızca kontrol etmeye yetkili olduğunuz cihazlarda kullanın. Oturum sahibi Mac’i kontrol edebilir ve pano metnini okuyabilir.
 
-[Kurulum ve ölçüm rehberi](realtime/README.md) · [Eski yerel deneyler](LEGACY.md) · [MIT lisansı](LICENSE)
+[Kurulum ve ölçüm rehberi](realtime/README.md) · [MIT lisansı](LICENSE)
