@@ -249,15 +249,22 @@ export function bindSurface() {
     $("text").blur();
     resetTextBuffer();
   }
+  function forgetView() {
+    try { sessionStorage.removeItem(viewKey); } catch {}
+  }
   function open(report, fail, hideMetrics) {
-    live = connect(report, fail, hideMetrics);
-    const dispose = () => {
-      live.close();
-      live = null;
-      reset();
+    const current=connect(report, fail, hideMetrics);
+    live=current;
+    const dispose = (preserveView=false) => {
+      if(live===current){
+        if(preserveView&&screenBox.naturalWidth)rememberView();
+        if(!preserveView)forgetView();
+      }
+      current.close();
+      if(live===current){live=null;reset();}
     };
-    dispose.suspend = live.suspend;
-    dispose.wake = live.wake;
+    dispose.suspend = current.suspend;
+    dispose.wake = current.wake;
     return dispose;
   }
   function connect(report, onError, hideMetrics) {
@@ -278,6 +285,7 @@ export function bindSurface() {
       frameDeadline = setTimeout(() => fail("Görüntü alınamadı", true), permissionPending ? Math.max(ms, 35000) : ms);
     }
     awaitFrame(15000);
+    let cancelGather=()=>{};
     let channel,
       route,
       pc,
@@ -345,6 +353,7 @@ export function bindSurface() {
       clearTimeout(hevcTimer);
       clearTimeout(watchdog);
       clearTimeout(timeout);
+      cancelGather();
       control.close();
       clearTimeout(frameDeadline);
       clearTimeout(refreshTimer);
@@ -466,7 +475,7 @@ export function bindSurface() {
     }
     async function start(ice) {
       timeout = setTimeout(fallback, 12000);
-      pc = new RTCPeerConnection({ iceServers: ice });
+      const peer=pc = new RTCPeerConnection({ iceServers: ice });
       channel = pc.createDataChannel("input", { ordered: true });
       channel.onclose = () => {
         if (route === channel && !wsOnly && !closed) {
@@ -495,15 +504,25 @@ export function bindSurface() {
       pc.onconnectionstatechange = () => {
         if (pc.connectionState === "failed") fallback();
       };
-      await pc.setLocalDescription(await pc.createOffer());
-      if (pc.iceGatheringState !== "complete")
+      await peer.setLocalDescription(await peer.createOffer());
+      if(closed||wsOnly)return;
+      if (peer.iceGatheringState !== "complete")
         await new Promise((resolve) => {
-          pc.onicegatheringstatechange = () => {
-            if (pc.iceGatheringState === "complete") resolve();
+          let timer;
+          const finish=()=>{
+            clearTimeout(timer);
+            peer.onicegatheringstatechange=null;
+            cancelGather=()=>{};
+            resolve();
           };
-          setTimeout(resolve, 3500);
+          cancelGather=finish;
+          peer.onicegatheringstatechange=()=>{
+            if(peer.iceGatheringState==="complete")finish();
+          };
+          timer=setTimeout(finish,3500);
+          if(peer.iceGatheringState==="complete")finish();
         });
-      if (!wsOnly && !closed) signal({ offer: pc.localDescription });
+      if (!wsOnly && !closed && pc===peer) signal({ offer: peer.localDescription });
     }
     async function tryHEVC() {
       if (hevcFailed || !globalThis.VideoDecoder?.isConfigSupported) return;
@@ -523,6 +542,7 @@ export function bindSurface() {
     function fallback() {
       if (wsOnly || closed) return;
       clearTimeout(timeout);
+      cancelGather();
       wsOnly = true;
       route = control;
       resetEvidence();
@@ -2153,6 +2173,7 @@ export function bindSurface() {
   return {
     open,
     prefs,
+    forgetView,
     preference,
     shortcut,
     typeText,

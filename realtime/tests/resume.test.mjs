@@ -211,3 +211,61 @@ test("lower-rate idle media still detects a stalled decoder without reacting to 
   assert.equal(videoStallCount(stalls, 0, 0), 0);
   assert.equal(videoStallCount(stalls, NaN, 0), 0);
 });
+
+test("synchronous transport failure disposes the superseded open; transient retry preserves view",async()=>{
+  globalThis.window=new EventTarget();
+  globalThis.document=Object.assign(new EventTarget(),{body:{classList:{add(){}}},hidden:false});
+  globalThis.fetch=async()=>({ok:true,status:200});
+  const flags=[];let opens=0;
+  const stop=followSession({
+    open(report,fail){
+      if(++opens===1)fail("failed immediately",true);
+      return preserve=>flags.push(preserve);
+    },
+    report(){},dismiss(){},end(){assert.fail();}
+  });
+  try {
+    window.dispatchEvent(new Event("online"));
+    await new Promise(r=>setImmediate(r));
+    assert.equal(opens,2);
+    assert.deepEqual(flags,[true]);
+  } finally {stop();}
+  assert.deepEqual(flags,[true,false]);
+});
+
+test("long active PiP return uses the same media connection even on mobile",async()=>{
+  const prior=Object.getOwnPropertyDescriptor(navigator,"maxTouchPoints");
+  Object.defineProperty(navigator,"maxTouchPoints",{value:5,configurable:true});
+  const now=Date.now;let time=now();Date.now=()=>time;
+  const video={webkitPresentationMode:"picture-in-picture",webkitSetPresentationMode(){this.webkitPresentationMode="inline";}};
+  globalThis.window=new EventTarget();
+  globalThis.document=Object.assign(new EventTarget(),{body:{classList:{add(){}}},hidden:false,getElementById:()=>video});
+  let opens=0,wakes=0,closes=0;
+  const stop=followSession({
+    open(){opens++;const dispose=()=>closes++;dispose.wake=()=>{wakes++;return true;};return dispose;},
+    report(){},dismiss(){},end(){assert.fail();}
+  });
+  try{
+    document.hidden=true;document.dispatchEvent(new Event("visibilitychange"));
+    await new Promise(r=>setTimeout(r,350));
+    time+=12000;
+    document.hidden=false;document.dispatchEvent(new Event("visibilitychange"));
+    assert.deepEqual([opens,wakes,closes],[1,1,0]);
+  } finally {stop();Date.now=now;if(prior)Object.defineProperty(navigator,"maxTouchPoints",prior);else delete navigator.maxTouchPoints;}
+});
+
+test("hidden pageshow does not create a repeating 50 ms timer",async()=>{
+  globalThis.window=new EventTarget();
+  globalThis.document=Object.assign(new EventTarget(),{body:{classList:{add(){}}},hidden:false});
+  let opens=0;
+  const stop=followSession({open(){opens++;return()=>{};},report(){},dismiss(){},end(){assert.fail();}});
+  const original=setTimeout;let shortTimers=0;
+  globalThis.setTimeout=(fn,ms,...args)=>{if(ms===50)shortTimers++;return original(fn,ms,...args);};
+  try{
+    document.hidden=true;
+    document.dispatchEvent(new Event("visibilitychange"));
+    window.dispatchEvent(new Event("pageshow"));
+    await new Promise(r=>original(r,110));
+    assert.equal(opens,1);assert.equal(shortTimers,0);
+  } finally{globalThis.setTimeout=original;stop();}
+});

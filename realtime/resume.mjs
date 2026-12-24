@@ -11,24 +11,30 @@ export function followSession({ open, report, end, dismiss }) {
   // after longer suspensions without navigating or reloading the document.
   const mobile = navigator.maxTouchPoints > 0;
   const graceMs = mobile ? 3000 : 12000;
-  let grace, hiddenAt, leftAt;
+  let grace, hiddenAt, leftAt, pipWait, pendingTimeout;
+  let pipHeld=false;
   let lastTick = Date.now();
-  function pause() {
+  function pause(preserveView=false) {
     clearTimeout(grace);
+    clearTimeout(pipWait);
+    clearTimeout(pendingTimeout);
+    pipHeld=false;
     hiddenAt = null;
     generation++;
     clearTimeout(retry);
     pending?.abort();
     pending = null;
-    dispose?.();
-    dispose = null;
+    const old=dispose;
+    dispose=null;
+    old?.(preserveView);
     dismiss();
   }
   function unavailable() {
     return stopped || away || document.hidden || navigator.onLine === false;
   }
   function reconnect() {
-    pause();
+    if(stopped)return;
+    pause(true);
     report({
       status: navigator.onLine === false ? "Çevrimdışı" : "Yeniden bağlanıyor…",
     });
@@ -46,6 +52,7 @@ export function followSession({ open, report, end, dismiss }) {
       const controller = new AbortController();
       pending = controller;
       const timeout = setTimeout(() => controller.abort(), 6000);
+      pendingTimeout=timeout;
       try {
         const response = await fetch("/api/status", {
           cache: "no-store",
@@ -64,13 +71,16 @@ export function followSession({ open, report, end, dismiss }) {
         return;
       } finally {
         clearTimeout(timeout);
-        if (pending === controller) pending = null;
+        if (pending === controller) {
+          pending = null;
+          pendingTimeout=undefined;
+        }
       }
     }
     if (id !== generation || unavailable()) return;
     document.body.classList.add("connected");
     try {
-      dispose = open(
+      const next = open(
         (data) => {
           if (id !== generation) return;
           if (data.status.includes("Bağlı")) attempts = 0;
@@ -85,6 +95,10 @@ export function followSession({ open, report, end, dismiss }) {
         },
         dismiss,
       );
+      // open() may report a synchronous failure before returning its disposer.
+      // Never retain an already superseded connection.
+      if(id!==generation || unavailable())next?.(!stopped);
+      else dispose=next;
     } catch {
       if (id === generation) reconnect();
     }
@@ -97,7 +111,6 @@ export function followSession({ open, report, end, dismiss }) {
         video.webkitPresentationMode === "picture-in-picture")
     );
   }
-  let pipWait;
   const hide = () => {
     if (away) return;
     away = true;
@@ -107,6 +120,7 @@ export function followSession({ open, report, end, dismiss }) {
     pipWait = setTimeout(() => {
       if (!away || stopped) return;
       if (pictureInPictureOpen()) {
+        pipHeld=true;
         hiddenAt = Date.now();
         return;
       }
@@ -119,25 +133,23 @@ export function followSession({ open, report, end, dismiss }) {
       if (held) {
         hiddenAt = Date.now();
         grace = setTimeout(() => {
-          if (away && !pictureInPictureOpen()) pause();
+          if (away && !pictureInPictureOpen()) pause(true);
         }, graceMs);
         return;
       }
-      pause();
+      pause(true);
       report({ status: "Yeniden bağlanıyor…" });
     }, 300);
   };
   const show = () => {
-    if (stopped) return;
+    if (stopped || document.hidden) return;
+    // Do not poll hidden tabs at 20 Hz. visibilitychange/pageshow and
+    // the existing bounded mobile heartbeat handle the real foreground return.
     clearTimeout(grace);
     clearTimeout(pipWait);
-    // pageshow can arrive before Safari clears document.hidden.
-    if (document.hidden) {
-      clearTimeout(retry);
-      retry = setTimeout(show, 50);
-      return;
-    }
     lastTick = Date.now();
+    const wasPip=pipHeld || pictureInPictureOpen();
+    pipHeld=false;
     if (document.pictureInPictureElement)
       document.exitPictureInPicture?.().catch(() => {});
     else {
@@ -145,20 +157,20 @@ export function followSession({ open, report, end, dismiss }) {
       if (video?.webkitPresentationMode === "picture-in-picture")
         video.webkitSetPresentationMode?.("inline");
     }
-    if (mobile && away && leftAt != null && lastTick - leftAt >= graceMs) {
-      pause();
+    if (!wasPip && mobile && away && leftAt != null && lastTick - leftAt >= graceMs) {
+      pause(true);
     }
     leftAt = null;
     away = false;
-    if (hiddenAt != null) {
-      const recent = Date.now() - hiddenAt < graceMs;
+    if (hiddenAt != null || wasPip) {
+      const recent = wasPip || Date.now() - hiddenAt < graceMs;
       hiddenAt = null;
       try {
         if (recent && dispose?.wake?.()) return;
       } catch {
         // A socket may close between readyState and send on iOS.
       }
-      pause();
+      pause(true);
     }
     resume();
   };
