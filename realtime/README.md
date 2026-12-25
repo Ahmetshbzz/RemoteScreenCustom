@@ -163,3 +163,7 @@ swiftc -O -parse-as-library -D CADENCE_TEST realtime/*.swift realtime/tests/Enco
 ```
 
 Ağ testinde sabit 260 ms kontrol RTT'si ve görüntüye sonradan eklenen 450 ms sıralı teslim gecikmesi tarayıcı test katmanında uygulanır; gerçek mobil ağ veya fiziksel TURN testi değildir. Sadece donanım tercihinin reddini taklit eder, gerçek tarayıcı AVC çözücüsünün varsayılan yapılandırmaya dönüp kare sunmasını denetler. Tık → renk testi gerçek kontrol taşımaları ve tarayıcı sunumu kullanır; sentetik yardımcı girişte renk değiştirir, parmak temasının başlangıcını, gerçek Mac uygulaması çizimini ve fiziksel ekran ışığını ölçmez. Uzun oturum testinde Chromium CDP ile GC sonrası JS heap, DOM düğümleri/dinleyiciler, süreç CPU süresi ve toplam RSS izlenir; RSS ortak bellek sayfalarını çift sayabilir. Bu ölçümler yalnızca yalıtılmış Mac test ortamını temsil eder, iPhone pil/ısı tasarrufu veya uzun saatler boyunca sızıntısızlık garantisi değildir.
+
+## Dosya aktarımı
+
+Panel başlığından dosya, fotoğraf veya kamera seçimiyle Mac masaüstüne orijinal dosyayı gönderin. 64 MiB/dosya, en çok 10 dosya; mevcut dosyalar korunur.

@@ -119,7 +119,13 @@ while True:
         with socket.socket() as sock:
             sock.bind(("127.0.0.1",0)); port=sock.getsockname()[1]
         env={**os.environ,"RS_TEST_PORT":str(port)}
-        server_env={"PATH":os.environ["PATH"],"RS_PORT":str(port),"RS_AUTH_FILE":str(auth)}
+        server_env={"PATH":os.environ["PATH"],"HOME":str(base),"RS_PORT":str(port),"RS_AUTH_FILE":str(auth)}
+        (base/"Desktop").mkdir()
+        if os.environ.get("RS_TEST_FILE_UPLOAD") == "1":
+            import base64
+            sample=base/"Ekran görüntüsü.png"
+            sample.write_bytes(base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jX1cAAAAASUVORK5CYII="))
+            env["RS_TEST_UPLOAD_FIXTURE"]=str(sample)
         with (base/"server.log").open("w") as log:
             server=subprocess.Popen([str(base/"bin/remote-screen")],env=server_env,stdout=log,stderr=log)
             try:
@@ -148,6 +154,11 @@ while True:
                         (base/"latency-mode").unlink(missing_ok=True)
                         (base/"long-mode").unlink(missing_ok=True)
                     subprocess.run(["node",str(ROOT/"realtime/tests"/name)],input=password+"\n",text=True,check=True,env=env,timeout=260 if name=="rtc-long.cjs" else 85)
+                    if os.environ.get("RS_TEST_FILE_UPLOAD") == "1":
+                        assert (base/"Desktop"/sample.name).read_bytes() == sample.read_bytes()
+                        assert (base/"Desktop"/"Ekran görüntüsü (2).png").read_bytes() == sample.read_bytes()
+                        assert len(list((base/"Desktop").iterdir())) == 2
+                        print("PASS original bytes, Unicode name, no overwrite, no partial files")
                     if name=="transport.cjs":
                         assert (base/"mic-check").read_text()=="960:17"
                 print("PASS selected isolated panel scenarios")

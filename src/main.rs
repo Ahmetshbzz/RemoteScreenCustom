@@ -2,6 +2,7 @@ use axum::serve::ListenerExt;
 mod clipboard;
 mod device;
 mod media;
+mod upload;
 use axum::{
     Json, Router,
     body::Body,
@@ -47,6 +48,7 @@ struct Session {
     mic: Arc<Semaphore>,
     speaker: Arc<Semaphore>,
     clipboard: Semaphore,
+    upload: Semaphore,
     refresh: tokio::sync::Notify,
     frames: watch::Sender<Option<Frame>>,
 }
@@ -63,6 +65,7 @@ impl Session {
             mic: Arc::new(Semaphore::new(1)),
             speaker: Arc::new(Semaphore::new(1)),
             clipboard: Semaphore::new(1),
+            upload: Semaphore::new(1),
             refresh: tokio::sync::Notify::new(),
             frames: watch::channel(None).0,
         }
@@ -256,12 +259,13 @@ async fn socket(
 async fn guard(State(app): State<App>, req: Request<Body>, next: Next) -> Response {
     let h = req.headers();
     let post = req.method() == "POST";
+    let required_type = if req.uri().path() == "/api/upload" { "application/octet-stream" } else { "application/json" };
     let socket = matches!(req.uri().path(), "/control" | "/video" | "/mic" | "/audio");
     if header(h, "host") != app.origin.split_once("://").unwrap().1
         || ((post || socket || h.contains_key("origin")) && header(h, "origin") != app.origin)
         || (post
             && (header(h, "x-remote-intent") != "1"
-                || header(h, "content-type") != "application/json"))
+                || header(h, "content-type") != required_type))
         || (!socket && h.contains_key("upgrade"))
     {
         return Code::FORBIDDEN.into_response();
@@ -401,6 +405,7 @@ async fn main() -> anyhow::Result<()> {
         )
         .route("/api/login", post(login))
         .route("/api/logout", post(logout))
+        .route("/api/upload", post(upload::receive))
         .route(
             "/api/clipboard",
             post(clipboard::transfer).layer(DefaultBodyLimit::max(100_000)),
@@ -547,6 +552,23 @@ mod tests {
                 assert_eq!(result.unwrap_err(), code);
             }
         }
+    }
+    #[tokio::test]
+    async fn upload_rejects_missing_session_and_unsafe_filename_before_body() {
+        use tower::ServiceExt;
+        let (app, p) = fixture();
+        let router = Router::new().route("/api/upload", post(upload::receive))
+            .layer(middleware::from_fn_with_state(app.clone(), guard)).with_state(app.clone());
+        let submit = |cookie: &str, origin: &str, name: &str| Request::builder()
+            .method("POST").uri("/api/upload").header("host", "example.invalid")
+            .header("origin", origin).header("x-remote-intent", "1")
+            .header("content-type", "application/octet-stream").header("cookie", cookie)
+            .header("x-remote-filename", name).body(Body::from("fixture")).unwrap();
+        assert_eq!(router.clone().oneshot(submit("", "https://example.invalid", "safe.png")).await.unwrap().status(), Code::UNAUTHORIZED);
+        let h=signin(&app,&p).await;
+        let cookie=header(&h,"cookie");
+        assert_eq!(router.clone().oneshot(submit(cookie,"https://foreign.invalid","safe.png")).await.unwrap().status(), Code::FORBIDDEN);
+        assert_eq!(router.oneshot(submit(cookie,"https://example.invalid","..%2Fsecret")).await.unwrap().status(), Code::BAD_REQUEST);
     }
     #[tokio::test]
     async fn rotation_expiry_and_logout() {

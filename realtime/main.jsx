@@ -1,5 +1,6 @@
 import { desktopLabels } from "./desktopLabels.js";
 import Tools from "./Tools.jsx";
+import FileTransfer from "./FileTransfer.jsx";
 import Microphone from "./audio/Microphone.jsx";
 import Speaker from "./audio/Speaker.jsx";
 import React, { useState, useLayoutEffect, useEffect, useRef } from "react";
@@ -387,6 +388,7 @@ function App() {
               surface={surface}
               closeStats={() => setMetrics(false)}
             />{" "}
+            <FileTransfer closeStats={() => setMetrics(false)} />
             <Speaker connected={connected} />
             <Microphone surface={surface} />
             <button id="logout" onClick={logout} aria-label="Çıkış">

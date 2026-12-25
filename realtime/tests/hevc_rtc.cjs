@@ -84,6 +84,20 @@ let ws;
     assert.equal(seen.width,reject?1280:low?1200:1920);
     assert.equal(seen.height,reject?800:low?750:1200);
     console.log("PASS actual Chrome codec and decode",JSON.stringify(seen));
+    if(process.env.RS_TEST_FILE_UPLOAD==="1"){
+      await evaluate(`document.querySelector('#fileTransfer').click();true`);
+      assert.equal(await evaluate(`document.querySelector('#transferCamera').getAttribute('capture')`),"environment");
+      assert.equal(await evaluate(`document.querySelector('#transferPhotos').getAttribute('accept')`),"image/*");
+      const doc=await call("DOM.getDocument");
+      const {nodeId}=await call("DOM.querySelector",{nodeId:doc.root.nodeId,selector:"#transferPhotos"});
+      assert(nodeId);
+      await call("DOM.setFileInputFiles",{nodeId,files:[process.env.RS_TEST_UPLOAD_FIXTURE]});
+      await waitFor(()=>evaluate(`document.querySelector('.transferStatus')?.textContent.includes('Masaüstüne kaydedildi')`),10000);
+      await call("DOM.setFileInputFiles",{nodeId,files:[process.env.RS_TEST_UPLOAD_FIXTURE]});
+      await waitFor(()=>evaluate(`document.querySelector('.transferStatus')?.textContent.includes('(2).png')`),10000);
+      assert.equal((await status()).connections,seen.connections);
+      console.log("PASS native file input -> authenticated upload without reconnect");
+    }
     if(adjustIdle){
       await evaluate(`const select=document.querySelector('#idleFps');select.value='10';select.dispatchEvent(new Event('change',{bubbles:true}));true`);
       await waitFor(()=>evaluate(`document.querySelector('#numbers').textContent.includes('Durgun · 10 FPS hedefi')`),10000);
