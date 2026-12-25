@@ -46,25 +46,14 @@ export function bindSurface() {
     tapID = 0,
     tappedAt = 0,
     trustedTap = -Infinity;
-  let confirmedField = null, fieldProbeSupported = false, fieldProbeID = 0;
-  const validFieldRect = r => Array.isArray(r) && r.length===5 && r.every(Number.isFinite) && [1,2].includes(r[4]) && r[2]>0 && r[3]>0;
-  function receiveFieldProbe(m) {
-    if (gesture?.fieldProbeID===m.fieldProbe && validFieldRect(m.fieldRect) && underTapPoint(m.fieldRect,gesture.point)) gesture.probedField=m.fieldRect;
-  }
   function underTapPoint([x, y, w, h], p) {
     return p.x >= x && p.x <= x + w && p.y >= y && p.y <= y + h;
   }
   function focusField(type, gesture = true) {
-    // WebKit asenkron AX yanıtından gelen focus() ile yazılım klavyesini
-    // açmayabilir. Sahte açık/yeşil durum yerine gerçek dokunuşu kullan.
-    if (!gesture && mobileKeyboard() && !keyboardOpen()) return;
     if (type === 2 && !privateMode) $("privacy").onclick();
     if (!keyboardOpen()) toggleTyping(true);
     else if (gesture && mobileKeyboard() && !softwareKeyboardVisible() && performance.now()-keyboardFocusAt>350) {
-      // DOM odaklı ama yazılım klavyesi kapalıysa yeni kullanıcı dokunuşunda tekrar aç.
-      editor.blur();
-      refocus();
-      keyboardFocusAt=performance.now();
+      editor.blur(); refocus(); keyboardFocusAt=performance.now();
     }
   }
   const player = $("player"),
@@ -274,8 +263,6 @@ export function bindSurface() {
     blockSingle = false;
     fields = [];
     trustedTap = -Infinity;
-    confirmedField = null;
-    fieldProbeSupported = false;
     cancelKeyboardClosing();
     tapID++;
     restoreZoom = undefined;
@@ -894,10 +881,6 @@ export function bindSurface() {
           );
         return;
       }
-      if (Number.isSafeInteger(m.fieldProbe)) {
-        if (!document.hidden && !suspended) receiveFieldProbe(m);
-        return;
-      }
       if (m.fields) {
         fields = m.fields;
         fieldsAt = performance.now();
@@ -909,19 +892,12 @@ export function bindSurface() {
         !document.hidden &&
         !suspended
       ) {
-        if ([1,2].includes(m.fieldType)) {
-          if (validFieldRect(m.fieldRect) && m.fieldRect[4]===m.fieldType)
-            confirmedField={rect:m.fieldRect,at:performance.now()};
-          // Geç gelen cevap SAFARI'de otomatik klavyeyi açabilecek kullanıcı hareketi değildir.
-          if (mobileKeyboard() && !keyboardOpen()) feedback("Yazı alanı hazır · tekrar dokun");
-          else focusField(m.fieldType,false);
-        }
+        focusField(m.fieldType,false);
         return;
       }
       if ([4,6,8,10].includes(m.idleFps)) idleFpsApplied = m.idleFps;
       if (m.ice) {
         idleFpsSupported = m.idleFpsSupported === true;
-        fieldProbeSupported = m.fieldProbeSupported === true;
         sendIdleFps();
         try {
           await start(m.ice);
@@ -1598,13 +1574,6 @@ export function bindSurface() {
       sentY: e.clientY,
       sentAt: -Infinity,
     };
-    // Mac'teki görünür alanı parmak kalkmadan sorgula; dokunuşu geciktirme.
-    if (fieldProbeSupported && !mouse && mode==="tap" && mobileKeyboard() && !keyboardOpen() && e.isTrusted &&
-      !(performance.now()-fieldsAt<1100 && fields.some(f=>underTapPoint(f,point)))) {
-      fieldProbeID = fieldProbeID % 2147483647 + 1;
-      gesture.fieldProbeID=fieldProbeID;
-      send({kind:"fieldProbe",probeID:fieldProbeID,...point});
-    }
     armHold(gesture);
   });
   $("screen").addEventListener("pointermove", (e) => {
@@ -1866,10 +1835,9 @@ export function bindSurface() {
           : null;
       trustedTap = tap && sent && e.isTrusted ? tappedAt : -Infinity;
       fieldChanged();
-      if (tap && sent && (g.probedField || tappedAt - fieldsAt < 1800 || confirmedField && tappedAt-confirmedField.at<4000)) {
+      if (tap && sent && tappedAt - fieldsAt < 1800) {
         const underTap = (f) => underTapPoint(f, end);
-        const currentFields = tappedAt-fieldsAt<1800 ? fields : [];
-        const button = currentFields.find((f) => f[4] >= 3 && underTap(f));
+        const button = fields.find((f) => f[4] >= 3 && underTap(f));
         if (button) {
           if (
             e.isTrusted &&
@@ -1883,8 +1851,8 @@ export function bindSurface() {
               }),
             );
         } else {
-          const match = (g.probedField && underTap(g.probedField) ? g.probedField : null) ?? currentFields.find(underTap) ?? (confirmedField && tappedAt-confirmedField.at<4000 && underTap(confirmedField.rect) ? confirmedField.rect : null);
-          if (match) focusField(match[4], e.isTrusted !== false);
+          const match = fields.find(underTap);
+          if (match) focusField(match[4]);
         }
       }
     }

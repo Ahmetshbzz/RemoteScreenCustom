@@ -665,35 +665,20 @@ sandbox.capture = captureSuccess;
 vm.runInContext("toggleTyping(false)", sandbox);
 console.log("PASS: Enter closes keyboard only after successful delivery (native, software, panel, IME, failure)");
 
-// iOS geç AX cevabı hayali açık klavye oluşturmaz; gerçek jest açar.
+// Eski canlı sürüm davranışı: geç gelen doğrulanmış alan otomatik olarak açılır.
 sandbox.navigator = {maxTouchPoints: 5};
 sandbox.innerHeight = 844;
 sandbox.visualViewport = {width:390,height:844,offsetTop:0};
 body.classList.add = key => body.classList.toggle(key,true);
 body.classList.remove = key => body.classList.toggle(key,false);
 vm.runInContext("syncVisualViewport();focusField(1,false)",sandbox);
-assert.equal(elem("typing").hidden,true);
-vm.runInContext("focusField(1,true)",sandbox);
 assert.equal(elem("typing").hidden,false);
+assert.equal(sandbox.document.activeElement,text);
 let focusCount = 0;
 text.focus = () => {focusCount++; sandbox.document.activeElement=text;};
 vm.runInContext("keyboardFocusAt=performance.now()-500;focusField(1,true)",sandbox);
 assert.equal(focusCount,1);
-// Eşleme henüz yoksa gerçek parmak basışında alan sondası; dönüşte aynı jest odaklanır.
-vm.runInContext("toggleTyping(false);fields=[];confirmedField=null;fieldProbeSupported=true",sandbox);
-sends=[];
-const down=elem("screen").listeners.pointerdown;
-down({pointerId:1,isPrimary:true,pointerType:"touch",clientX:220,clientY:175,isTrusted:true,preventDefault(){}});
-assert.equal(sends[0].kind,"fieldProbe");
-vm.runInContext(`receiveFieldProbe({fieldProbe:${sends[0].probeID+1},fieldRect:[.35,.35,.3,.3,1]})`,sandbox);
-assert.equal(vm.runInContext("gesture.probedField",sandbox),undefined);
-vm.runInContext(`receiveFieldProbe({fieldProbe:${sends[0].probeID},fieldRect:[.35,.35,.3,.3,1]})`,sandbox);
-assert.equal(elem("typing").hidden,true);
-elem("screen").listeners.pointerup({pointerId:1,clientX:220,clientY:175,isTrusted:true});
-assert.equal(elem("typing").hidden,false);
-assert.equal(sends.at(-1).kind,"tap");
-vm.runInContext("fieldProbeSupported=false",sandbox);
-console.log("PASS: field probe confirms an unknown target before trusted touch release");
+console.log("PASS: late confirmed field retains original automatic focus behavior");
 // Klavye kapanışında sonraki Safari olayı beklenmeden son düzen ve animasyon başlar.
 sandbox.visualViewport.height=450;
 sandbox.visualViewport.offsetTop=200;
@@ -727,7 +712,7 @@ assert.equal(closeAnimations,1);
 assert.equal(vm.runInContext("keyboardClosing",sandbox),null);
 elem("screen").getBoundingClientRect=oldScreenRect;
 delete elem("screen").animate;
-console.log("PASS: delayed Safari field focus, trusted retry and immediate single keyboard-close animation");
+console.log("PASS: immediate single keyboard-close animation");
 delete sandbox.navigator;
 const actions = [];
 sandbox.window = { dispatchEvent: (e) => actions.push([e.type, e.detail]) };
