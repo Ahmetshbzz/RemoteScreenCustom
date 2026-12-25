@@ -506,10 +506,10 @@ export default function Tools({ surface, closeStats }: {surface:React.RefObject<
               </label>
             ))}
             <label className="quality">
-              Kaydırma hızı
+              Kaydırma hassasiyeti
               <input
                 type="range"
-                min="0.5"
+                min="0.2"
                 max="3.5"
                 step="0.1"
                 defaultValue={surface.current?.prefs.speed}

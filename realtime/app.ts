@@ -262,15 +262,15 @@ export function bindSurface() {
   const prefs: Preferences = {
     horizontal: "spaces",
     vertical: "windows",
-    gestureVersion: 2,
-    speed: 1.8,
+    gestureVersion: 3,
+    speed: 0.8,
     natural: true,
     autoMic: false,
   };
   function preference(key:string, value:unknown, save=true) {
     if (key==="horizontal" && typeof value==="string" && ["history","spaces","scroll"].includes(value)) prefs.horizontal=value;
     else if (key==="vertical" && typeof value==="string" && ["windows","scroll"].includes(value)) prefs.vertical=value;
-    else if (key==="speed" && finite(value) && value>=0.5 && value<=3.5) prefs.speed=value;
+    else if (key==="speed" && finite(value) && value>=0.2 && value<=3.5) prefs.speed=value;
     else if (key==="natural" && typeof value==="boolean") prefs.natural=value;
     else if (key==="autoMic" && typeof value==="boolean") prefs.autoMic=value;
     else return;
@@ -288,6 +288,11 @@ export function bindSurface() {
     ) {
       delete saved.horizontal;
       delete saved.vertical;
+    }
+    // Önceki sürümün hızlı varsayılanını değiştir; özel hassasiyeti koru.
+    if ((!finite(saved.gestureVersion) || saved.gestureVersion < 3) && saved.speed === 1.8) {
+      saved.speed = prefs.speed;
+      try { localStorage.setItem("trackpad", JSON.stringify({...saved, gestureVersion:3})); } catch {}
     }
     for (const [key, val] of Object.entries(saved)) preference(key, val, false);
   } catch {}
@@ -1520,6 +1525,7 @@ export function bindSurface() {
     }
   }
   const SWIPE_THRESHOLD = 10,
+    TOUCH_SCROLL_THRESHOLD = 8,
     MOVE_INTERVAL = 1000 / 65;
   let gesture:Gesture|null = null;
   function scrollGesture(e:Cursor & {pointerId:number}, finish = false) {
@@ -1529,18 +1535,22 @@ export function bindSurface() {
     const dx = e.clientX - g.x,
       dy = e.clientY - g.y;
     if (!g.scrolling) {
-      if (g.zoom) {
-        if (Math.hypot(dx, dy) < SWIPE_THRESHOLD) return false;
-      } else if (Math.abs(dy) < SWIPE_THRESHOLD || Math.abs(dy) < Math.abs(dx))
-        return false;
-      // Lock the axis for the whole swipe, even after reaching an edge.
-      g.canPan =
-        g.zoom && $("viewport").scrollWidth > $("viewport").clientWidth;
+      // Eksen bir kez seçilir; yerel yatay görüntü taşıma eskisi gibi kalır.
+      g.canPan = g.zoom && $("viewport").scrollWidth > $("viewport").clientWidth;
       g.pan = g.canPan && Math.abs(dx) > Math.abs(dy);
+      const threshold = g.pan ? SWIPE_THRESHOLD : TOUCH_SCROLL_THRESHOLD;
+      if (g.zoom) {
+        if (Math.hypot(dx, dy) < threshold) return false;
+      } else if (Math.abs(dy) < threshold || Math.abs(dy) < Math.abs(dx))
+        return false;
+      clearHold(g);
       priorTap = null;
       g.scrolling = true;
-      g.sentX = g.x;
-      g.sentY = g.y;
+      // Dokunmayı tıklamadan ayıran ölü mesafeyi ani bir kaydırma olarak gönderme.
+      const length = Math.hypot(dx, dy);
+      const offset = g.pan ? 0 : Math.min(1, threshold / Math.max(1, length));
+      g.sentX = g.x + dx * offset;
+      g.sentY = g.y + dy * offset;
     }
     if (g.pan) {
       $("viewport").scrollLeft -= e.clientX - g.sentX;
@@ -1550,7 +1560,8 @@ export function bindSurface() {
     }
     const now = performance.now();
     if (finish || now - g.sentAt >= MOVE_INTERVAL) {
-      const speed = sensitivity();
+      // Daha büyük görüntü ölçeği aynı parmak hareketini görsel olarak büyütmesin.
+      const speed = sensitivity() / Math.max(1, zoomScale);
       const pixelsY = clamp(
         Math.round((e.clientY - g.sentY) * speed),
         -720,
