@@ -75,55 +75,90 @@ private func fieldRect(_ item: AXUIElement, _ type: Int, display: CGRect) -> [Do
   return [(rect.minX-display.minX)/display.width, (rect.minY-display.minY)/display.height,
     rect.width/display.width, rect.height/display.height, Double(type)]
 }
-// A small, bounded map lets Safari focus its editor during the user's tap.
+// Görünür pencerenin üst araç çubuğu, orta arama alanı ve alt yazma alanı.
+// Noktalar yalnız hit-test içindir, hiçbir tıklama veya içerik okuması yapılmaz.
+func fieldSamplePoints(_ rect: CGRect, _ display: CGRect) -> [CGPoint] {
+  let visible = rect.intersection(display)
+  guard !visible.isNull, visible.width >= 80, visible.height >= 80 else { return [] }
+  let xs = [0.50, 0.28, 0.72].map { visible.minX + visible.width * $0 }
+  let ys = [visible.minY + 55, visible.minY + 80,
+            visible.maxY - 55, visible.maxY - 100,
+            visible.midY, visible.midY + visible.height * 0.13]
+  return ys.flatMap { y in xs.map { CGPoint(x: $0, y: y) } }.filter { visible.contains($0) }
+}
+private func visibleFieldWindows() -> [(id: Int, pid: pid_t, rect: CGRect)] {
+  let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+  return windows.compactMap { w in
+    guard w[kCGWindowLayer as String] as? Int == 0,
+      let id = w[kCGWindowNumber as String] as? Int,
+      let pid = w[kCGWindowOwnerPID as String] as? Int32,
+      let b = w[kCGWindowBounds as String] as? [String: CGFloat],
+      let x = b["X"], let y = b["Y"], let width = b["Width"], let height = b["Height"],
+      width >= 80, height >= 80 else { return nil }
+    return (id, pid, CGRect(x:x,y:y,width:width,height:height))
+  }.prefix(4).map { $0 }
+}
+// Harita için öncelikli odak, ardından görünür pencere hit-test'leri ve erişilebilirlik ağacı.
 func watchFields() {
   DispatchQueue.global(qos: .utility).async {
+    var sampled = [(rect: [Double], at: Double)]()
+    var lastLayout = "", sampleIndex = 0
     while true {
       autoreleasepool {
         let system = AXUIElementCreateSystemWide()
-        AXUIElementSetMessagingTimeout(system, 0.04)
-        var fields = [[Double]]()
-        defer { reportEvent(["fields": fields]) }
-        guard let app = element(attribute(system, "AXFocusedApplication")),
-          let window = element(attribute(app, "AXFocusedWindow"))
-        else { return }
+        AXUIElementSetMessagingTimeout(system, 0.05)
         let display = CGDisplayBounds(CGMainDisplayID())
-        AXUIElementSetMessagingTimeout(app, 0.04)
-        let deadline = now() + 0.16
-        // Terminal ve erişilebilirliği büyük olan uygulamalarda odaktaki giriş
-        // alanı ağaç taraması zaman sınırına takılmadan önce iletilir.
-        if let focus = element(attribute(system, "AXFocusedUIElement")),
-          let role = attribute(focus, "AXRole") as? String, let type = fieldType(focus, role), type <= 2,
-          let rect = fieldRect(focus, type, display: display) {
-          fields.append(rect)
+        let windows = visibleFieldWindows()
+        let layout = windows.map { "\($0.id):\($0.rect)" }.joined(separator:"|") + "\(display)"
+        if layout != lastLayout { sampled.removeAll(); sampleIndex=0; lastLayout=layout }
+        sampled.removeAll { now()-$0.at > 2.2 }
+        var fields = [[Double]](), scanned=0, foundFocus=false, foundWindow=false
+        func add(_ r: [Double]) { if !fields.contains(r) && fields.count<32 { fields.append(r) } }
+        defer { reportEvent(["fields": fields, "fieldScan": ["visited":scanned,"focused":foundFocus,"window":foundWindow,"samples":sampled.count]]) }
+        let app = element(attribute(system, "AXFocusedApplication")) ?? windows.first.map { AXUIElementCreateApplication($0.pid) }
+        if let app { AXUIElementSetMessagingTimeout(app, 0.05) }
+        if let focus=element(attribute(system,"AXFocusedUIElement")),
+           let role=attribute(focus,"AXRole") as? String, let type=fieldType(focus,role),type<=2,
+           let entry=fieldRect(focus,type,display:display) {
+          add(entry); foundFocus=true
         }
-        var queue = [window]
-        var index = 0
-        while index < queue.count && now() < deadline && fields.count < 32 {
-          let node = queue[index]
-          index += 1
-          guard let role = attribute(node, "AXRole") as? String else { continue }
-          if let type = fieldType(node, role), let rect = bounds(node), !rect.isEmpty {
-            let center = CGPoint(x: rect.midX, y: rect.midY)
+        // Doğrudan görünen kontrolü sorgula. Ağacın dışında kalan tarayıcı adres çubuğu
+        // ve dinamik web editörleri de gerçek geometrisiyle haritaya girebilir.
+        let points = windows.flatMap { fieldSamplePoints($0.rect,display) }
+        let sampleDeadline=now()+0.12
+        var probes=0
+        while !points.isEmpty && probes<8 && now()<sampleDeadline {
+          let point=points[sampleIndex % points.count]; sampleIndex=(sampleIndex+1)%points.count; probes+=1
+          if let entry=hitField(system,at:point) {
+            sampled.removeAll { $0.rect==entry }
+            sampled.append((entry,now())); add(entry)
+          }
+        }
+        for entry in sampled { add(entry.rect) }
+        guard let app, let window=element(attribute(app,"AXFocusedWindow")) ?? (attribute(app,"AXWindows") as? [AXUIElement])?.first else { return }
+        foundWindow=true
+        let deadline=now()+0.18
+        var queue=[window], index=0
+        while index<queue.count && now()<deadline && fields.count<32 {
+          let node=queue[index]; index+=1; scanned+=1
+          guard let role=attribute(node,"AXRole") as? String else { continue }
+          if let type=fieldType(node,role), let rect=bounds(node), !rect.isEmpty {
+            let center=CGPoint(x:rect.midX,y:rect.midY)
             guard display.contains(center) else { continue }
-            if type >= 3 {
+            if type>=3 {
               var hit: AXUIElement?
-              guard rect.width <= 240, rect.height <= 100,
-                AXUIElementCopyElementAtPosition(system, Float(center.x), Float(center.y), &hit)
-                  == .success,
-                let hit, CFEqual(hit, node)
-              else { continue }
+              guard rect.width<=240, rect.height<=100,
+                AXUIElementCopyElementAtPosition(system,Float(center.x),Float(center.y),&hit) == .success,
+                let hit, CFEqual(hit,node) else { continue }
             }
-            if let entry = fieldRect(node, type, display: display), !fields.contains(entry) { fields.append(entry) }
-          } else if !["AXStaticText", "AXButton", "AXImage", "AXMenuBar", "AXScrollBar"].contains(
-            role), queue.count < 240,
-            let children = attribute(node, "AXChildren") as? [AXUIElement]
-          {
-            queue.append(contentsOf: children.prefix(240 - queue.count))
+            if let entry=fieldRect(node,type,display:display) { add(entry) }
+          } else if !["AXStaticText","AXButton","AXImage","AXMenuBar","AXScrollBar"].contains(role), queue.count<240,
+            let children=attribute(node,"AXVisibleChildren") as? [AXUIElement] ?? attribute(node,"AXChildren") as? [AXUIElement] {
+            queue.append(contentsOf:children.prefix(240-queue.count))
           }
         }
       }
-      Thread.sleep(forTimeInterval: 0.35)
+      Thread.sleep(forTimeInterval: 0.25)
     }
   }
 }

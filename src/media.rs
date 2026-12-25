@@ -570,6 +570,7 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
     let mut count = 0;
     let mut last_level = Instant::now() - Duration::from_secs(5);
     let mut last_field_probe = Instant::now() - Duration::from_secs(1);
+    let mut last_map_log = Instant::now() - Duration::from_secs(5);
     let mut heartbeat = Instant::now();
     let mut timer = tokio::time::interval(Duration::from_millis(250));
     loop {
@@ -597,6 +598,10 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
                         reject_input(&mut ws).await?;
                     } else if !paused.load(std::sync::atomic::Ordering::Relaxed)
                         && (value["fields"].is_array() || value["fieldTap"].is_number() || value["fieldProbe"].is_number() || value["clipboard"].is_i64() || value["dictation"].is_boolean()) {
+                        if let Some(fields) = value["fields"].as_array() && last_map_log.elapsed() >= Duration::from_secs(5) {
+                            last_map_log = Instant::now();
+                            eprintln!("[field-map] count={} visited={} focused={} window={} samples={}", fields.len(), value["fieldScan"]["visited"], value["fieldScan"]["focused"], value["fieldScan"]["window"], value["fieldScan"]["samples"]);
+                        }
                         send(&mut ws,value).await?;
                     }
                 }
