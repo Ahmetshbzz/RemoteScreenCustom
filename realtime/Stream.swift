@@ -373,6 +373,13 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
         }
         continue
       }
+      if line.hasPrefix("idle-fps:"), let value = Int(line.dropFirst(9)) {
+        // Ritmi yakalama kuyruğunda değiştir; kodlayıcı ve RTC oturumu aynı kalır.
+        capture.queue.async {
+          if capture.cadence.setIdleFPS(value) { reportEvent(["idleFps": value]) }
+        }
+        continue
+      }
       if line.hasPrefix("budget:"), let value = Int(line.dropFirst(7)) {
         capture.adjustBudget(value)
         continue

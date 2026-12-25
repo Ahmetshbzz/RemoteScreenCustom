@@ -12,6 +12,7 @@ assert(/^[a-f0-9]{40}$/.test(password));
 const low=process.env.RS_TEST_HEVC_LEVEL93==="1";
 const reject=process.env.RS_TEST_HEVC_REJECT==="1";
 const switchCodec=process.env.RS_TEST_CODEC_SWITCH==="1";
+const adjustIdle=process.env.RS_TEST_IDLE_FPS==="1";
 const profile=fs.mkdtempSync(path.join(os.tmpdir(),"rs-hevc-chrome-"));
 const chrome=spawn(process.env.CHROMIUM_PATH||"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",[
   "--headless","--disable-background-networking","--no-first-run","--no-default-browser-check",
@@ -83,6 +84,17 @@ let ws;
     assert.equal(seen.width,reject?1280:low?1200:1920);
     assert.equal(seen.height,reject?800:low?750:1200);
     console.log("PASS actual Chrome codec and decode",JSON.stringify(seen));
+    if(adjustIdle){
+      await evaluate(`const select=document.querySelector('#idleFps');select.value='10';select.dispatchEvent(new Event('change',{bubbles:true}));true`);
+      await waitFor(()=>evaluate(`document.querySelector('#numbers').textContent.includes('Durgun · 10 FPS hedefi')`),10000);
+      assert.equal(await evaluate(`localStorage.getItem('rs-stream-idleFps')`),"10");
+      const same=await status();
+      assert.equal(same.connections,seen.connections);
+      assert.equal(same.mime.toLowerCase(),wanted);
+      await evaluate(`document.querySelector('#idleFps').value='4';document.querySelector('#idleFps').dispatchEvent(new Event('change',{bubbles:true}));true`);
+      await waitFor(()=>evaluate(`document.querySelector('#numbers').textContent.includes('Durgun · 4 FPS hedefi')`),10000);
+      console.log("PASS 10 and 4 FPS controls acknowledged without RTC reconnect");
+    }
     if(switchCodec){
       await evaluate(`document.querySelector('#metrics').hidden=false; const c=document.querySelector('#codec'); c.value='h264'; c.dispatchEvent(new Event('change',{bubbles:true})); true`);
       const avc=await waitFor(async()=>{let x=await status();return x?.mime?.toLowerCase()==="video/h264"&&x.decoded>0&&x.width===1920&&x.height===1200&&x.status?.startsWith("RTC")&&x;},40000);

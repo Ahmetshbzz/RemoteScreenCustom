@@ -44,14 +44,20 @@ tap=threading.Event()
 color=0
 hevc_frame=bytearray((root/"synthetic-hevc.packet").read_bytes()) if (root/"synthetic-hevc.packet").exists() else None
 hevc_enabled=False
+idle_fps=4
 print('event:{"permissionPending":true}',file=sys.stderr,flush=True)
 def control():
-    global hevc_enabled
+    global hevc_enabled,idle_fps
     for line in sys.stdin:
         if line.strip() in ("hevc", "hevc:93"):
             hevc_enabled=hevc_frame is not None and not (root/"reject-hevc").exists()
             if not hevc_enabled: print('event:{"codecUnavailable":"h265"}',file=sys.stderr,flush=True)
         elif line.strip()=="avc": hevc_enabled=False
+        elif line.strip().startswith("idle-fps:"):
+            rate=int(line.strip().split(":",1)[1])
+            if rate in (4,6,8,10):
+                idle_fps=rate
+                print('event:'+json.dumps({"idleFps":rate}),file=sys.stderr,flush=True)
         elif line.startswith("{"):
             v=json.loads(line)
             if latency_mode and v.get("kind")=="tap":tap.set()
@@ -78,7 +84,7 @@ for i in range(15000 if long_mode else 1000):
         sys.stdout.buffer.flush()
     except BrokenPipeError:
         break
-    next_at+=1/60 if moving else .25
+    next_at+=1/60 if moving else 1/idle_fps
     wait=max(0,next_at-time.monotonic())
     if latency_mode:
         if tap.wait(wait):next_at=time.monotonic()

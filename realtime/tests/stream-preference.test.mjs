@@ -5,6 +5,10 @@ test("codec and resolution preferences persist independently, invalid values def
   const stored = new Map();
   globalThis.localStorage = {getItem: key => stored.get(key), setItem: (key, value) => stored.set(key, value)};
   assert.equal(readStreamPreference("codec"), "h264");
+  assert.equal(readStreamPreference("idleFps"), "4");
+  saveStreamPreference("idleFps", "8");
+  assert.equal(readStreamPreference("idleFps"), "8");
+  assert.equal(streamPreference("idleFps", "99"), "4");
   saveStreamPreference("codec", "h264");
   saveStreamPreference("quality", "5");
   assert.equal(readStreamPreference("codec"), "h264");

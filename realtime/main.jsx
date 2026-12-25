@@ -168,6 +168,12 @@ function Performance({ data, visible, dismiss }) {
           <option value="0">768×480</option>
         </select>
       </label>
+      <label className="quality" style={{display: data?.idleFpsSupported ? undefined : "none"}}>
+        Durgun FPS
+        <select id="idleFps" defaultValue={readStreamPreference("idleFps")} onChange={event => saveStreamPreference("idleFps", event.target.value)}>
+          {[4,6,8,10].map(fps => <option key={fps} value={fps}>{fps} FPS</option>)}
+        </select>
+      </label>
       <div id="numbers">
         {data?.rows?.map(([key, value]) => (
           <div key={key}>

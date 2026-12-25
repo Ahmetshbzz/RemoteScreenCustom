@@ -529,6 +529,10 @@ async fn reject_input(ws: &mut WebSocket) -> Result<()> {
 const PERMISSION_ERROR: &str =
     "Mac ekran kaydı veya erişilebilirlik izni eksik. İzinleri kontrol edip paneli yeniden aç.";
 
+fn idle_fps(v: &Value) -> Option<u64> {
+    v.as_u64().filter(|fps| matches!(fps, 4 | 6 | 8 | 10))
+}
+
 pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Result<()> {
     use std::process::Stdio;
     let path = std::env::current_exe()?
@@ -560,7 +564,7 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
     let mut websocket_only = false;
     let mut hevc_requested = false;
     let mut rtc_hevc_active = false;
-    send(&mut ws, json!({"ice":ice})).await?;
+    send(&mut ws, json!({"ice":ice,"idleFpsSupported":cfg!(target_os = "macos")})).await?;
     let mut window = Instant::now();
     let mut count = 0;
     let mut last_level = Instant::now() - Duration::from_secs(5);
@@ -585,6 +589,8 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
                         send(&mut ws, json!({"fallback":true})).await?;
                     } else if value["permissionPending"] == true {
                         send(&mut ws, json!({"permissionPending":true})).await?;
+                    } else if cfg!(target_os = "macos") && let Some(fps) = idle_fps(&value["idleFps"]) {
+                        send(&mut ws,json!({"idleFps":fps})).await?;
                     } else if value["inputRejected"] == true {
                         reject_input(&mut ws).await?;
                     } else if !paused.load(std::sync::atomic::Ordering::Relaxed)
@@ -640,7 +646,7 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
             Some(message) = direct.recv() => {
                 if stream.is_empty(){continue}
                 let v:Value=serde_json::from_slice(&message).unwrap_or(Value::Null);
-                if ["level","idr","hevc","budget","offer","suspend","fallback","ping"].iter().any(|key| v.get(*key).is_some()) {
+                if ["level","idr","hevc","budget","idleFps","offer","suspend","fallback","ping"].iter().any(|key| v.get(*key).is_some()) {
                     Value::Null
                 } else {v}
             }
@@ -716,6 +722,10 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
             } else {
                 "avc".into()
             }
+        } else if v.get("idleFps").is_some() {
+            if !cfg!(target_os = "macos") { continue; }
+            let Some(fps) = idle_fps(&v["idleFps"]) else { continue };
+            format!("idle-fps:{fps}")
         } else if let Some(budget) = v["budget"].as_u64() {
             if !(45..=100).contains(&budget) {
                 continue;
@@ -879,6 +889,13 @@ pub async fn microphone(mut ws: WebSocket, s: &Session) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn idle_fps_accepts_only_supported_integer_rates() {
+        for fps in [4, 6, 8, 10] { assert_eq!(idle_fps(&json!(fps)), Some(fps)); }
+        for invalid in [json!(0), json!(-4), json!(5), json!(60), json!(6.5), json!("8"), Value::Null] {
+            assert_eq!(idle_fps(&invalid), None);
+        }
+    }
     fn offer_for_hevc(fmtp: &str, payload: u8) -> RTCSessionDescription {
         RTCSessionDescription::offer(format!(
             "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\nm=video 9 UDP/TLS/RTP/SAVPF {payload} 102\r\nc=IN IP4 0.0.0.0\r\na=recvonly\r\na=rtpmap:{payload} H265/90000\r\na=fmtp:{payload} {fmtp}\r\na=rtpmap:102 H264/90000\r\na=fmtp:102 packetization-mode=1;profile-level-id=42e01f\r\n"

@@ -2,7 +2,14 @@
 // paced here; keeping capture and input at 60 Hz preserves interaction latency.
 struct FrameCadence {
   static let activeInterval = 1.0 / 60
-  static let idleInterval = 1.0 / 4
+  private(set) var idleFPS = 4
+  private var idleInterval: Double { 1.0 / Double(idleFPS) }
+  @discardableResult
+  mutating func setIdleFPS(_ value: Int) -> Bool {
+    guard [4, 6, 8, 10].contains(value) else { return false }
+    idleFPS = value
+    return true
+  }
   static let activeTail = 0.25
   private(set) var suspended = false
   private var lastChange = -Double.infinity
@@ -27,14 +34,14 @@ struct FrameCadence {
     // Tek bir ekran değişimi, özdeş kareleri yeniden 60 Hz'e çıkarmasın.
     // Girişten sonra küçük imleç ve yazı değişimlerini de hemen ilet.
     return force || meaningful || time - lastInput < Self.activeTail
-      || time - lastSubmit >= Self.idleInterval
+      || time - lastSubmit >= idleInterval
   }
 
   func shouldRepeat(at time: Double, force: Bool) -> Bool {
     guard !suspended else { return false }
     if force { return true }
     let pendingInput = lastInput > lastSubmit
-    let interval = pendingInput ? Self.activeInterval * 0.85 : Self.idleInterval
+    let interval = pendingInput ? Self.activeInterval * 0.85 : idleInterval
     return time - lastChange > Self.activeInterval * 1.45
       && time - lastSubmit >= interval
   }

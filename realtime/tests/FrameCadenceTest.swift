@@ -7,6 +7,21 @@ import VideoToolbox
 // with synthetic times, then encode those scheduled frames from NV12 buffers.
 @main struct FrameCadenceTest {
   static func main() throws {
+    // Ayar değişikliklerinin gerçek zaman kapısına etkisini ve giriş önceliğini doğrula.
+    for fps in [4,6,8,10] {
+      var adjustable = FrameCadence()
+      precondition(adjustable.setIdleFPS(fps))
+      precondition(!adjustable.setIdleFPS(60) && adjustable.idleFPS == fps)
+      adjustable.submitted(at: 0)
+      precondition(!adjustable.shouldRepeat(at: 0.99 / Double(fps), force: false))
+      precondition(adjustable.shouldRepeat(at: 1.01 / Double(fps), force: false))
+      precondition(adjustable.shouldSubmitSample(at: 0.001, meaningful: true, force: false))
+      adjustable.suspend()
+      precondition(!adjustable.shouldRepeat(at: 100, force: true))
+      adjustable.resume(at: 100)
+      precondition(adjustable.shouldRepeat(at: 100, force: true))
+    }
+    print("PASS adjustable idle FPS 4/6/8/10, immediate input and suspend preserved")
     // Her saniye bir değişim, aralarda aynı görüntüyü bildiren 60 Hz compositor.
     var periodic = FrameCadence()
     var packets = 0

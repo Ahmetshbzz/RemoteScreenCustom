@@ -352,6 +352,7 @@ export function bindSurface() {
     let hevcActive = false, hevcTimer;
     let rtcHevcAttempted = false, rtcFallbackPending = false, rtcAvailable = false;
     let rtcCodec, inboundRtcCodec, rtcHevcLevel;
+    let idleFpsSupported = false, idleFpsApplied = 4;
     let previous = { time: performance.now(), frames, bytes, drops };
     let sentLevel=5, sentBudget=100;
     function applyQuality(change) {
@@ -653,6 +654,11 @@ export function bindSurface() {
     // visible beneath the canvas so WebKit can present its first RTC frame.
     const quality = $("quality");
     let qualityTimer;
+    const idleFps = $("idleFps");
+    const sendIdleFps = () => {
+      if (idleFpsSupported && idleFps) signal({idleFps:Number(streamPreference("idleFps", idleFps.value))});
+    };
+    if (idleFps) idleFps.onchange = sendIdleFps;
     quality.onchange = () => {
       clearTimeout(qualityTimer);
       qualityTimer = setTimeout(() => {
@@ -885,7 +891,10 @@ export function bindSurface() {
         focusField(m.fieldType);
         return;
       }
+      if ([4,6,8,10].includes(m.idleFps)) idleFpsApplied = m.idleFps;
       if (m.ice) {
+        idleFpsSupported = m.idleFpsSupported === true;
+        sendIdleFps();
         try {
           await start(m.ice);
         } catch {
@@ -992,6 +1001,7 @@ export function bindSurface() {
             ? (video ? "WS" : "RTC") + " · " + Math.round(fps) + " fps"
             : permissionPending ? "Mac izinleri kontrol ediliyor…" : "Bağlanıyor…",
           history: [...history],
+          idleFpsSupported,
           codec: video
             ? "WebSocket" + (hevcActive ? " · HEVC / H.265" : " · H.264")
             : "WebRTC" + ((inboundRtcCodec ?? rtcCodec) === "h265"
@@ -1008,7 +1018,7 @@ export function bindSurface() {
             ["Mac kodlayıcı",stats? (stats.hw?"Donanım":"Yazılım"):"—"],
             ["Telefon çözücü", video ? (wsHardwarePreference===true?"Donanım öncelikli (doğrulanmadı)":wsHardwarePreference===false?"Otomatik (doğrulanmadı)":"WebCodecs · bilinmiyor") : decoderInfo??"RTC · bilinmiyor"],
             ["Ek video kuyruğu / jitter",fmt(queueMs)+" / "+fmt(jitterMs)+" ms"],
-            ["Akış", stats?.idle == null ? "—" : stats.idle ? "Durgun · 4 FPS hedefi" : "Hareket · " + (rtcCodec === "h265" && !video && rtcHevcLevel < 150 ? 30 : 60) + " FPS hedefi"],
+            ["Akış", stats?.idle == null ? "—" : stats.idle ? "Durgun · " + idleFpsApplied + " FPS hedefi" : "Hareket · " + (rtcCodec === "h265" && !video && rtcHevcLevel < 150 ? 30 : 60) + " FPS hedefi"],
             [
               "Giriş",
               route === control || wsOnly
