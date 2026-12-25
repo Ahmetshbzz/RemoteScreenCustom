@@ -18,7 +18,7 @@ SIGN_IDENTITY="Remote Screen Local"
 PUBLIC_HOST="${RS_PUBLIC_HOST:-screen.example.com}"
 UID_NUM=$(id -u)
 
-export PATH="/opt/homebrew/bin:/opt/homebrew/sbin:$HOME_DIR/.opencode/bin:$HOME_DIR/.cargo/bin:$PATH"
+export PATH="/opt/homebrew/bin:/opt/homebrew/sbin:$HOME_DIR/.opencode/bin:$HOME_DIR/.local/bin:$HOME_DIR/.cargo/bin:$PATH"
 export RS_MAC_PASSWORD="$MAC_PASSWORD"
 export RS_SIGN_IDENTITY="$SIGN_IDENTITY"
 
@@ -169,6 +169,7 @@ install_opencode() {
     echo "OpenCode already installed"
   fi
   export PATH="$HOME_DIR/.opencode/bin:$PATH"
+  opencode --version
   mkdir -p "$HOME_DIR/.config/opencode"
   chmod 700 "$HOME_DIR/.config/opencode"
   if [ -n "${OPENDESIGN_API_KEY:-}" ]; then
@@ -213,6 +214,27 @@ PY
     echo "Open Design provider is configured."
   else
     echo "Open Design key not found. Set OPENDESIGN_API_KEY and run again to add that provider."
+  fi
+}
+
+install_antigravity_cli() {
+  log "Installing Google Antigravity CLI"
+  export PATH="$HOME_DIR/.local/bin:$PATH"
+  if ! need agy; then
+    curl -fsSL https://antigravity.google/cli/install.sh | bash
+  else
+    echo "Antigravity CLI already installed"
+  fi
+  if ! need agy; then
+    echo "Antigravity CLI is still missing after install." >&2
+    return 1
+  fi
+  agy --version
+  # Make the official user-local binary available in new Terminal sessions.
+  local profile="$HOME_DIR/.zshrc"
+  local path_line='export PATH="$HOME/.local/bin:$PATH"'
+  if ! grep -Fq "$path_line" "$profile" 2>/dev/null; then
+    printf '\n%s\n' "$path_line" >> "$profile"
   fi
 }
 
@@ -573,7 +595,7 @@ health_check() {
   else
     echo "Remote Screen permissions: open System Settings and allow Screen Recording and Accessibility if the stream does not start."
   fi
-  echo "ChatGPT is installed. Sign in there if this is a new machine."
+  echo "ChatGPT, OpenCode and Antigravity CLI are installed. Sign in interactively on a new machine."
   case "$local_code" in
     200|401|403) ;;
     *) echo "The panel did not start." >&2; exit 1 ;;
@@ -587,6 +609,7 @@ ensure_toolchain
 install_blackhole
 install_chatgpt
 install_opencode
+install_antigravity_cli
 ensure_signing_identity
 build_and_deploy
 write_auth

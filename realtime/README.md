@@ -2,7 +2,7 @@
 
 ## Başlatma
 
-Sıfır bir Mac’te her şeyi tek seferde kurmak için depo kökünde `./setup.sh` çalıştırın. Bu komut giriş şifresini, ChatGPT, OpenCode, BlackHole 2ch, paneli, tüneli ve bekçiyi kurar.
+Sıfır bir Mac’te her şeyi tek seferde kurmak için depo kökünde `./setup.sh` çalıştırın. Bu komut giriş şifresini, ChatGPT, OpenCode, Google Antigravity CLI (agy), BlackHole 2ch, paneli, tüneli ve bekçiyi kurar.
 
 Yalnızca paneli derleyip yerelde açmak için Swift ve ScreenCaptureKit içeren Xcode araçları, Rust 2024 araç zinciri, Node.js ve npm gerekir (TypeScript kaynak testleri için Node 24.12 veya üzeri). Depo kökünde çalıştırın.
 
