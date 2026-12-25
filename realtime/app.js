@@ -1925,53 +1925,46 @@ export function bindSurface() {
     const v=globalThis.visualViewport;
     return !!v && (Math.max(closedHeight,globalThis.innerHeight||0)-v.height>115 || v.offsetTop>115);
   }
+  let keyboardCloseAnimation = null;
   function cancelKeyboardClosing() {
-    if (!keyboardClosing) return;
-    clearTimeout(keyboardClosing.quiet);clearTimeout(keyboardClosing.deadline);
+    if (keyboardClosing) clearTimeout(keyboardClosing.deadline);
     keyboardClosing=null;
-    document.body.classList.remove("keyboard-closing");
-    if (!keyboardOpen()) document.body.classList.remove("typing-open");
+    keyboardCloseAnimation?.cancel();
+    keyboardCloseAnimation=null;
   }
   function finishKeyboardClosing() {
-    const before=keyboardClosing?.before;
-    cancelKeyboardClosing();
+    if (!keyboardClosing) return;
+    clearTimeout(keyboardClosing.deadline);
+    keyboardClosing=null;
     syncVisualViewport();
-    const after=imageGeometry();
-    // Tek bir doğal konum değişimi; tarayıcının ara ölçümlerini ekrana yansıtma.
-    if (before && after && !document.hidden && !globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
-      const dy=before.top+before.height/2-after.top-after.height/2;
-      if(Math.abs(dy)>2) screenBox.animate?.([{transform:`translateY(${dy}px)`},{transform:"translateY(0px)"}],{duration:180,easing:"ease-out"});
-    }
   }
   function beginKeyboardClosing() {
     const v=globalThis.visualViewport;
-    keyboardClosing={before:imageGeometry(),height:v.height,top:v.offsetTop};
-    document.body.classList.add("keyboard-closing");
-    keyboardClosing.quiet=setTimeout(finishKeyboardClosing,320);
-    keyboardClosing.deadline=setTimeout(finishKeyboardClosing,650);
+    const remembered=closedWidth===v.width ? closedHeight : 0;
+    const target=Math.max(v.height, remembered || globalThis.innerHeight || 0);
+    keyboardClosing={before:imageGeometry(),height:Math.floor(target),width:v.width,started:false};
+    keyboardClosing.deadline=setTimeout(finishKeyboardClosing,500);
   }
   function syncVisualViewport() {
     const v = globalThis.visualViewport;
-    if (keyboardClosing) {
-      if (v && (v.height!==keyboardClosing.height || v.offsetTop!==keyboardClosing.top)) {
-        keyboardClosing.height=v.height;keyboardClosing.top=v.offsetTop;
-        clearTimeout(keyboardClosing.quiet);
-        keyboardClosing.quiet=setTimeout(finishKeyboardClosing,120);
-      }
-      return;
+    const fallback = Math.floor(globalThis.innerHeight || 0);
+    const measured = Math.floor(v?.height || 0);
+    let closing=keyboardClosing;
+    if (closing?.started) {
+      // Kapanış zaten animasyona başladı; iOS'un ara ölçümleri yeniden düzen kurmasın.
+      if (!v || document.hidden || v.width!==closing.width || (measured>=closing.height-4 && Math.abs(v.offsetTop||0)<=4)) {
+        clearTimeout(closing.deadline); keyboardClosing=null;
+        if (v && v.width===closing.width && Math.abs(measured-closing.height)<=4 && !document.hidden) return;
+        closing=null;
+      } else return;
     }
-    if (!keyboardOpen() && v?.height>=120) {
+    if (!closing && !keyboardOpen() && v?.height>=120) {
       if (closedWidth!==v.width) {closedWidth=v.width;closedHeight=0;}
       closedHeight=Math.max(closedHeight,v.height);
     }
-    // iOS Safari can report a 0-height visual viewport while the tab is
-    // returning from the background. Writing that value collapses the page
-    // to a blank white screen until a full reload.
-    const measured = Math.floor(v?.height || 0);
-    const fallback = Math.floor(globalThis.innerHeight || 0);
-    const height = measured >= 120 ? measured : fallback;
-    // The connected panel is fixed to the layout viewport. Safari pans its
-    // visual viewport to reveal the editor, sometimes by a full keyboard height.
+    // Kapanırken bilinen klavyesiz boyuta hemen geç; görüntüyü aynı anda FLIP ile taşı.
+    // Normal geçişte iOS'un geçici sıfır yüksekliği paneli çökertmemeli.
+    const height = closing ? closing.height : measured >= 120 ? measured : fallback;
     const maxTop = Math.max(0, fallback - height);
     const top =
       measured >= 120 && keyboardOpen()
@@ -2009,6 +2002,21 @@ export function bindSurface() {
       restoreZoom = undefined;
       applyZoom(original, null, viewCenter ?? last);
     } else if (zoomScale > 1) applyZoom(zoomScale, null, viewCenter);
+    if (closing) {
+      closing.started=true;
+      const before=closing.before, after=imageGeometry();
+      if (before && after && !globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+        const dx=before.left+before.width/2-after.left-after.width/2;
+        const dy=before.top+before.height/2-after.top-after.height/2;
+        const scale=before.width/after.width;
+        if (Math.abs(dx)>2 || Math.abs(dy)>2 || Math.abs(scale-1)>0.01) {
+          keyboardCloseAnimation=screenBox.animate?.([
+            {transform:`translate(${dx}px,${dy}px) scale(${scale})`,transformOrigin:"center"},
+            {transform:"none",transformOrigin:"center"},
+          ],{duration:240,easing:"cubic-bezier(.25,.1,.25,1)"});
+        }
+      }
+    }
   }
   if (globalThis.ResizeObserver) {
     // Header and controls may finish layout after the first decoded frame.
@@ -2086,7 +2094,7 @@ export function bindSurface() {
     const smoothClose = !visible && keyboardOpen() && mobileKeyboard() && softwareKeyboardVisible() && !document.hidden;
     if (smoothClose) beginKeyboardClosing();
     $("typing").hidden = !visible;
-    document.body.classList.toggle("typing-open", visible || smoothClose);
+    document.body.classList.toggle("typing-open", visible);
     $("keyboard").classList.toggle("active", visible);
     $("keyboard").setAttribute?.("aria-pressed", String(visible));
     resetTextBuffer();

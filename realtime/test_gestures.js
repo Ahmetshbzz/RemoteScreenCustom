@@ -679,25 +679,40 @@ let focusCount = 0;
 text.focus = () => {focusCount++; sandbox.document.activeElement=text;};
 vm.runInContext("keyboardFocusAt=performance.now()-500;focusField(1,true)",sandbox);
 assert.equal(focusCount,1);
-// Klavye kapanırken birden fazla ara Safari viewport ölçümü eski düzeni oynatmaz.
+// Klavye kapanışında sonraki Safari olayı beklenmeden son düzen ve animasyon başlar.
 sandbox.visualViewport.height=450;
 sandbox.visualViewport.offsetTop=200;
+let closeAnimations=0;
+const oldScreenRect=elem("screen").getBoundingClientRect;
+elem("screen").getBoundingClientRect=function() {
+  const r=oldScreenRect.call(this);
+  return {...r,top:stored["--app-height"]==="450px" ? 50 : 210};
+};
+elem("screen").animate=(frames,options)=>{
+  closeAnimations++;
+  assert.equal(options.duration,240);
+  assert.match(frames[0].transform,/translate\(0px,-160px\)/);
+  return {cancel(){}};
+};
 vm.runInContext("syncVisualViewport();toggleTyping(false)",sandbox);
 assert.equal(elem("typing").hidden,true);
-assert.equal(body.classList.contains("keyboard-closing"),true);
-assert.equal(stored["--app-height"],"450px");
+assert.equal(body.classList.contains("typing-open"),false);
+assert.equal(stored["--app-height"],"844px");
+assert.equal(closeAnimations,1);
 sandbox.visualViewport.height=630;
 sandbox.visualViewport.offsetTop=80;
 vm.runInContext("syncVisualViewport()",sandbox);
-assert.equal(stored["--app-height"],"450px");
+assert.equal(stored["--app-height"],"844px");
 sandbox.visualViewport.height=844;
 sandbox.visualViewport.offsetTop=0;
-vm.runInContext("syncVisualViewport();finishKeyboardClosing()",sandbox);
-assert.equal(body.classList.contains("keyboard-closing"),false);
-assert.equal(body.classList.contains("typing-open"),false);
+vm.runInContext("syncVisualViewport()",sandbox);
 assert.equal(stored["--app-height"],"844px");
 assert.equal(stored["--app-top"],"0px");
-console.log("PASS: delayed Safari field focus, trusted retry and single settled keyboard-close layout");
+assert.equal(closeAnimations,1);
+assert.equal(vm.runInContext("keyboardClosing",sandbox),null);
+elem("screen").getBoundingClientRect=oldScreenRect;
+delete elem("screen").animate;
+console.log("PASS: delayed Safari field focus, trusted retry and immediate single keyboard-close animation");
 delete sandbox.navigator;
 const actions = [];
 sandbox.window = { dispatchEvent: (e) => actions.push([e.type, e.detail]) };
