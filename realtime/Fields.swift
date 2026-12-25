@@ -81,14 +81,15 @@ func watchFields() {
     while true {
       autoreleasepool {
         let system = AXUIElementCreateSystemWide()
-        AXUIElementSetMessagingTimeout(system, 0.05)
+        AXUIElementSetMessagingTimeout(system, 0.04)
         var fields = [[Double]]()
         defer { reportEvent(["fields": fields]) }
         guard let app = element(attribute(system, "AXFocusedApplication")),
           let window = element(attribute(app, "AXFocusedWindow"))
         else { return }
         let display = CGDisplayBounds(CGMainDisplayID())
-        let deadline = now() + 0.065
+        AXUIElementSetMessagingTimeout(app, 0.04)
+        let deadline = now() + 0.16
         // Terminal ve erişilebilirliği büyük olan uygulamalarda odaktaki giriş
         // alanı ağaç taraması zaman sınırına takılmadan önce iletilir.
         if let focus = element(attribute(system, "AXFocusedUIElement")),
@@ -122,20 +123,52 @@ func watchFields() {
           }
         }
       }
-      Thread.sleep(forTimeInterval: 0.8)
+      Thread.sleep(forTimeInterval: 0.35)
     }
   }
 }
-// Check the actual focused control too, e.g. for a just-opened sheet.
-func checkFocus(_ id: Int, at point: CGPoint) {
-  DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.09) {
+// Sadece dokunulan görünür öğeyi ve üst öğelerini sorgula; içerik okunmaz.
+private func hitField(_ system: AXUIElement, at point: CGPoint) -> [Double]? {
+  var hit: AXUIElement?
+  guard AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &hit) == .success else { return nil }
+  let display = CGDisplayBounds(CGMainDisplayID())
+  var node = hit
+  let deadline = now() + 0.12
+  for _ in 0..<7 {
+    guard now() < deadline, let item = node, let role = attribute(item, "AXRole") as? String else { return nil }
+    if let type = fieldType(item, role), type <= 2, let rect = bounds(item), rect.contains(point) {
+      return fieldRect(item, type, display: display)
+    }
+    // Sekme, düğme veya bağlantı tıklaması üst kapsayıcıdan klavye açmamalı.
+    if ["AXButton", "AXRadioButton", "AXTab", "AXLink", "AXMenuItem", "AXWindow", "AXScrollBar"].contains(role) { return nil }
+    node = element(attribute(item, "AXParent"))
+  }
+  return nil
+}
+private let probeSlot = DispatchSemaphore(value: 1)
+func probeField(_ id: Int, at point: CGPoint) {
+  guard probeSlot.wait(timeout: .now()) == .success else { return }
+  DispatchQueue.global(qos: .userInitiated).async {
+    defer { probeSlot.signal() }
     let system = AXUIElementCreateSystemWide()
-    AXUIElementSetMessagingTimeout(system, 0.08)
-    guard let node = element(attribute(system, "AXFocusedUIElement")),
-      let role = attribute(node, "AXRole") as? String, let type = fieldType(node, role), type <= 2,
-      let rect = bounds(node), rect.contains(point)
-    else { return }
-    guard let mapped = fieldRect(node, type, display: CGDisplayBounds(CGMainDisplayID())) else { return }
-    reportEvent(["fieldTap": id, "fieldType": type, "fieldRect": mapped])
+    AXUIElementSetMessagingTimeout(system, 0.04)
+    if let rect = hitField(system, at: point) { reportEvent(["fieldProbe": id, "fieldRect": rect]) }
+  }
+}
+// Odak ilk tıklamada değiştiyse gerçek alanı yeniden bul. Gerekirse bir kez daha dene.
+func checkFocus(_ id: Int, at point: CGPoint) {
+  DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.045) {
+    let system = AXUIElementCreateSystemWide()
+    AXUIElementSetMessagingTimeout(system, 0.04)
+    for attempt in 0..<2 {
+      var mapped = hitField(system, at: point)
+      if mapped == nil, let node = element(attribute(system, "AXFocusedUIElement")),
+         let role = attribute(node, "AXRole") as? String, let type = fieldType(node, role), type <= 2,
+         let rect = bounds(node), rect.contains(point) {
+        mapped = fieldRect(node, type, display: CGDisplayBounds(CGMainDisplayID()))
+      }
+      if let mapped { reportEvent(["fieldTap": id, "fieldType": Int(mapped[4]), "fieldRect": mapped]); return }
+      if attempt == 0 { Thread.sleep(forTimeInterval: 0.10) }
+    }
   }
 }

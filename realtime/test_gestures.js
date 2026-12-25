@@ -679,6 +679,21 @@ let focusCount = 0;
 text.focus = () => {focusCount++; sandbox.document.activeElement=text;};
 vm.runInContext("keyboardFocusAt=performance.now()-500;focusField(1,true)",sandbox);
 assert.equal(focusCount,1);
+// Eşleme henüz yoksa gerçek parmak basışında alan sondası; dönüşte aynı jest odaklanır.
+vm.runInContext("toggleTyping(false);fields=[];confirmedField=null;fieldProbeSupported=true",sandbox);
+sends=[];
+const down=elem("screen").listeners.pointerdown;
+down({pointerId:1,isPrimary:true,pointerType:"touch",clientX:220,clientY:175,isTrusted:true,preventDefault(){}});
+assert.equal(sends[0].kind,"fieldProbe");
+vm.runInContext(`receiveFieldProbe({fieldProbe:${sends[0].probeID+1},fieldRect:[.35,.35,.3,.3,1]})`,sandbox);
+assert.equal(vm.runInContext("gesture.probedField",sandbox),undefined);
+vm.runInContext(`receiveFieldProbe({fieldProbe:${sends[0].probeID},fieldRect:[.35,.35,.3,.3,1]})`,sandbox);
+assert.equal(elem("typing").hidden,true);
+elem("screen").listeners.pointerup({pointerId:1,clientX:220,clientY:175,isTrusted:true});
+assert.equal(elem("typing").hidden,false);
+assert.equal(sends.at(-1).kind,"tap");
+vm.runInContext("fieldProbeSupported=false",sandbox);
+console.log("PASS: field probe confirms an unknown target before trusted touch release");
 // Klavye kapanışında sonraki Safari olayı beklenmeden son düzen ve animasyon başlar.
 sandbox.visualViewport.height=450;
 sandbox.visualViewport.offsetTop=200;

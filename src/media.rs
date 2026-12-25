@@ -474,6 +474,7 @@ fn valid_input(v: &Value) -> bool {
                 && bounded("dy", -720, 720)
                 && (v.get("dx").is_none() || bounded("dx", -720, 720))
         }
+        Some("fieldProbe") => point() && bounded("probeID", 1, 2_147_483_647),
         Some("dragHold") => true,
         Some("text") => text(),
         Some("edit") => text() && bounded("move", -512, 512) && bounded("erase", 0, 512),
@@ -564,10 +565,11 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
     let mut websocket_only = false;
     let mut hevc_requested = false;
     let mut rtc_hevc_active = false;
-    send(&mut ws, json!({"ice":ice,"idleFpsSupported":cfg!(target_os = "macos")})).await?;
+    send(&mut ws, json!({"ice":ice,"idleFpsSupported":cfg!(target_os = "macos"),"fieldProbeSupported":cfg!(target_os = "macos")})).await?;
     let mut window = Instant::now();
     let mut count = 0;
     let mut last_level = Instant::now() - Duration::from_secs(5);
+    let mut last_field_probe = Instant::now() - Duration::from_secs(1);
     let mut heartbeat = Instant::now();
     let mut timer = tokio::time::interval(Duration::from_millis(250));
     loop {
@@ -594,7 +596,7 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
                     } else if value["inputRejected"] == true {
                         reject_input(&mut ws).await?;
                     } else if !paused.load(std::sync::atomic::Ordering::Relaxed)
-                        && (value["fields"].is_array() || value["fieldTap"].is_number() || value["clipboard"].is_i64() || value["dictation"].is_boolean()) {
+                        && (value["fields"].is_array() || value["fieldTap"].is_number() || value["fieldProbe"].is_number() || value["clipboard"].is_i64() || value["dictation"].is_boolean()) {
                         send(&mut ws,value).await?;
                     }
                 }
@@ -743,6 +745,10 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
                 continue;
             }
             match v["kind"].as_str() {
+                Some("fieldProbe") => {
+                    if !cfg!(target_os = "macos") || paused.load(std::sync::atomic::Ordering::Relaxed) || last_field_probe.elapsed().as_millis() < 80 { continue; }
+                    last_field_probe = Instant::now();
+                }
                 // Refresh a held press without sending fake motion to macOS.
                 // An expired or suspended drag can never be revived this way.
                 Some("dragHold") => {
@@ -1042,6 +1048,7 @@ mod tests {
             Value::Null,
             json!({}),
             json!({"kind":"tap","x":2,"y":0}),
+            json!({"kind":"fieldProbe","x":0.5,"y":0.5,"probeID":0}),
             json!({"kind":"dragEnd","x":0.5}),
             json!({"kind":"scroll","x":0.5,"y":0.5,"dy":721}),
             json!({"kind":"key","key":"unknown"}),
@@ -1052,6 +1059,7 @@ mod tests {
         }
         for v in [
             json!({"kind":"dragStart","x":0.5,"y":0.5}),
+            json!({"kind":"fieldProbe","x":0.5,"y":0.5,"probeID":7}),
             json!({"kind":"dragEnd","x":0.5,"y":0.5}),
             json!({"kind":"move","x":0,"y":1}),
             json!({"kind":"key","key":"Home","shift":true}),

@@ -97,7 +97,10 @@ final class Input {
       let point = CGPoint(
         x: bounds.minX + x * max(0, bounds.width - 1),
         y: bounds.minY + y * max(0, bounds.height - 1))
-      if kind == "move" {
+      if kind == "fieldProbe" {
+        guard let id = req["probeID"] as? Int, (1...2_147_483_647).contains(id) else { return ["ok": false] }
+        probeField(id, at: point)
+      } else if kind == "move" {
         if dragging == nil { postMouse(.mouseMoved, at: point, button: .left) }
       } else if kind == "tap" {
         releaseStuckModifiers()
