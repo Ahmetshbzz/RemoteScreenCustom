@@ -220,6 +220,29 @@ fn select_rtc_codec(remote: &RTCSessionDescription, prefer_hevc: bool) -> RtcVid
     }
     RtcVideoCodec::Avc
 }
+// Yalnız codec bilgisi: SDP, ICE adresleri, SDP kimlikleri ve sırlar loglanmaz.
+fn hevc_offer_summary(remote: &RTCSessionDescription) -> Vec<(Option<u8>, Option<u8>, Option<u8>, bool)> {
+    let Ok(sdp) = remote.unmarshal() else { return Vec::new(); };
+    let Some(video) = sdp.media_descriptions.iter().find(|m| m.media_name.media == "video"
+        && m.media_name.port.value != 0) else { return Vec::new(); };
+    video.media_name.formats.iter().filter_map(|pt| {
+        let payload = pt.parse::<u8>().ok()?;
+        if payload > 127 { return None; }
+        let val = |key: &str| video.attributes.iter().find_map(|attr| {
+            if attr.key != key { return None; }
+            let (id, value) = attr.value.as_deref()?.split_once(' ')?;
+            (id == pt).then_some(value.trim())
+        });
+        if !val("rtpmap").is_some_and(|v| v.eq_ignore_ascii_case("H265/90000")) { return None; }
+        let fmtp = val("fmtp").unwrap_or("");
+        let param = |name: &str| fmtp.split(';').filter_map(|part| part.trim().split_once('='))
+            .find_map(|(key,value)| key.eq_ignore_ascii_case(name).then_some(value.trim()));
+        Some((param("profile-id").and_then(|v| v.parse::<u8>().ok()),
+              param("level-id").and_then(|v| v.parse::<u8>().ok()),
+              param("tier-flag").and_then(|v| v.parse::<u8>().ok()),
+              param("tx-mode").is_none_or(|v| v.eq_ignore_ascii_case("SRST"))))
+    }).take(8).collect()
+}
 // Swift yardımcı süreci dört baytlı Annex B başlangıç kodları üretir.
 // RFC 7798 tek NAL ve FU: VPS/SPS/PPS dahil her NAL tipi korunur;
 // tam MTU katında bile son parçanın E biti doğru ayarlanır.
@@ -264,6 +287,7 @@ async fn rtc(
 ) -> Result<()> {
     let remote: RTCSessionDescription = serde_json::from_value(offer)?;
     let codec = select_rtc_codec(&remote, prefer_hevc && cfg!(target_os = "macos"));
+    eprintln!("[rtc] preferred_hevc={prefer_hevc} selected={} offered_hevc_profile_level_tier_srst={:?}", codec.name(), hevc_offer_summary(&remote));
     let mut engine = MediaEngine::default();
     let parameters = codec.parameters();
     let cap = parameters.capability.clone();
@@ -324,6 +348,7 @@ async fn rtc(
             _ = interval.tick() => {
                 if !connected && pc.connection_state() == RTCPeerConnectionState::Connected {
                     connected = true;
+                    eprintln!("[rtc] connected codec={}", codec.name());
                     c.waiting = true;
                 }
                 if matches!(pc.connection_state(),RTCPeerConnectionState::Failed | RTCPeerConnectionState::Closed){break}
@@ -517,6 +542,7 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
                         break;
                     }
                     if value["codecUnavailable"] == "h265" && rtc_hevc_active && !websocket_only {
+                        eprintln!("[rtc] fallback=encoder_unavailable codec=h265");
                         stream.shutdown().await;
                         input.write_all(b"release\n").await?;
                         drag = None;
@@ -555,6 +581,7 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
             }
             _ = s.refresh.notified() => {json!({"idr":true})}
             _ = stream.join_next(), if !stream.is_empty() => {
+                eprintln!("[rtc] peer_ended hevc_active={rtc_hevc_active}");
                 input.write_all(b"release\n").await?;
                 drag=None;
                 send(&mut ws, json!({"fallback":true})).await?;
@@ -587,11 +614,13 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
                 if v["offer"].is_object() {
                     if !offered && !websocket_only {
                         offered=true;
+                        eprintln!("[rtc] browser_hevc_capability={} hevc_blocked={} prefer_hevc={}", v["hevcCapability"] == true, v["hevcBlocked"] == true, v["preferHevc"] == true);
                         stream.spawn(rtc(v["offer"].clone(),v["preferHevc"] == true,ice.to_vec(),s.frames.subscribe(),tx.clone(),commands.clone()));
                     }
                     continue
                 }
                 if v["fallback"] == true {
+                    eprintln!("[rtc] browser_requested_websocket hevc_active={rtc_hevc_active}");
                     input.write_all(b"release\n").await?;
                     drag=None;
                     websocket_only = true;

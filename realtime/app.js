@@ -575,6 +575,8 @@ export function bindSurface() {
       if (!wsOnly && !closed && pc===peer) signal({
         offer: peer.localDescription,
         preferHevc: rtcHevcAttempted,
+        hevcCapability: supported.some(c => c.mimeType.toLowerCase() === "video/h265"),
+        hevcBlocked: rtcPolicy.hevcBlocked,
       });
     }
     async function tryHEVC() {
