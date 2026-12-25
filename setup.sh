@@ -172,6 +172,49 @@ install_opencode() {
   opencode --version
   mkdir -p "$HOME_DIR/.config/opencode"
   chmod 700 "$HOME_DIR/.config/opencode"
+  local agent_source="$ROOT/bootstrap/opencode/AGENTS.md"
+  local agent_dest="$HOME_DIR/.config/opencode/AGENTS.md"
+  if [ ! -f "$agent_dest" ]; then
+    install -m 600 "$agent_source" "$agent_dest"
+    echo "Lexa global OpenCode instructions installed."
+  elif cmp -s "$agent_source" "$agent_dest"; then
+    echo "Lexa global OpenCode instructions already installed."
+  else
+    echo "Existing custom OpenCode AGENTS.md preserved."
+  fi
+  if [ -z "${OPENDESIGN_API_KEY:-}" ] && [ -n "${OPENDESIGN_API_KEY_FILE:-}" ]; then
+    if [ ! -s "$OPENDESIGN_API_KEY_FILE" ]; then
+      echo "Open Design key file is missing or empty." >&2
+      return 1
+    fi
+    install -m 600 "$OPENDESIGN_API_KEY_FILE" "$HOME_DIR/.config/opencode/opendesign.key"
+  fi
+  if [ -z "${OPENDESIGN_API_KEY:-}" ] && [ ! -s "$HOME_DIR/.config/opencode/opendesign.key" ]; then
+    log "Restoring Open Design key using the private GitHub repository"
+    if ! need gh; then
+      brew_install formula gh
+    fi
+    if ! gh auth status --hostname github.com >/dev/null 2>&1; then
+      if [ -t 0 ]; then
+        echo "Sign in to GitHub to retrieve the Open Design key automatically."
+        gh auth login --hostname github.com --git-protocol https --web
+      else
+        echo "Sign in to GitHub CLI before running setup; no Open Design key needs to be entered." >&2
+        return 1
+      fi
+    fi
+    local key_tmp
+    key_tmp=$(mktemp "$HOME_DIR/.config/opencode/.opendesign.key.XXXXXX")
+    chmod 600 "$key_tmp"
+    if gh api repos/Ahmetshbzz/RemoteScreenCustom/actions/variables/REMOTE_SCREEN_OPENDESIGN_KEY --jq .value > "$key_tmp" && [ -s "$key_tmp" ] && ! grep -qx 'null' "$key_tmp"; then
+      mv -f "$key_tmp" "$HOME_DIR/.config/opencode/opendesign.key"
+      echo "Open Design key restored without manual entry."
+    else
+      rm -f "$key_tmp"
+      echo "Could not retrieve the Open Design key. Check GitHub account and repository access." >&2
+      return 1
+    fi
+  fi
   if [ -n "${OPENDESIGN_API_KEY:-}" ]; then
     umask 077
     printf '%s' "$OPENDESIGN_API_KEY" > "$HOME_DIR/.config/opencode/opendesign.key"
