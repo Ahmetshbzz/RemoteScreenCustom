@@ -124,12 +124,19 @@ assert.ok(sends[0].dy < 0);
 assert.equal(sends[0].x, 0.5);
 assert.equal(sends[0].y, 0.6);
 assert.ok(sends[1].dy < 0);
-assert.equal(sends.reduce((sum, item) => sum + item.dy, 0), -82, "linear touch travel excluding the initial dead zone");
+assert.equal(sends.reduce((sum, item) => sum + item.dy, 0), -92, "linear touch travel excluding the initial dead zone");
 sends = [];
 fire("pointerdown", 220, 170);
 fire("pointermove", 220, 161);
 fire("pointerup", 220, 161);
 assert.deepEqual(sends, [{kind:"scroll",x:0.5,y:0.48,dx:0,dy:-1}], "a tiny swipe should not jump");
+sends = [];
+// Gerçek zamanlı hızlı fiske: yalnız bırakınca, azalan ivme; yeni temas anında keser.
+fire("pointerdown",220,180);now-=94;fire("pointermove",220,150);now-=94;fire("pointermove",220,110);now-=94;fire("pointerup",220,110);
+const directCount=sends.length;assert.equal(typeof timer,"function");
+timer();assert.equal(sends.length,directCount+1);const firstTail=sends.at(-1).dy;assert.ok(firstTail<0);
+timer();assert.ok(Math.abs(sends.at(-1).dy)<Math.abs(firstTail));
+fire("pointerdown",220,120);assert.equal(vm.runInContext("flingTimer",sandbox),null);fire("pointerup",220,120);
 sends = [];
 fire("pointerdown", 220, 100);
 fire("pointermove", 220, 160);
@@ -252,7 +259,7 @@ assert.deepEqual(sends, []);
 fire("pointerdown", 220, 175);
 fire("pointermove", 220, 125);
 fire("pointerup", 220, 117);
-assert.equal(sends.reduce((sum, item) => sum + item.dy, 0), -20, "2x zoom must halve remote scroll delta");
+assert.equal(sends.reduce((sum, item) => sum + item.dy, 0), -22, "2x zoom must halve remote scroll delta");
 sends = [];
 // Without horizontal overflow, the Mac still receives sideways scrolling.
 const oldScroll = elem("viewport").scrollLeft;
@@ -465,7 +472,7 @@ for (const [dx, dy] of [
   [0, 60],
 ]) {
   assert.deepEqual(swipe(dx, dy), [
-    { kind: "scroll", x: 0.425, y: 0.4, dx: dx * 0.8, dy: dy * 0.8 },
+    { kind: "scroll", x: 0.425, y: 0.4, dx: dx * 0.9, dy: dy * 0.9 },
   ]);
 }
 assert.deepEqual(swipe(0, 0), [{ kind: "right", x: 0.425, y: 0.4 }]);

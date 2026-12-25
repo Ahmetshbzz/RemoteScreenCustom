@@ -145,6 +145,31 @@ const engine = process.env.ENGINE === "chromium" ? chromium : webkit;
       if (process.env.CHECK_LAYOUT)
         await controls.screenshot({ path: "controls-" + width + ".png" });
     }
+    if (engine === chromium) {
+      await page.setViewportSize({width:390,height:844});
+      const cdp=await page.context().newCDPSession(page);
+      await cdp.send("Emulation.setTouchEmulationEnabled",{enabled:true,maxTouchPoints:5});
+      await page.waitForTimeout(200);
+      const rect=await screen.boundingBox();
+      const tx=rect.x+rect.width/2,ty=rect.y+rect.height/2+45;
+      const touch=async(type,y)=>cdp.send("Input.dispatchTouchEvent",{type,touchPoints:type==="touchEnd"?[]:[{x:tx,y,id:1}]});
+      await page.evaluate(()=>{commands.length=0;});
+      await touch("touchStart",ty);
+      await touch("touchMove",ty-32);
+      await touch("touchMove",ty-72);
+      await touch("touchEnd",ty-72);
+      await page.waitForTimeout(180);
+      const scrolls=await page.evaluate(()=>commands.filter(c=>c.kind==="scroll"));
+      assert(scrolls.length>=3,`Touch flick should produce direct and momentum events: ${scrolls.length}`);
+      assert(scrolls.every(c=>c.dy<0),"Momentum keeps its natural direction");
+      await touch("touchStart",ty);
+      const stopped=await page.evaluate(()=>commands.filter(c=>c.kind==="scroll").length);
+      await page.waitForTimeout(220);
+      assert.equal(await page.evaluate(()=>commands.filter(c=>c.kind==="scroll").length),stopped,"New touch stops momentum");
+      await touch("touchEnd",ty);
+      await cdp.detach();
+      console.log("PASS Chromium trusted touch flick and interruption");
+    }
     assert.deepEqual(errors, []);
     console.log(
       "PASS",

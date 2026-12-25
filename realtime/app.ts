@@ -6,7 +6,7 @@ import type { FieldRect, Point } from "./fieldKeyboard.ts";
 import type { InputCommand } from "./desktop.ts";
 type Geometry = {left:number;top:number;width:number;height:number};
 type Mode = "tap"|"right"|"drag";
-type Gesture = {id:number;type:string;mode:Mode;geometry:Geometry;point:Point;current?:Point|undefined;x:number;y:number;downAt:number;sentAt:number;sentX:number;sentY:number;zoom:boolean;scrolling:boolean;dragging?:boolean|undefined;moved?:boolean|undefined;hold?:Timer|null|undefined;canPan?:boolean|undefined;pan?:boolean|undefined;keepAlive?:Timer|undefined;fieldProbeID?:number|undefined;probedFieldType?:number|undefined;horizontal?:boolean|undefined;kind?:string|undefined};
+type Gesture = {id:number;type:string;mode:Mode;geometry:Geometry;point:Point;current?:Point|undefined;x:number;y:number;downAt:number;sentAt:number;sentX:number;sentY:number;zoom:boolean;scrolling:boolean;scrollSample?:{x:number;y:number;at:number;vx:number;vy:number}|undefined;scrollBlocked?:boolean|undefined;dragging?:boolean|undefined;moved?:boolean|undefined;hold?:Timer|null|undefined;canPan?:boolean|undefined;pan?:boolean|undefined;keepAlive?:Timer|undefined;fieldProbeID?:number|undefined;probedFieldType?:number|undefined;horizontal?:boolean|undefined;kind?:string|undefined};
 type Pair = {distance:number;mid:Cursor};
 type Pinch = {triggered?:boolean|undefined;moved:boolean;aimed:Gesture|null;start:Cursor;prev:Cursor;started:number;first:Point[];sentAt:number;distance:number;scale:number;anchor:Point|null;kind?:string|undefined;horizontal?:boolean|undefined};
 type SpaceSwipe = {count:number;start:Cursor;native:boolean;lifting?:boolean|undefined;key?:string|null|undefined};
@@ -262,8 +262,8 @@ export function bindSurface() {
   const prefs: Preferences = {
     horizontal: "spaces",
     vertical: "windows",
-    gestureVersion: 3,
-    speed: 0.8,
+    gestureVersion: 4,
+    speed: 0.9,
     natural: true,
     autoMic: false,
   };
@@ -290,9 +290,9 @@ export function bindSurface() {
       delete saved.vertical;
     }
     // Önceki sürümün hızlı varsayılanını değiştir; özel hassasiyeti koru.
-    if ((!finite(saved.gestureVersion) || saved.gestureVersion < 3) && saved.speed === 1.8) {
+    if ((!finite(saved.gestureVersion) || saved.gestureVersion < 4) && (saved.speed === 0.8 || saved.speed === 1.8)) {
       saved.speed = prefs.speed;
-      try { localStorage.setItem("trackpad", JSON.stringify({...saved, gestureVersion:3})); } catch {}
+      try { localStorage.setItem("trackpad", JSON.stringify({...saved, gestureVersion:4})); } catch {}
     }
     for (const [key, val] of Object.entries(saved)) preference(key, val, false);
   } catch {}
@@ -303,6 +303,7 @@ export function bindSurface() {
   }
   const frameWait = $("frameWait");
   function reset() {
+    cancelFling();
     motion.cancel();
     endSpaceSwipe(false);
     priorTap = null;
@@ -1528,6 +1529,31 @@ export function bindSurface() {
     TOUCH_SCROLL_THRESHOLD = 8,
     MOVE_INTERVAL = 1000 / 65;
   let gesture:Gesture|null = null;
+  let flingTimer:Timer|null = null;
+  function cancelFling() {
+    if (flingTimer !== null) clearTimeout(flingTimer);
+    flingTimer = null;
+  }
+  // Hızlı bir fiske kısa süre süzülür; yavaş kaydırma, bekleme ve yeni dokunuş ivme üretmez.
+  function startFling(g:Gesture) {
+    cancelFling();
+    const sample=g.scrollSample;
+    if (g.scrollBlocked || !sample || performance.now()-sample.at > 80 || Math.hypot(sample.x-g.x,sample.y-g.y)<24) return;
+    const speed=sensitivity()/Math.max(1,zoomScale);
+    const vx=g.zoom&&!g.canPan?sample.vx:0, vy=sample.vy;
+    if (Math.hypot(vx,vy)<0.42) return;
+    let x=clamp(vx*speed*32*0.85,-36,36), y=clamp(vy*speed*32*0.85,-36,36), count=0;
+    const deadline=performance.now()+360;
+    const tick=()=>{
+      flingTimer=null;
+      if (document.hidden || pointers.size || performance.now()>deadline || ++count>10) return;
+      const dx=Math.round(x),dy=Math.round(y);
+      if ((!dx&&!dy) || Math.hypot(x,y)<1.5 || send({kind:"scroll",...g.point,dx,dy})===false) return;
+      x*=0.76;y*=0.76;
+      if (count<10) flingTimer=setTimeout(tick,32);
+    };
+    flingTimer=setTimeout(tick,32);
+  }
   function scrollGesture(e:Cursor & {pointerId:number}, finish = false) {
     const g = gesture;
     if (!g || g.id !== e.pointerId || g.mode !== "tap" || g.type === "mouse")
@@ -1559,6 +1585,11 @@ export function bindSurface() {
       return true;
     }
     const now = performance.now();
+    const previous=g.scrollSample??{x:g.x,y:g.y,at:g.downAt,vx:0,vy:0};
+    if(e.clientX!==previous.x || e.clientY!==previous.y){
+      const dt=now-previous.at;
+      g.scrollSample={x:e.clientX,y:e.clientY,at:now,vx:dt>0&&dt<=100?(e.clientX-previous.x)/dt:0,vy:dt>0&&dt<=100?(e.clientY-previous.y)/dt:0};
+    }
     if (finish || now - g.sentAt >= MOVE_INTERVAL) {
       // Daha büyük görüntü ölçeği aynı parmak hareketini görsel olarak büyütmesin.
       const speed = sensitivity() / Math.max(1, zoomScale);
@@ -1572,7 +1603,7 @@ export function bindSurface() {
           ? clamp(Math.round((e.clientX - g.sentX) * speed), -720, 720)
           : 0;
       if (pixelsX || pixelsY) {
-        send({ kind: "scroll", ...g.point, dx: pixelsX, dy: pixelsY });
+        if (send({ kind: "scroll", ...g.point, dx: pixelsX, dy: pixelsY }) === false) g.scrollBlocked=true;
         g.sentX += pixelsX / speed;
         g.sentY += pixelsY / speed;
         g.sentAt = now;
@@ -1582,6 +1613,7 @@ export function bindSurface() {
   }
   const motion = desktopMotion((event) => send(event));
   screenBox.addEventListener("keydown", (e) => {
+    cancelFling();
     if (document.activeElement !== screenBox || document.hidden || keyboardOpen()) return;
     if (e.shiftKey && e.key === "Escape") {
       e.preventDefault();
@@ -1601,6 +1633,7 @@ export function bindSurface() {
   });
   screenBox.addEventListener("contextmenu", (e) => e.preventDefault());
   screenBox.addEventListener("wheel", (e) => {
+    cancelFling();
     const point = norm(e);
     if (!point || document.hidden || pointers.size) return;
     e.preventDefault();
@@ -1618,7 +1651,10 @@ export function bindSurface() {
       motion.queue("scroll", point, horizontal ? -y : -x, horizontal ? 0 : -y);
     }
   }, {passive:false});
+  document.addEventListener("pointerdown",cancelFling,true);
+  document.addEventListener("keydown",cancelFling,true);
   $("screen").addEventListener("pointerdown", (e) => {
+    cancelFling();
     const mouse = e.pointerType === "mouse";
     if (mouse && (!e.isPrimary || pointers.size || (e.button !== undefined && ![0,2].includes(e.button)))) return;
     motion.cancel();
@@ -1721,6 +1757,7 @@ export function bindSurface() {
     if (scrollGesture(e)) e.preventDefault();
   });
   function cancelAll() {
+    cancelFling();
     motion.cancel();
     endSpaceSwipe(false);
     priorTap = null;
@@ -1862,6 +1899,7 @@ export function bindSurface() {
     if (!g || g.id !== e.pointerId) return;
     clearHold(g);
     if (scrollGesture(e, true)) {
+      if (!g.pan) startFling(g);
       gesture = null;
       last = g.point;
       return;
