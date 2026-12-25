@@ -320,6 +320,7 @@ function App() {
           signal: AbortSignal.timeout(6000),
         });
         if (r.ok || r.status === 401) {
+          if (r.status === 401) surface.current?.forgetView?.();
           setMessage("");
           allowRemember(r.headers.get("x-remember-device") === "1");
           setConnected(r.ok);

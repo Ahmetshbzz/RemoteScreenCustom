@@ -51,7 +51,15 @@ heldDelete.dataset = { key: "Backspace" };
 const enterButton = elem("enter");
 enterButton.dataset = { key: "Enter" };
 let timer, repeat;
+const storedView = new Map();
+const windowEvents = {};
 const sandbox = {
+  sessionStorage: {
+    getItem: key => storedView.get(key) ?? null,
+    setItem: (key, value) => storedView.set(key, String(value)),
+    removeItem: key => storedView.delete(key),
+  },
+  addEventListener: (name, fn) => { (windowEvents[name] ??= []).push(fn); },
   document: {
     getElementById: elem,
     querySelectorAll: () => [heldDelete, enterButton],
@@ -729,3 +737,34 @@ assert.equal(mapKey({key:"e",isComposing:true}),undefined);
 assert.equal(mapKey({key:"ArrowRight",ctrlKey:true}).key,"right");
 assert.equal(mapKey({key:"f",metaKey:true}).key,"find");
 console.log("PASS: hybrid input, held drag cancellation, Turkish keyboard, AltGr and shortcuts");
+
+// Yakınlaştırma ve konum arka plan olayını beklemeden saklanır.
+const reloadFrame = () => {
+  vm.runInContext(`screenBox.naturalWidth=screenBox.naturalHeight=0;
+    screenBox.style.width=screenBox.style.height="";
+    $("viewport").scrollLeft=$("viewport").scrollTop=0;
+    zoomScale=1;viewCenter=null;viewEnabled=false;restoreZoom=undefined;
+    dimensions(1600,1000)`, sandbox);
+};
+reloadFrame();
+vm.runInContext("applyZoom(4);recordCenter()", sandbox);
+assert.equal(JSON.parse(storedView.get("rs-resume-view")).scale, 4);
+elem("viewport").scrollLeft = 850;
+elem("viewport").scrollTop = 500;
+vm.runInContext("recordCenter()", sandbox);
+// Çok hızlı yenileme, son kaydı senkron yazar.
+for (const fn of windowEvents.pagehide) fn();
+const savedView = JSON.parse(storedView.get("rs-resume-view"));
+assert.ok(savedView.anchor.x > 0.6 && savedView.anchor.y > 0.5);
+for (let i=0;i<2;i++) {
+  reloadFrame();
+  assert.equal(vm.runInContext("zoomScale",sandbox),4);
+  const actual = vm.runInContext("norm({clientX:220,clientY:175},true)",sandbox);
+  assert.ok(Math.abs(actual.x-savedView.anchor.x)<1e-6 && Math.abs(actual.y-savedView.anchor.y)<1e-6);
+  assert.equal(JSON.parse(storedView.get("rs-resume-view")).scale,4);
+}
+vm.runInContext("applyZoom(1);recordCenter()",sandbox);
+assert.equal(storedView.has("rs-resume-view"),false);
+vm.runInContext("applyZoom(3);recordCenter();forgetView();rememberView()",sandbox);
+assert.equal(storedView.has("rs-resume-view"),false);
+console.log("PASS: zoom scale, screen position, repeated reload, fit reset and logout");

@@ -114,32 +114,41 @@ export function bindSurface() {
   // Keep the user's chosen center separate from transient Safari layout.
   // A keyboard or address-bar resize can clamp scrollTop before pagehide.
   let viewCenter = null;
+  let viewEnabled = false;
+  let lastViewWrite = -Infinity;
   function recordCenter() {
+    // Geçici klavye ölçeği kullanıcının seçtiği görünümü değiştirmez.
+    if (restoreZoom !== undefined) return;
     if (zoomScale <= 1) {
       viewCenter = null;
+      rememberView();
       return;
     }
     const r = $("viewport").getBoundingClientRect();
     if (!r.width || !r.height) return;
-    viewCenter = norm(
+    const center = norm(
       {
         clientX: r.left + r.width / 2,
         clientY: r.top + r.height / 2,
       },
       true,
     );
+    if (!center) return;
+    viewCenter = center;
+    rememberView(false);
   }
-  function rememberView() {
+  function rememberView(force = true) {
+    if (!viewEnabled || !screenBox.naturalWidth || !screenBox.naturalHeight) return;
     try {
-      if (!viewCenter) recordCenter();
       const anchor = viewCenter;
       const scale = restoreZoom ?? zoomScale;
-      if (anchor && scale > 1)
-        sessionStorage.setItem(
-          viewKey,
-          JSON.stringify({ anchor, scale, at: Date.now() }),
-        );
-      else sessionStorage.removeItem(viewKey);
+      if (scale <= 1) {
+        sessionStorage.removeItem(viewKey);
+        lastViewWrite = -Infinity;
+      } else if (anchor && (force || performance.now() - lastViewWrite >= 120)) {
+        sessionStorage.setItem(viewKey, JSON.stringify({ anchor, scale }));
+        lastViewWrite = performance.now();
+      }
     } catch {}
   }
   function dimensions(w, h) {
@@ -154,17 +163,19 @@ export function bindSurface() {
     screenBox.naturalHeight = h;
     fitKeyboardFrame();
     if (first) {
+      viewEnabled = true;
+      lastViewWrite = -Infinity;
       try {
         const view = JSON.parse(sessionStorage.getItem(viewKey));
-        sessionStorage.removeItem(viewKey);
         if (
           view &&
-          Date.now() - view.at < 300000 &&
-          [view.scale, view.anchor.x, view.anchor.y].every(Number.isFinite)
+          Number.isFinite(view.scale) && view.scale > 1 && view.scale <= MAX_ZOOM &&
+          [view.anchor?.x, view.anchor?.y].every(n => Number.isFinite(n) && n >= 0 && n <= 1)
         ) {
           viewCenter = view.anchor;
-          zoomScale = clamp(view.scale, 1, MAX_ZOOM);
-        }
+          zoomScale = view.scale;
+          // Aynı sekmedeki sonraki yenilemeler için kaydı tüketme.
+        } else if (view) sessionStorage.removeItem(viewKey);
       } catch {}
     }
     if (zoomScale > 1) applyZoom(zoomScale, null, viewCenter);
@@ -237,6 +248,8 @@ export function bindSurface() {
     tapID++;
     restoreZoom = undefined;
     viewCenter = null;
+    viewEnabled = false;
+    lastViewWrite = -Infinity;
     zoomScale = 1;
     screenBox.style.width = screenBox.style.height = "";
     $("viewport").classList.remove("zoom");
@@ -250,6 +263,8 @@ export function bindSurface() {
     resetTextBuffer();
   }
   function forgetView() {
+    viewEnabled = false;
+    viewCenter = null;
     try { sessionStorage.removeItem(viewKey); } catch {}
   }
   function open(report, fail, hideMetrics) {
@@ -258,7 +273,6 @@ export function bindSurface() {
     const dispose = (preserveView=false) => {
       if(live===current){
         if(preserveView&&screenBox.naturalWidth)rememberView();
-        if(!preserveView)forgetView();
       }
       current.close();
       if(live===current){live=null;reset();}
@@ -1012,9 +1026,6 @@ export function bindSurface() {
         (!video && pc?.connectionState !== "connected")
       )
         return false;
-      try {
-        sessionStorage.removeItem(viewKey);
-      } catch {}
       suspended = false;
       resetEvidence();
       awaitFrame(3500);
@@ -1636,9 +1647,13 @@ export function bindSurface() {
   });
   $("viewport").addEventListener("touchcancel", cancelAll);
   globalThis.addEventListener?.("blur", cancelAll);
-  globalThis.addEventListener?.("pagehide", cancelAll);
+  globalThis.addEventListener?.("pagehide", () => {
+    rememberView();
+    cancelAll();
+  });
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) {
+      rememberView();
       cancelAll();
       enterPictureInPicture();
     } else leavePictureInPicture();
