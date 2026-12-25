@@ -247,6 +247,15 @@ providers["opendesign"] = {
     },
     "models": {name: {"name": name} for name in models},
 }
+# Keep task context across compaction on fresh installations. Preserve
+# explicit choices in existing OpenCode configurations.
+compaction = config.setdefault("compaction", {})
+compaction.setdefault("auto", True)
+compaction.setdefault("background", False)
+compaction.setdefault("keep", {}).setdefault("tokens", 30000)
+config.setdefault("agents", {}).setdefault("compaction", {}).setdefault(
+    "model", "opendesign/deepseek-v4.1-flash"
+)
 tmp = path + ".tmp"
 with open(tmp, "w") as fh:
     json.dump(config, fh, indent=2)
