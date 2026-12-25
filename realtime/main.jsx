@@ -31,6 +31,7 @@ import {
 } from "lucide-react";
 import { followSession } from "./resume.mjs";
 import { post, bindSurface } from "./app.js";
+import { readStreamPreference, saveStreamPreference } from "./streamPreference.js";
 
 // Remove screenshots left by older builds, including before login.
 try {
@@ -146,8 +147,19 @@ function Performance({ data, visible, dismiss }) {
         />
       </svg>
       <label className="quality">
+        Codec
+        <select id="codec" defaultValue={readStreamPreference("codec")} onChange={event => {
+          saveStreamPreference("codec", event.target.value);
+          window.dispatchEvent(new Event("remote-codec-change"));
+        }}>
+          <option value="auto">Otomatik</option>
+          <option value="h264">H.264 · AVC</option>
+          <option value="h265">H.265 · HEVC</option>
+        </select>
+      </label>
+      <label className="quality">
         Görüntü
-        <select id="quality" defaultValue="auto">
+        <select id="quality" defaultValue={readStreamPreference("quality")} onChange={event => saveStreamPreference("quality", event.target.value)}>
           <option value="auto">Otomatik · En çok 1920×1200</option>
           <option value="5">1920×1200</option>
           <option value="4">1600×1000</option>

@@ -269,3 +269,15 @@ test("hidden pageshow does not create a repeating 50 ms timer",async()=>{
     assert.equal(opens,1);assert.equal(shortTimers,0);
   } finally{globalThis.setTimeout=original;stop();}
 });
+
+test("intentional codec switch reconnects preserving zoom and metrics", async () => {
+  globalThis.window = new EventTarget();
+  globalThis.document = Object.assign(new EventTarget(), {body:{classList:{add(){}}}, hidden:false});
+  globalThis.fetch = async () => ({ok:true,status:200});
+  let opens=0, dismissed=0, preserved;
+  const stop=followSession({open(){opens++; return preserve=>{preserved=preserve;};}, report(){}, end(){assert.fail();}, dismiss(){dismissed++;}});
+  window.dispatchEvent(new Event("remote-codec-change"));
+  await new Promise(resolve=>setTimeout(resolve,400));
+  assert.deepEqual([opens, dismissed, preserved],[2,0,true]);
+  stop();
+});

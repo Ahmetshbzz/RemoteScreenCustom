@@ -11,6 +11,7 @@ const password=fs.readFileSync(0,"utf8").trim();
 assert(/^[a-f0-9]{40}$/.test(password));
 const low=process.env.RS_TEST_HEVC_LEVEL93==="1";
 const reject=process.env.RS_TEST_HEVC_REJECT==="1";
+const switchCodec=process.env.RS_TEST_CODEC_SWITCH==="1";
 const profile=fs.mkdtempSync(path.join(os.tmpdir(),"rs-hevc-chrome-"));
 const chrome=spawn(process.env.CHROMIUM_PATH||"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",[
   "--headless","--disable-background-networking","--no-first-run","--no-default-browser-check",
@@ -81,6 +82,15 @@ let ws;
     assert.equal(seen.width,reject?1280:low?1200:1920);
     assert.equal(seen.height,reject?800:low?750:1200);
     console.log("PASS actual Chrome codec and decode",JSON.stringify(seen));
+    if(switchCodec){
+      await evaluate(`document.querySelector('#metrics').hidden=false; const c=document.querySelector('#codec'); c.value='h264'; c.dispatchEvent(new Event('change',{bubbles:true})); true`);
+      const avc=await waitFor(async()=>{let x=await status();return x?.mime?.toLowerCase()==="video/h264"&&x.decoded>0&&x.width===1920&&x.height===1200&&x.status?.startsWith("RTC")&&x;},40000);
+      assert.equal(avc.connections,2);
+      assert.equal(await evaluate(`localStorage.getItem('rs-stream-codec')`),"h264");
+      await evaluate(`const q=document.querySelector('#quality');q.value='5';q.dispatchEvent(new Event('change',{bubbles:true}));true`);
+      assert.equal(await evaluate(`localStorage.getItem('rs-stream-quality')`),"5");
+      console.log("PASS manual H.264 and 1920×1200 decode",JSON.stringify(avc));
+    }
   } finally {
     ws?.close();
     if(chrome.exitCode===null){chrome.kill("SIGTERM");await Promise.race([new Promise(r=>chrome.once("exit",r)),delay(1500)]);}

@@ -2,6 +2,7 @@ import { desktopKey, desktopMotion } from "./desktop.js";
 import { AdaptiveQuality, RelativeDelay, positiveDelta } from "./adaptive.js";
 import { DecoderPolicy } from "./decoderPolicy.js";
 import { RtcRetryPolicy } from "./rtcPolicy.js";
+import { streamPreference, wantsHevc } from "./streamPreference.js";
 export async function post(path, data, signal) {
   const res = await fetch("/api/" + path, {
     method: "POST",
@@ -109,7 +110,7 @@ export function bindSurface() {
   // Retain only geometry, never pixels or typed text, across a mobile reload.
   const MAX_ZOOM = 10;
   let priorTap = null;
-  let hevcFailed = false, rtcPolicy;
+  let hevcFailed = false, rtcPolicy, previousCodecPreference;
   const hevcCodec = "hev1.1.6.L153.B0";
   const viewKey = "rs-resume-view";
   // Keep the user's chosen center separate from transient Safari layout.
@@ -296,6 +297,12 @@ export function bindSurface() {
     return dispose;
   }
   function connect(report, onError, hideMetrics) {
+    const codecPreference = streamPreference("codec", $("codec")?.value);
+    if (codecPreference !== previousCodecPreference) {
+      rtcPolicy = new RtcRetryPolicy();
+      hevcFailed = false;
+      previousCodecPreference = codecPreference;
+    }
     rtcPolicy ??= new RtcRetryPolicy();
     rtcPolicy.start();
     const url =
@@ -344,7 +351,7 @@ export function bindSurface() {
     let queueLag, lastArrival, lastWsIdle, jitterMs, decoderInfo, trackId, pairId;
     let hevcActive = false, hevcTimer;
     let rtcHevcAttempted = false, rtcFallbackPending = false, rtcAvailable = false;
-    let rtcCodec, inboundRtcCodec;
+    let rtcCodec, inboundRtcCodec, rtcHevcLevel;
     let previous = { time: performance.now(), frames, bytes, drops };
     let sentLevel=5, sentBudget=100;
     function applyQuality(change) {
@@ -530,7 +537,7 @@ export function bindSurface() {
       const supported = RTCRtpReceiver.getCapabilities?.("video")?.codecs ?? [];
       const avc = supported.filter(c => c.mimeType.toLowerCase() === "video/h264"
         && c.sdpFmtpLine?.includes("packetization-mode=1"));
-      const hevc = rtcPolicy.hevcBlocked ? [] : supported.filter(c => c.mimeType.toLowerCase() === "video/h265");
+      const hevc = wantsHevc(codecPreference, rtcPolicy.hevcBlocked) ? supported.filter(c => c.mimeType.toLowerCase() === "video/h265") : [];
       if (typeof tr.setCodecPreferences === "function") {
         try {
           if (hevc.length || avc.length) tr.setCodecPreferences([...hevc, ...avc]);
@@ -580,7 +587,7 @@ export function bindSurface() {
       });
     }
     async function tryHEVC() {
-      if (hevcFailed || !globalThis.VideoDecoder?.isConfigSupported) return;
+      if (!wantsHevc(codecPreference, hevcFailed || rtcPolicy.hevcBlocked) || !globalThis.VideoDecoder?.isConfigSupported) return;
       try {
         const support = await VideoDecoder.isConfigSupported({
           codec: hevcCodec,
@@ -650,7 +657,7 @@ export function bindSurface() {
       clearTimeout(qualityTimer);
       qualityTimer = setTimeout(() => {
         if (quality.value === "auto") {
-          adaptive.resetEvidence();
+          applyQuality(adaptive.manual(5, performance.now()));
         } else {
           applyQuality(adaptive.manual(Number(quality.value),performance.now()));
         }
@@ -888,7 +895,10 @@ export function bindSurface() {
       if (m.answer && !wsOnly && !rtcFallbackPending) {
         try {
           await pc.setRemoteDescription(m.answer);
-          if (!closed && !wsOnly) rtcCodec = m.rtcCodec === "h265" ? "h265" : "h264";
+          if (!closed && !wsOnly) {
+            rtcCodec = m.rtcCodec === "h265" ? "h265" : "h264";
+            rtcHevcLevel = rtcCodec === "h265" ? m.rtcHevcLevel : undefined;
+          }
         } catch {
           fallback();
         }
@@ -992,11 +1002,13 @@ export function bindSurface() {
             "×" +
             (screenBox.naturalHeight || 0),
           rows: [
+            ["Codec tercihi", codecPreference === "auto" ? "Otomatik" : codecPreference === "h265" && (video ? !hevcActive : (inboundRtcCodec ?? rtcCodec) === "h264") ? "H.265 · H.264 yedeği" : codecPreference === "h265" ? "H.265" : "H.264"],
+            ...(rtcCodec === "h265" && !video && rtcHevcLevel < 150 ? [["HEVC profil sınırı", "1200×750 · 30 FPS"]] : []),
             ["Bit hızı hedefi", "%" + adaptive.budget],
             ["Mac kodlayıcı",stats? (stats.hw?"Donanım":"Yazılım"):"—"],
             ["Telefon çözücü", video ? (wsHardwarePreference===true?"Donanım öncelikli (doğrulanmadı)":wsHardwarePreference===false?"Otomatik (doğrulanmadı)":"WebCodecs · bilinmiyor") : decoderInfo??"RTC · bilinmiyor"],
             ["Ek video kuyruğu / jitter",fmt(queueMs)+" / "+fmt(jitterMs)+" ms"],
-            ["Akış", stats?.idle == null ? "—" : stats.idle ? "Durgun · 4 FPS hedefi" : "Hareket · 60 FPS hedefi"],
+            ["Akış", stats?.idle == null ? "—" : stats.idle ? "Durgun · 4 FPS hedefi" : "Hareket · " + (rtcCodec === "h265" && !video && rtcHevcLevel < 150 ? 30 : 60) + " FPS hedefi"],
             [
               "Giriş",
               route === control || wsOnly

@@ -51,7 +51,7 @@ Durgun görüntü için tekrarlar yaklaşık 4 FPS’dir; tabloda hareket sıras
 
 ## Telefon kontrolleri
 
-- Ölçüm panelinde otomatik uyarlama veya sabit çözünürlük sınırı seçilir. Küçük kaynak büyütülmez. Bağlantı kurmak Mac’in ekran modunu değiştirmez. Paneldeki seçim yalnızca akışı ölçekler.
+- Ölçüm panelinde Otomatik, H.264 veya H.265 codec tercihi ve otomatik uyarlama veya sabit çözünürlük sınırı ayrı ayrı seçilir; tercihler tarayıcıda saklanır. Codec değişimi görünümü koruyarak bağlantıyı yeniler. H.265 desteklenmezse H.264 WebRTC yedeği korunur; anlaşılmış HEVC düşük profil sınırı ölçümde gösterilir. Küçük kaynak büyütülmez. Bağlantı kurmak Mac’in ekran modunu değiştirmez. Paneldeki seçim yalnızca akışı ölçekler.
 - Tek parmak dokunur, kaydırır veya büyütülmüş görüntüyü taşır. İki parmağı açmak yakınlaştırır. Birlikte hareket ettirmek iki eksende kaydırır. İki parmakla kısa dokunuş sağ tık gönderir. **Trackpad ve pano** menüsünden hız, doğal kaydırma, geri/ileri, masaüstü değiştirme ve Mission Control seçilebilir. Bu tercihler tarayıcıda saklanır. Kısayollar Mac’te etkin olmalıdır.
 - Panel, Mac’in Erişilebilirlik API’sinin tanıdığı yazı alanlarına dokununca klavye odağı ister. Ön plandaki pencerenin alan türleri ve konumları aktarılır. Alan metni okunmaz. Uygulama bir alanı tanıtmıyorsa veya Safari klavyeyi açmazsa Klavye düğmesini kullanın.
 - Klavyedeki düzenleme alanı son dokunuştan itibaren yazdığınız en fazla 512 karakteri tutar. Mac’te önceden bulunan metni okumaz. İmleci sürükleyin veya metin seçip değiştirin. Uygulamanın otomatik biçimlendirmesi imleci kaydırabilir. Hassas metin yazmadan önce kalkan simgesini açın. Panel bu modda yazılan metni düzenleme alanında tutmaz. Alan değiştirince veya klavye kapanınca tampon temizlenir.

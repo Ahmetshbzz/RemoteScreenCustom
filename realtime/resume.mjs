@@ -14,7 +14,7 @@ export function followSession({ open, report, end, dismiss }) {
   let grace, hiddenAt, leftAt, pipWait, pendingTimeout;
   let pipHeld=false;
   let lastTick = Date.now();
-  function pause(preserveView=false) {
+  function pause(preserveView=false, keepMetrics=false) {
     clearTimeout(grace);
     clearTimeout(pipWait);
     clearTimeout(pendingTimeout);
@@ -27,14 +27,14 @@ export function followSession({ open, report, end, dismiss }) {
     const old=dispose;
     dispose=null;
     old?.(preserveView);
-    dismiss();
+    if (!keepMetrics) dismiss();
   }
   function unavailable() {
     return stopped || away || document.hidden || navigator.onLine === false;
   }
-  function reconnect() {
+  function reconnect(keepMetrics=false) {
     if(stopped)return;
-    pause(true);
+    pause(true, keepMetrics === true);
     report({
       status: navigator.onLine === false ? "Çevrimdışı" : "Yeniden bağlanıyor…",
     });
@@ -194,6 +194,7 @@ export function followSession({ open, report, end, dismiss }) {
     [window, "pageshow", show],
     [window, "focus", () => { if (!document.hidden && away) show(); }],
     [window, "offline", reconnect],
+    [window, "remote-codec-change", () => { attempts = 0; reconnect(true); }],
     [window, "online", show],
   ];
   for (const [target, event, fn] of listeners)
