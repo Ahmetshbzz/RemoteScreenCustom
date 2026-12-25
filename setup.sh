@@ -12,6 +12,8 @@ APP="$HOME_DIR/Applications/Remote Screen.app"
 AGENTS="$HOME_DIR/Library/LaunchAgents"
 MAC_PASSWORD="${RS_MAC_PASSWORD:-}"
 PANEL_PORT=8791
+DISPLAY_MODE="${RS_DISPLAY_MODE:-1920x1200}"
+case "$DISPLAY_MODE" in 1920x1200|keep) ;; *) echo "RS_DISPLAY_MODE must be 1920x1200 or keep." >&2; exit 1 ;; esac
 SIGN_IDENTITY="Remote Screen Local"
 PUBLIC_HOST="${RS_PUBLIC_HOST:-screen.example.com}"
 UID_NUM=$(id -u)
@@ -345,6 +347,8 @@ install_agents() {
 		<string>$origin</string>
 		<key>RS_PORT</key>
 		<string>$PANEL_PORT</string>
+		<key>RS_DISPLAY_MODE</key>
+		<string>$DISPLAY_MODE</string>
 	</dict>
 	<key>KeepAlive</key>
 	<true/>

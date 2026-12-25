@@ -14,5 +14,5 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 <key>LSUIElement</key><true/>
 </dict></plist>
 PLIST
-swiftc -O Panel.swift -o "$APP/Contents/MacOS/Panel"
+swiftc -O Panel.swift DisplayMode.swift -o "$APP/Contents/MacOS/Panel"
 "$(dirname "$0")/sign.sh" "$APP"

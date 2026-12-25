@@ -55,6 +55,7 @@ let ws;
           if(${low}){offer.sdp=offer.sdp.replace(/level-id=180(?=;|\\r|\\n)/g,"level-id=93");}
           return offer;}};
       localStorage.setItem("rs-audio-speaker","off");
+      localStorage.setItem("rs-stream-codec","auto");
     `});
     await call("Page.navigate",{url:"http://127.0.0.1:"+port+"/"});
     await waitFor(()=>evaluate("Boolean(document.querySelector('#password'))"),10000);

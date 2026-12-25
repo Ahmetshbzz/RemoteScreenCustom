@@ -2,7 +2,7 @@
 
 Mac ekranını iPhone Safari’den görüntülemek ve kontrol etmek için tek kullanıcılı, kendi sunucunuzda çalışan bir uygulama.
 
-**Swift** ile ScreenCaptureKit ve VideoToolbox üzerinden H.264 ve desteklenen WebSocket bağlantılarında donanımlı HEVC üretilir. **Rust**, Tokio ve Axum ile oturumları, WebRTC’yi ve ikili WebSocket yedeğini yönetir. **React** paneli sistem temasını izler.
+**Swift** ile ScreenCaptureKit ve VideoToolbox üzerinden H.264 ve desteklenen WebRTC ve WebSocket bağlantılarında donanımlı HEVC üretilir. **Rust**, Tokio ve Axum ile oturumları, WebRTC’yi ve ikili WebSocket yedeğini yönetir. **React** paneli sistem temasını izler.
 
 ## Grok Build ile Mac’i telefondan kullanma
 
@@ -19,6 +19,10 @@ Sıfır bir Grok Build macOS makinede depo kökünde tek komut yeter:
 ```
 
 Bu komut Mac giriş şifresini ayarlar, ChatGPT (Codex ve Skydive ile), OpenCode, BlackHole 2ch ve Cloudflare tünelini kurar, paneli derler, LaunchAgent’ları yükler ve Ekran Kaydı ile Erişilebilirlik izinlerini açmayı dener. Open Design anahtarı varsa `OPENDESIGN_API_KEY` ile verin; anahtar depoya yazılmaz. Adlandırılmış tünel kimlik bilgileri `~/.cloudflared` içindeyse `screen.example.com` kullanılır, yoksa geçici bir `trycloudflare.com` adresi açılır. Panel parolası `~/Library/Application Support/RemoteScreenCustom/panel-password` dosyasına yazılır.
+
+Kurulum, desteklenen Mac'lerde her panel açılışında ana ekranı gerçek **1920×1200 Retina piksel** moduna (960×600 mantıksal, tercihen 60 Hz) getirir. Bu mod bulunamazsa mevcut ekran korunur; yazılım yapay olarak görüntüyü büyütmez. Ekran modunu değiştirmemek için `RS_DISPLAY_MODE=keep ./setup.sh` kullanın. Yeni tarayıcıda varsayılan H.264 ve otomatik kalite tavanı 1920×1200'dür. **Ölçüm** bölümünden codec ve çözünürlük ayrı seçilebilir, ayarlar Safari kapatılıp açıldığında da korunur. iPhone düşük HEVC seviyesi teklif ederse H.265 1200×750 / 30 FPS ile sınırlanabilir; yazı netliği için H.264 ve 1920×1200 önerilir. Aktif çözünürlük ölçümde gösterilir, tavan etiketiyle karıştırılmamalıdır.
+
+Sıfırlanan bir Mac'te aynı depoyu klonlayıp `./setup.sh` çalıştırın. Hesap girişleri, panel parolası, Cloudflare kimlik bilgileri ve macOS izinleri güvenlik nedeniyle depoya eklenmez; yeni makinede gerekenleri yeniden yetkilendirin.
 
 Yalnızca yerelde denemek için:
 
