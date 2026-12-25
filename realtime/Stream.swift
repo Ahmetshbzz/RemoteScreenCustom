@@ -80,7 +80,6 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
   var force = true, hardware = false
   var wantsHEVC = false
   var hevcLevel93 = false
-  private var lastEncode = -Double.infinity
   private var encodeInterval = 0.0
   private var activeFPS = 0
   var quality = 5
@@ -94,14 +93,19 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
     }
   }
   var drops = 0
-  var latest: CMSampleBuffer?
+  private struct CapturedFrame {
+    let sample: CMSampleBuffer
+    let stamp: Double
+    let generation: UInt64
+  }
+  private var latest: CapturedFrame?
   var cadence = FrameCadence()
   let motion = FrameMotion()
   var activeSize: CGSize = .zero
   var pacer: DispatchSourceTimer?
   func refresh() {
     force = true
-    if let latest { submit(latest, age: 0) }
+    if let latest { submit(latest, newSample: cadence.pendingGeneration == latest.generation) }
   }
   let display: SCDisplay
   init(_ display: SCDisplay) { self.display = display }
@@ -182,10 +186,10 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
     activeSize = nextSize
     queue.sync {
       if let old = session { VTCompressionSessionInvalidate(old) }
-      if resized { latest = nil; motion.reset() }
+      if resized { latest = nil; cadence.discardLatest(); motion.reset() }
       session = next
       encodeInterval = wantsHEVC && hevcLevel93 ? 1.0 / 30 : 0
-      lastEncode = -Double.infinity
+      cadence.resetEncoder()
       hardware = accelerated != nil
       refresh()
     }
@@ -208,7 +212,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
       // Duplicate frames keep the decoder warm without spending 60 Hz on a
       // static desktop. Recovery frames bypass the cadence, including on idle.
       if self.cadence.shouldRepeat(at: now(), force: self.force) {
-        self.submit(latest, age: 0)
+        self.submit(latest, newSample: self.cadence.pendingGeneration == latest.generation)
       }
     }
     timer.resume()
@@ -226,29 +230,31 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
         as? [[SCStreamFrameInfo: Any]],
       a.first?[.status] as? Int == SCFrameStatus.complete.rawValue
     else { return }
-    latest = sample
     // A real compositor callback need not contain visible motion. Save the
     // most recent full sample even when quiet so small changes are shown on
     // the next heartbeat. No comparison/encoding work while suspended.
-    guard !cadence.suspended else { return }
-    let changed = motion.changed(image)
-    guard cadence.shouldSubmitSample(at: now(), meaningful: changed, force: force) else { return }
+    let changed = !cadence.suspended && motion.changed(image)
+    let wanted = cadence.shouldSubmitSample(at: now(), meaningful: changed, force: force)
     let displayTime = a.first?[.displayTime] as? UInt64 ?? mach_absolute_time()
-    let stamp = CMClockMakeHostTimeFromSystemUnits(displayTime).seconds
-    submit(sample, age: Int(max(0, now() - stamp) * 1e6))
+    let frame = CapturedFrame(sample: sample,
+      stamp: CMClockMakeHostTimeFromSystemUnits(displayTime).seconds,
+      generation: cadence.latestGeneration)
+    latest = frame
+    guard wanted else { return }
+    submit(frame, newSample: true)
   }
-  func submit(_ sample: CMSampleBuffer, age: Int) {
-    guard !cadence.suspended, let image = sample.imageBuffer, let session else { return }
+  private func submit(_ frame: CapturedFrame, newSample: Bool) {
+    guard !cadence.suspended, let image = frame.sample.imageBuffer, let session else { return }
     let start = now()
-    guard start - lastEncode >= encodeInterval else { return }
+    guard cadence.canEncode(at: start, minimumInterval: encodeInterval) else { return }
     guard slots.wait(timeout: .now()) == .success else {
       drops += 1
       return
     }
     let options = force ? [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary : nil
-    force = false
-    lastEncode = start
-    cadence.submitted(at: start)
+    // Gerçek örneğin yeniden denenmesindeki bekleme yakalama yaşına dahildir.
+    // Eski, bilinçli heartbeat tekrarlarında yaş 0 olarak kalır.
+    let age = newSample ? Int(max(0, start - frame.stamp) * 1e6) : 0
     let idle = !cadence.isActive(at: start)
     // Live frames and repeated idle frames must share one clock. Mixing the
     // ScreenCaptureKit stamp with the host clock makes the phone drop frames
@@ -264,7 +270,11 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
       }
       do { try FileHandle.standardOutput.write(contentsOf: data) } catch { return }
     }
-    if code != 0 {
+    if code == noErr {
+      force = false
+      // Aralık ve pending yalnız VideoToolbox kabul ettikten sonra ilerler.
+      cadence.submitted(at: start, generation: newSample ? frame.generation : nil)
+    } else {
       slots.signal()
       drops += 1
       force = true

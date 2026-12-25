@@ -12,7 +12,7 @@ import VideoToolbox
       var adjustable = FrameCadence()
       precondition(adjustable.setIdleFPS(fps))
       precondition(!adjustable.setIdleFPS(60) && adjustable.idleFPS == fps)
-      adjustable.submitted(at: 0)
+      adjustable.submitted(at: 0, generation: nil)
       precondition(!adjustable.shouldRepeat(at: 0.99 / Double(fps), force: false))
       precondition(adjustable.shouldRepeat(at: 1.01 / Double(fps), force: false))
       precondition(adjustable.shouldSubmitSample(at: 0.001, meaningful: true, force: false))
@@ -22,6 +22,75 @@ import VideoToolbox
       precondition(adjustable.shouldRepeat(at: 100, force: true))
     }
     print("PASS adjustable idle FPS 4/6/8/10, immediate input and suspend preserved")
+    // İlk dokunuşun ardından eski heartbeat, yeni kareyi dolu kodlayıcıya
+    // denk getirebilir. Başka compositor çağrısı olmadan bekleyen kareyi dene.
+    var backlog = FrameCadence()
+    let slots = DispatchSemaphore(value: 2)
+    func attempt(_ t: Double, generation: UInt64?, interval: Double = 0,
+      accepted: Bool = true) -> Bool {
+      guard backlog.canEncode(at: t, minimumInterval: interval),
+        slots.wait(timeout: .now()) == .success else { return false }
+      defer { slots.signal() }
+      guard accepted else { return false }
+      backlog.submitted(at: t, generation: generation)
+      return true
+    }
+    precondition(backlog.shouldSubmitSample(at: 0, meaningful: true, force: false))
+    let old = backlog.latestGeneration
+    precondition(attempt(0, generation: old))
+    backlog.interacted(at: 1.0)
+    precondition(backlog.shouldRepeat(at: 1.0, force: false))
+    precondition(attempt(1.0, generation: nil), "Duplicate heartbeat before actual change")
+    precondition(backlog.shouldSubmitSample(at: 1.001, meaningful: true, force: false))
+    let first = backlog.latestGeneration
+    precondition(slots.wait(timeout: .now()) == .success)
+    precondition(slots.wait(timeout: .now()) == .success)
+    precondition(!attempt(1.001, generation: first))
+    precondition(backlog.pendingGeneration == first)
+    precondition(backlog.shouldRepeat(at: 1.0167, force: false), "Busy slot must not hide first input frame for 250ms")
+    // Yeni özdeş örnek dahi bekleyen görüntünün yerine geçer; sahte eski
+    // gönderim veya VideoToolbox reddi pending neslini silemez.
+    precondition(backlog.shouldSubmitSample(at: 1.017, meaningful: false, force: false))
+    let newest = backlog.latestGeneration
+    precondition(newest != first && backlog.pendingGeneration == newest)
+    slots.signal(); slots.signal()
+    precondition(attempt(1.018, generation: first))
+    precondition(backlog.pendingGeneration == newest)
+    precondition(!attempt(1.034, generation: newest, accepted: false))
+    precondition(backlog.pendingGeneration == newest)
+    precondition(backlog.shouldRepeat(at: 1.035, force: false))
+    precondition(attempt(1.035, generation: newest))
+    precondition(backlog.pendingGeneration == nil)
+    precondition(!backlog.shouldRepeat(at: 1.052, force: false), "Do not repeat at 60 Hz after retry succeeds")
+    print("PASS pending latest: first input frame survives two busy slots, supersession, stale submission, and encode rejection")
+
+    // Main tier 3.1 HEVC: eski tekrar + ilk yeni örnek 30 FPS aralığına
+    // denk gelirse pending sonraki uygun 60 Hz denemesinde kabul edilmelidir.
+    backlog = FrameCadence()
+    let hevcInterval = 1.0 / 30
+    precondition(backlog.shouldSubmitSample(at: 0, meaningful: true, force: false))
+    precondition(attempt(0, generation: backlog.latestGeneration, interval: hevcInterval))
+    backlog.interacted(at: 2.0)
+    precondition(attempt(2.0, generation: nil, interval: hevcInterval))
+    precondition(backlog.shouldSubmitSample(at: 2.003, meaningful: false, force: false))
+    let hevcFirst = backlog.latestGeneration
+    precondition(!attempt(2.003, generation: hevcFirst, interval: hevcInterval))
+    precondition(backlog.shouldRepeat(at: 2.0167, force: false))
+    precondition(!attempt(2.0167, generation: hevcFirst, interval: hevcInterval))
+    precondition(backlog.pendingGeneration == hevcFirst)
+    precondition(backlog.shouldRepeat(at: 2.034, force: false))
+    precondition(attempt(2.034, generation: hevcFirst, interval: hevcInterval))
+    precondition(backlog.pendingGeneration == nil)
+    precondition(!backlog.shouldRepeat(at: 2.05, force: false))
+    precondition(backlog.shouldSubmitSample(at: 2.06, meaningful: true, force: false))
+    backlog.suspend()
+    precondition(backlog.pendingGeneration == nil && !backlog.shouldRepeat(at: 3, force: true))
+    precondition(!backlog.shouldSubmitSample(at: 3.1, meaningful: false, force: true))
+    backlog.resume(at: 3.2)
+    precondition(backlog.shouldRepeat(at: 3.2, force: true))
+    backlog.resetEncoder()
+    precondition(backlog.canEncode(at: 3.2, minimumInterval: hevcInterval))
+    print("PASS HEVC 30 FPS guard: latest small input update retried at 34 ms without bypassing limit; suspend clears pending")
     // Her saniye bir değişim, aralarda aynı görüntüyü bildiren 60 Hz compositor.
     var periodic = FrameCadence()
     var packets = 0
@@ -31,14 +100,14 @@ import VideoToolbox
       let submit = periodic.shouldSubmitSample(at: time, meaningful: changed, force: false)
       precondition(!changed || submit)
       if submit || periodic.shouldRepeat(at: time, force: false) {
-        periodic.submitted(at: time)
+        periodic.submitted(at: time, generation: periodic.pendingGeneration)
         packets += 1
       }
     }
     precondition(packets == 40, "Unexpected repeated frames after isolated changes")
     periodic.interacted(at: 10)
     precondition(periodic.shouldRepeat(at: 10, force: false))
-    periodic.submitted(at: 10)
+    periodic.submitted(at: 10, generation: nil)
     precondition(!periodic.shouldRepeat(at: 10.02, force: false))
     precondition(periodic.shouldSubmitSample(at: 10.021, meaningful: false, force: false))
     print("PASS periodic changes: \(packets) frames/10s")
@@ -46,9 +115,9 @@ import VideoToolbox
     var cadence = FrameCadence()
     var scheduled: [(Double, Bool)] = []
     func emit(_ t: Double, changed: Bool = false, force: Bool = false) {
-      if changed { cadence.changed(at: t) }
-      if !cadence.suspended && (changed || cadence.shouldRepeat(at: t, force: force)) {
-        cadence.submitted(at: t)
+      let wanted = changed && cadence.shouldSubmitSample(at: t, meaningful: true, force: force)
+      if !cadence.suspended && (wanted || cadence.shouldRepeat(at: t, force: force)) {
+        cadence.submitted(at: t, generation: cadence.pendingGeneration)
         scheduled.append((t, force))
       }
     }
@@ -122,7 +191,7 @@ import VideoToolbox
       guard !compositor.suspended else { return }
       let changed = gate.changed(image)
       if compositor.shouldSubmitSample(at: t, meaningful: changed, force: force) {
-        compositor.submitted(at: t)
+        compositor.submitted(at: t, generation: compositor.pendingGeneration)
         emitted.append((t, image))
       }
     }

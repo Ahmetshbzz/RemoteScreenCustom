@@ -309,6 +309,12 @@ fn hevc_payloads(data: &Bytes, mtu: usize) -> Result<Vec<Bytes>> {
     }
     Ok(fragments)
 }
+// Teşhis/bariyer kimliğinin dışında hiçbir istemci değerini geri yansıtma.
+fn input_control_id(value: &Value, key: &str) -> Option<u64> {
+    let fields = value.as_object()?;
+    if fields.len() != 1 { return None; }
+    fields.get(key)?.as_u64().filter(|id| (1..=2_147_483_647).contains(id))
+}
 async fn rtc(
     offer: Value,
     prefer_hevc: bool,
@@ -337,17 +343,36 @@ async fn rtc(
         .await?,
     ));
     let pc = &peer.0;
+    let last_echo = Arc::new(Mutex::new(Instant::now() - Duration::from_secs(1)));
     pc.on_data_channel(Box::new(move |channel| {
         let commands = commands.clone();
+        let last_echo = last_echo.clone();
         Box::pin(async move {
             if channel.label() != "input" {
                 let _ = channel.close().await;
                 return;
             }
+            let echo_channel = Arc::downgrade(&channel);
             channel.on_message(Box::new(move |msg| {
                 let commands = commands.clone();
+                let echo_channel = echo_channel.clone();
+                let last_echo = last_echo.clone();
                 Box::pin(async move {
                     if msg.is_string && msg.data.len() <= 4096 {
+                        if msg.data.len() <= 64 && let Ok(v)=serde_json::from_slice::<Value>(&msg.data)
+                            && v.get("inputPing").is_some() {
+                            if let Some(id) = input_control_id(&v,"inputPing") {
+                                let allowed = {
+                                    let mut last = last_echo.lock().unwrap();
+                                    if last.elapsed() < Duration::from_millis(250) { false }
+                                    else { *last = Instant::now(); true }
+                                };
+                                if allowed && let Some(ch) = echo_channel.upgrade() {
+                                    let _ = timeout(Duration::from_millis(100), ch.send_text(json!({"inputPong":id}).to_string())).await;
+                                }
+                            }
+                            return;
+                        }
                         let _ = commands.send(msg.data).await;
                     }
                 })
@@ -570,11 +595,12 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
     let mut websocket_only = false;
     let mut hevc_requested = false;
     let mut rtc_hevc_active = false;
-    send(&mut ws, json!({"ice":ice,"idleFpsSupported":cfg!(target_os = "macos"),"fieldProbeSupported":cfg!(target_os = "macos")})).await?;
+    send(&mut ws, json!({"ice":ice,"idleFpsSupported":cfg!(target_os = "macos"),"fieldProbeSupported":cfg!(target_os = "macos"),"inputFenceSupported":true})).await?;
     let mut window = Instant::now();
     let mut count = 0;
     let mut last_level = Instant::now() - Duration::from_secs(5);
     let mut last_field_probe = Instant::now() - Duration::from_secs(1);
+    let mut last_input_barrier = Instant::now() - Duration::from_secs(1);
     let mut field_log_at = Instant::now() - Duration::from_secs(5);
     let mut field_taps = [0_u32; 3];
     let mut keyboard_diag_start = Instant::now();
@@ -680,7 +706,7 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
             Some(message) = direct.recv() => {
                 if stream.is_empty(){continue}
                 let v:Value=serde_json::from_slice(&message).unwrap_or(Value::Null);
-                if ["level","idr","hevc","budget","idleFps","offer","suspend","fallback","ping"].iter().any(|key| v.get(*key).is_some()) {
+                if ["level","idr","hevc","budget","idleFps","offer","suspend","fallback","ping","inputBarrier","inputPing"].iter().any(|key| v.get(*key).is_some()) {
                     Value::Null
                 } else {v}
             }
@@ -688,6 +714,18 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
                 let Some(Ok(Message::Text(text))) = message else {break};
                 ensure!(s.valid());
                 let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+                if v.get("inputBarrier").is_some() {
+                    // Bu WS mesajını ancak önceki WS girişleri sırayla native stdin'e
+                    // yazıldıktan sonra görüyoruz. İstemci yeni WS girişi yaptıysa ACK'yi atar.
+                    if let Some(id) = input_control_id(&v,"inputBarrier")
+                        && !websocket_only && !stream.is_empty() && drag.is_none()
+                        && !paused.load(std::sync::atomic::Ordering::Relaxed)
+                        && last_input_barrier.elapsed() >= Duration::from_millis(250) {
+                        last_input_barrier=Instant::now();
+                        send(&mut ws,json!({"inputBarrierAck":id})).await?;
+                    }
+                    continue;
+                }
                 if v.get("scrollDiag").is_some() {
                     if keyboard_diag_start.elapsed() >= Duration::from_secs(1) {
                         keyboard_diag_start = Instant::now();
@@ -1053,6 +1091,11 @@ mod tests {
             client.add_transceiver_from_kind(RTPCodecType::Video, Some(RTCRtpTransceiverInit{
                 direction: RTCRtpTransceiverDirection::Recvonly, send_encodings: vec![]
             })).await?;
+            let dc = client.create_data_channel("input",None).await?;
+            let (echo_tx,mut echo_rx)=mpsc::channel(2);
+            dc.on_message(Box::new(move |message| {
+                let echo_tx=echo_tx.clone();Box::pin(async move {let _=echo_tx.send(message.data).await;})
+            }));
             let (received_tx,mut received_rx)=mpsc::channel(16);
             client.on_track(Box::new(move |track,_,_| {
                 let received_tx=received_tx.clone();
@@ -1069,13 +1112,27 @@ mod tests {
             let offer=serde_json::to_value(client.local_description().await.unwrap())?;
             let (frames_tx,frames_rx)=watch::channel(None);
             let (answer_tx,mut answer_rx)=mpsc::channel(16);
-            let (commands_tx,_commands_rx)=mpsc::channel(16);
+            let (commands_tx,mut commands_rx)=mpsc::channel(16);
             let task=tokio::spawn(rtc(offer,prefer_hevc,vec![],frames_rx,answer_tx,commands_tx));
             let message=timeout(Duration::from_secs(8),answer_rx.recv()).await?.unwrap();
             assert_eq!(message["rtcCodec"],codec.name());
             let answer:RTCSessionDescription=serde_json::from_value(message["answer"].clone())?;
             assert!(answer.sdp.contains(if prefer_hevc {"H265/90000"} else {"H264/90000"}));
             client.set_remote_description(answer).await?;
+            timeout(Duration::from_secs(8),async{
+                while dc.ready_state()!=webrtc::data_channel::data_channel_state::RTCDataChannelState::Open {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }).await?;
+            dc.send_text(r#"{"inputPing":73}"#).await?;
+            let echo=timeout(Duration::from_secs(2),echo_rx.recv()).await?.unwrap();
+            assert_eq!(serde_json::from_slice::<Value>(&echo)?,json!({"inputPong":73}));
+            assert!(commands_rx.try_recv().is_err());
+            for id in ["tap","text","dragEnd"] { dc.send_text(json!({"kind":id}).to_string()).await?; }
+            for id in ["tap","text","dragEnd"] {
+                let message=timeout(Duration::from_secs(2),commands_rx.recv()).await?.unwrap();
+                assert_eq!(serde_json::from_slice::<Value>(&message)?["kind"],id);
+            }
             let source = if prefer_hevc { vec![0x26,1,0x55] } else {vec![0x65,0x55]};
             let wrong = if prefer_hevc { vec![0x65,0xaa] } else {vec![0x26,1,0xaa]};
             let mut seen=None;

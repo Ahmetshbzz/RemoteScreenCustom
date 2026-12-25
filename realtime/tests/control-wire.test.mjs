@@ -10,3 +10,9 @@ test('malformed, incomplete and unexpected control values never masquerade as va
  assert.equal(decodeControlMessage('{'),null);assert.equal(decodeControlMessage('[]'),null);assert.equal(decodeControlMessage(null),null);
  assert.deepEqual(decodeControlMessage(JSON.stringify({fieldRect:[1,2],ice:{},answer:{type:'offer',sdp:'invalid'},error:5,stats:{seq:'bad'},pong:'bad',fields:[[1,2,3,4,0],[1,2]]})),{fields:[[1,2,3,4,0]],stats:{}});
 });
+
+test("route barrier wire accepts only integer IDs and explicit capability",()=>{
+ assert.deepEqual(decodeControlMessage('{"inputFenceSupported":true,"inputBarrierAck":42}'),{inputFenceSupported:true,inputBarrierAck:42});
+ assert.deepEqual(decodeControlMessage('{"inputFenceSupported":"yes","inputBarrierAck":-1}'),{});
+ assert.deepEqual(decodeControlMessage('{"inputBarrierAck":1.5}'),{});
+});

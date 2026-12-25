@@ -17,6 +17,7 @@ import { AutoKeyboardState, fieldContains, targetForTouch, validFieldRect } from
 import { AdaptiveQuality, RelativeDelay, positiveDelta } from "./adaptive.ts";
 import { DecoderPolicy } from "./decoderPolicy.ts";
 import { RtcRetryPolicy } from "./rtcPolicy.ts";
+import { InputRouteFence, InputEcho, selectedIcePair, icePath } from "./inputRoute.ts";
 import { streamPreference, wantsHevc } from "./streamPreference.ts";
 export async function post(path: string, data: unknown, signal?: AbortSignal) {
   const res = await fetch("/api/" + path, {
@@ -373,6 +374,8 @@ export function bindSurface() {
     let lastReply = performance.now();
     let wsOnly = false,
       rtcReady = false;
+    const routeFence=new InputRouteFence(),inputEcho=new InputEcho();
+    let inputFenceSupported=false,mediaIcePath:string|undefined,dcIcePath:string|undefined,lastInputAttempt=-Infinity;
     let frameDeadline:Timer|undefined, refreshTimer:Timer|undefined, permissionPending = false;
     function awaitFrame(ms:number) {
       frameWait.hidden = false;
@@ -436,6 +439,7 @@ export function bindSurface() {
       adaptive.resetEvidence();
       relativeDelay.reset();
       queueLag=lastArrival=lastWsIdle=jitterMs=mediaRTT=decoderInfo=trackId=pairId=inboundRtcCodec=undefined;
+      mediaIcePath=dcIcePath=undefined;
       previous={time:performance.now(),frames,bytes,drops};
       stalls=0;
     }
@@ -451,6 +455,7 @@ export function bindSurface() {
     function close() {
       if (closed) return;
       closed = true;
+      routeFence.cancel();inputEcho.reset();
       window.dispatchEvent(new Event("remote-disconnect"));
       screenBox.removeEventListener("pointerdown", resume);
       requestSharp = () => {};
@@ -505,7 +510,19 @@ export function bindSurface() {
       setMode(mode);
       feedback("Rengi değişen bir hedefe dokun");
     };
+    function quietInput(){return !document.hidden&&!suspended&&!pointers.size&&!gesture&&!selection&&flingTimer===null&&!composing&&!virtualDeleteHeld&&!physicalKeys.size&&performance.now()-lastInputAttempt>=120;}
+    function tryInputUpgrade(){
+      if(!inputFenceSupported||closed||wsOnly||rtcFallbackPending||route!==control||channel?.readyState!=="open"||!quietInput()||inputEcho.value(performance.now())===undefined||control.bufferedAmount>2048||channel.bufferedAmount>2048)return;
+      const id=routeFence.begin(performance.now());
+      if(id!==undefined&&!signal({inputBarrier:id}))routeFence.cancel();
+    }
+    function pingInput(){
+      if(!inputFenceSupported||closed||suspended||wsOnly||channel?.readyState!=="open"||channel.bufferedAmount>2048)return;
+      const id=inputEcho.begin(performance.now());
+      if(id!==undefined)try{channel.send(JSON.stringify({inputPing:id}));}catch{inputEcho.reset();}
+    }
     function input(data:InputCommand) {
+      lastInputAttempt=performance.now();
       if (
         (!video && pc?.connectionState !== "connected") ||
         control.readyState !== 1 ||
@@ -523,6 +540,7 @@ export function bindSurface() {
       }
       // Keep one ordered path for the entire gesture and keyboard sequence.
       route ??= channel?.readyState === "open" ? channel : control;
+      if(route===control)routeFence.cancel();
       if (route.readyState !== "open" && route.readyState !== 1)
         return fail("Giriş bağlantısı kesildi", true);
       if (
@@ -590,7 +608,14 @@ export function bindSurface() {
       timeout = setTimeout(fallback, 12000);
       const peer=pc = new RTCPeerConnection({ iceServers: ice });
       channel = pc.createDataChannel("input", { ordered: true });
+      const inputChannel=channel;
+      inputChannel.onopen=()=>pingInput();
+      inputChannel.onmessage=({data})=>{
+        if(channel!==inputChannel||closed||suspended||wsOnly)return;
+        if(inputEcho.receive(data,performance.now()))tryInputUpgrade();
+      };
       channel.onclose = () => {
+        routeFence.cancel();inputEcho.reset();
         if (route === channel && !wsOnly && !closed) {
           if (control.readyState === 1) fallback();
           else fail("Giriş kanalı kapandı", true);
@@ -681,6 +706,7 @@ export function bindSurface() {
           : "WebRTC yeniden bağlanıyor.", true);
       }
       wsOnly = true;
+      routeFence.cancel();inputEcho.reset();
       route = control;
       resetEvidence();
       signal({ fallback: true });
@@ -912,6 +938,11 @@ export function bindSurface() {
       if (closed||!m) return;
       if (m.error)
         return fail(m.error, String(m.error).includes("Yakalama durdu"));
+      if(m.inputBarrierAck!==undefined){
+        // ACK, yalnız o bariyerden sonra WS'ye yeni giriş gitmediyse geçişi açar.
+        if(routeFence.acknowledge(m.inputBarrierAck,performance.now())&&route===control&&channel?.readyState==="open"&&!wsOnly&&!rtcFallbackPending&&quietInput()&&inputEcho.value(performance.now())!==undefined)route=channel;
+        return;
+      }
       if (m.permissionPending === true && !frames) {
         permissionPending = true;
         report({status:"Mac izinleri kontrol ediliyor…"});
@@ -964,6 +995,7 @@ export function bindSurface() {
       }
       if (m.idleFps!==undefined && [4,6,8,10].includes(m.idleFps)) idleFpsApplied = m.idleFps;
       if (m.ice) {
+        inputFenceSupported=m.inputFenceSupported===true;
         idleFpsSupported = m.idleFpsSupported === true;
         fieldProbeSupported = m.fieldProbeSupported === true;
         sendIdleFps();
@@ -1010,8 +1042,9 @@ export function bindSurface() {
         report.forEach((s) => {
           if (s.type==="inbound-rtp" && (s.kind==="video" || s.mediaType==="video") &&
               (!inbound || (s.bytesReceived??0)>(inbound.bytesReceived??0))) inbound=s;
-          if (s.type==="candidate-pair" && s.nominated && s.state==="succeeded") selected=s;
+
         });
+        selected=selectedIcePair(report,inbound?.transportId);
         if (inbound) {
           if (trackId!==undefined && trackId!==inbound.id) resetEvidence();
           trackId=inbound.id;
@@ -1040,7 +1073,9 @@ export function bindSurface() {
           if (pairId!==undefined && pairId!==selected.id) adaptive.resetEvidence();
           pairId=selected.id;
           mediaRTT=finite(selected.currentRoundTripTime)?selected.currentRoundTripTime*1000:undefined;
-        } else mediaRTT=undefined;
+          mediaIcePath=icePath(report.get(selected.localCandidateId),report.get(selected.remoteCandidateId));
+        } else {mediaRTT=undefined;mediaIcePath=undefined;}
+        try{const pair=peer.sctp?.transport?.iceTransport?.getSelectedCandidatePair?.();dcIcePath=icePath(pair?.local,pair?.remote);}catch{dcIcePath=undefined;}
       }
       const time=performance.now(),seconds=(time-previous.time)/1000;
       if(seconds<=0)return;
@@ -1103,9 +1138,11 @@ export function bindSurface() {
             ["Veri hızı", fmt(mbps) + " Mb/s"],
             ["Kodlanan / sunum", fmt(captureFPS) + " / " + fmt(fps) + " fps"],
             [
-              "RTT kontrol / ICE",
-              fmt(rtt) + " / " + fmt(video ? NaN : mediaRTT) + " ms",
+              "RTT WS / DC / ICE",
+              fmt(rtt) + " / " + fmt(inputEcho.value(time)) + " / " + fmt(video ? NaN : mediaRTT) + " ms",
             ],
+            ...(mediaIcePath ? [["Görüntü ICE yolu",mediaIcePath]] : []),
+            ...(dcIcePath ? [["DataChannel ICE yolu",dcIcePath]] : []),
             ["Düşen kaynak / alıcı", (stats?.drops ?? "—") + " / " + drops],
             ["Yakalama yaşı", fmt((stats?.capture || NaN) / 1000) + " ms"],
             [
@@ -1122,6 +1159,7 @@ export function bindSurface() {
       if(control.readyState!==1)return;
       // Slow getStats must not accumulate promises or stop control keepalives.
       signal({ping:performance.now()});
+      pingInput();
       // Source/presentation liveness is independent of getStats(), which
       // some browsers resolve slowly or never resolve during a transition.
       const sourceAdvanced=(positiveDelta(stats?.seq,checkedSequence)??NaN)>0;
@@ -1149,6 +1187,7 @@ export function bindSurface() {
       // Pausing or suspending here would freeze that window.
       if (pictureInPictureOpen()) return true;
       suspended = true;
+      routeFence.cancel();inputEcho.reset();
       rtcPolicy.start();
       resetEvidence();
       trustedTap = -Infinity;
@@ -1227,6 +1266,8 @@ export function bindSurface() {
     blockSingle = false,
     touchPairState:Pair|null = null;
   const pointers = new Map<number,Point>();
+  const physicalKeys=new Set<string>();
+  let virtualDeleteHeld=false;
   function pairFromTouches(list:TouchList|Touch[]|null|undefined):Pair|null {
     if (!list || list.length < 2) return null;
     const a = list[0],
@@ -1637,6 +1678,7 @@ export function bindSurface() {
   }
   const motion = desktopMotion((event) => send(event));
   screenBox.addEventListener("keydown", (e) => {
+    physicalKeys.add(e.code||e.key);
     cancelFling();
     if (document.activeElement !== screenBox || document.hidden || keyboardOpen()) return;
     if (e.shiftKey && e.key === "Escape") {
@@ -1656,6 +1698,8 @@ export function bindSurface() {
         && e.data && e.data.length <= 512) send({kind:"text", text:e.data});
   });
   screenBox.addEventListener("contextmenu", (e) => e.preventDefault());
+  screenBox.addEventListener("keyup",e=>physicalKeys.delete(e.code||e.key));
+  screenBox.addEventListener("blur",()=>physicalKeys.clear());
   screenBox.addEventListener("wheel", (e) => {
     cancelFling();
     const point = norm(e);
@@ -1781,6 +1825,7 @@ export function bindSurface() {
     if (scrollGesture(e)) e.preventDefault();
   });
   function cancelAll() {
+    physicalKeys.clear();
     cancelFling();
     motion.cancel();
     endSpaceSwipe(false);
@@ -2437,6 +2482,7 @@ export function bindSurface() {
     flushText();
   });
   editor.addEventListener("keydown", (e) => {
+    physicalKeys.add(e.code||e.key);
     if (composing || e.isComposing) return;
     if (
       ["Enter", "Tab", "Escape", "ArrowUp", "ArrowDown"].includes(e.key) ||
@@ -2446,6 +2492,8 @@ export function bindSurface() {
       special(e.key);
     }
   });
+  editor.addEventListener("keyup",e=>physicalKeys.delete(e.code||e.key));
+  editor.addEventListener("blur",()=>physicalKeys.clear());
   resetTextBuffer();
   document.querySelectorAll<HTMLButtonElement>("[data-key]").forEach((b) => {
     if (b.dataset.key !== "Backspace") {
@@ -2463,11 +2511,13 @@ export function bindSurface() {
       if (repeat !== null) clearInterval(repeat);
       delay = repeat = null;
       held = false;
+      virtualDeleteHeld=false;
     }
     b.addEventListener("pointerdown", (e) => {
       if (!e.isPrimary || held) return;
       e.preventDefault();
       held = true;
+      virtualDeleteHeld=true;
       b.setPointerCapture?.(e.pointerId);
       backspace();
       delay = setTimeout(() => {
