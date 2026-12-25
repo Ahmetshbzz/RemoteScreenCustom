@@ -82,8 +82,13 @@ export default function Tools({ surface, closeStats }: {surface:React.RefObject<
         !document.hasFocus()
       )
         return;
-      // Safari typically requires a tap. Fetch text automatically only when
-      // the browser explicitly grants background clipboard writes.
+      // Kullanıcının uzak kopyalama dokunuşu hâlâ geçerliyse tarayıcıya
+      // doğrudan yazma isteği gönder. İzin yoksa tek dokunuşluk yedek kalır.
+      if (navigator.userActivation?.isActive && typeof navigator.clipboard?.write === "function" && typeof window.ClipboardItem === "function") {
+        void transfer("copy", undefined, revision, true);
+        return;
+      }
+      // Etkileşim süresi bittiyse yalnız açık arka plan izniyle otomatik aktar.
       try {
         const access = await navigator.permissions.query({
           name: "clipboard-write",
@@ -96,7 +101,8 @@ export default function Tools({ surface, closeStats }: {surface:React.RefObject<
           !document.hidden &&
           document.hasFocus() &&
           latest.current === revision &&
-          handled.current !== revision
+          handled.current !== revision &&
+          !request.current
         )
           transfer("copy", undefined, revision, true);
       } catch {
