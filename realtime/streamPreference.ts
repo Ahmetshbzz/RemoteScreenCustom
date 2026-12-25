@@ -1,16 +1,17 @@
 // Yalnız doğrulanmış kullanıcı tercihleri saklanır; gerçek codec anlaşması ayrı kalır.
 const values = { codec: ["auto", "h264", "h265"], quality: ["auto", "5", "4", "3", "1", "0"], idleFps: ["4", "6", "8", "10"] };
-export function streamPreference(key, value) {
-  return values[key]?.includes(value) ? value : key === "idleFps" ? "4" : key === "codec" && value == null ? "h264" : "auto";
+export type StreamKey = keyof typeof values;
+export function streamPreference(key: string, value: unknown): string {
+  return typeof value==="string" && Object.hasOwn(values,key) && values[key as StreamKey].includes(value) ? value : key === "idleFps" ? "4" : key === "codec" && value == null ? "h264" : "auto";
 }
-export function readStreamPreference(key) {
+export function readStreamPreference(key: StreamKey) {
   try { return streamPreference(key, localStorage.getItem("rs-stream-" + key)); }
   catch { return streamPreference(key, null); }
 }
-export function saveStreamPreference(key, value) {
+export function saveStreamPreference(key: StreamKey, value: string) {
   try { localStorage.setItem("rs-stream-" + key, streamPreference(key, value)); }
   catch {}
 }
-export function wantsHevc(preference, blocked) {
+export function wantsHevc(preference: string, blocked: boolean) {
   return preference !== "h264" && !blocked;
 }

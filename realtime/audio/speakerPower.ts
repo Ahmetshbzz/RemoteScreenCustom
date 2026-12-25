@@ -1,9 +1,9 @@
 // Yalnızca hoparlörün oynatma bağlamını yöneten sessizlik protokolü.
 // Mikrofonun ayrı AudioContext'ine dokunmaz.
-export function speakerPower(context, port, current) {
-  let quiet = false, token = 0, pending, suspending, retryAt = 0;
+export function speakerPower(context: AudioContext, port: {postMessage:(data:unknown,transfer?:Transferable[])=>void}, current: () => boolean) {
+  let quiet = false, token = 0, pending: Promise<void> | null = null, suspending: Promise<void> | null = null, retryAt = 0;
   let hasRun = context.state === "running";
-  function resume(event, force = false) {
+  function resume(event: Event | null = null, force = false) {
     if (!current() || suspending) return;
     if (context.state === "running") { hasRun = true; return; }
     // İlk Safari dokunuşu sessizlik sırasında da izin kilidini açabilmeli.
@@ -26,7 +26,7 @@ export function speakerPower(context, port, current) {
     // İş parçacığı tamponun tamamını oynatmadan bağlamı askıya alma.
     port.postMessage({ quiet: ++token });
   }
-  function packet(data) {
+  function packet(data: ArrayBuffer) {
     if (!current()) return;
     const waking = quiet;
     if (waking) {
@@ -36,7 +36,7 @@ export function speakerPower(context, port, current) {
     port.postMessage(data, [data]);
     resume(null, waking);
   }
-  function drained(message) {
+  function drained(message: {drained?: number} | null | undefined) {
     if (!current() || !quiet || message?.drained !== token ||
         suspending || context.state !== "running" || !context.suspend) return;
     let request;

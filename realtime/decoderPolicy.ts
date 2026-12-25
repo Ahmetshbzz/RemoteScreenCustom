@@ -1,10 +1,10 @@
 // Prefer hardware when supported, never require it. A preference is not
 // evidence of the actual decoder implementation.
 export class DecoderPolicy {
-  rejected=new Set();
-  prefersHardware(codec){return !this.rejected.has(codec);}
-  configure(decoder,codec) {
-    const base={codec,optimizeForLatency:true};
+  rejected=new Set<string>();
+  prefersHardware(codec: string){return !this.rejected.has(codec);}
+  configure(decoder: Pick<VideoDecoder, "configure">,codec: string) {
+    const base: VideoDecoderConfig={codec,optimizeForLatency:true};
     if(this.prefersHardware(codec)){
       try {
         decoder.configure({...base,hardwareAcceleration:"prefer-hardware"});
@@ -16,7 +16,7 @@ export class DecoderPolicy {
     decoder.configure(base);
     return false;
   }
-  retryWithoutHardware(codec) {
+  retryWithoutHardware(codec: string | undefined) {
     if(!codec||!this.prefersHardware(codec))return false;
     this.rejected.add(codec);
     return true;

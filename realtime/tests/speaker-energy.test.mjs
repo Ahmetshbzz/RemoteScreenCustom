@@ -1,15 +1,17 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";
+import { transformSync } from "esbuild";
 import { readFileSync } from "node:fs";
-import { speakerPower } from "../audio/speakerPower.js";
+import { speakerPower } from "../audio/speakerPower.ts";
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
 function fixture(rate = 48000) {
   let Processor;
   const messages = [], output = [];
-  vm.runInNewContext(readFileSync(new URL("../audio/listen.js", import.meta.url), "utf8"), {
+  vm.runInNewContext(transformSync(readFileSync(new URL("../audio/listen.ts", import.meta.url), "utf8"),{loader:"ts"}).code, {
     AudioWorkletProcessor: class { port = { postMessage: value => messages.push(value) }; },
+    ArrayBuffer,
     sampleRate: rate,
     registerProcessor: (name, value) => { assert.equal(name, "listen"); Processor = value; },
   });

@@ -1,3 +1,5 @@
+const { transformSync } = require("esbuild");
+const tsSource = file => transformSync(require("node:fs").readFileSync(file,"utf8"),{loader:"ts",format:"esm",target:"es2022"}).code.replace(/export\s*\{[\s\S]*?\};?\s*$/m, "");
 const assert = require("node:assert/strict"),
   fs = require("fs"),
   vm = require("vm");
@@ -91,12 +93,13 @@ const sandbox = {
   console,
 };
 vm.createContext(sandbox);
-vm.runInContext(fs.readFileSync("desktop.js", "utf8").replaceAll("export function", "function"), sandbox);
-vm.runInContext(fs.readFileSync("fieldKeyboard.js", "utf8").replaceAll("export ", ""), sandbox);
+vm.runInContext(tsSource("desktop.ts"), sandbox);
+vm.runInContext(tsSource("fieldKeyboard.ts"), sandbox);
+vm.runInContext(tsSource("panelTypes.ts"), sandbox);
+vm.runInContext(tsSource("rtcPolicy.ts"), sandbox);
 vm.runInContext(
-  fs
-    .readFileSync("app.js", "utf8")
-    .split(/export function bindSurface\(\)\s*\{/)[1]
+  tsSource("app.ts")
+    .split(/function bindSurface\(\)\s*\{/)[1]
     .split(/return \{\s*open,\s*prefs,/)[0] + "\nsend=(data)=>globalThis.capture(data);",
   sandbox,
 );

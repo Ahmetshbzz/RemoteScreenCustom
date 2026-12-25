@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { desktopMotion } from "../desktop.js";
+import { desktopMotion } from "../desktop.ts";
 
 test("wheel bursts retain movement, obey the per-event limit and cancel pending gesture", async () => {
   const events = [];

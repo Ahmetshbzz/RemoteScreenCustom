@@ -1,0 +1,47 @@
+import { finite, isRecord } from "./panelTypes.ts";
+import { validFieldRect } from "./fieldKeyboard.ts";
+import type { FieldRect } from "./fieldKeyboard.ts";
+export interface CaptureStats {capture?:number;encode?:number;drops?:number;seq?:number;time?:number;hw?:boolean;hevc?:boolean;idle?:boolean;}
+export interface ControlMessage {
+  error?:string; permissionPending?:boolean; inputRejected?:boolean; dictation?:boolean; known?:boolean; initial?:boolean;
+  clipboard?:number; available?:boolean; fields?:FieldRect[]; fieldProbe?:number; fieldTap?:number; fieldType?:number; fieldRect?:FieldRect;
+  idleFps?:number; ice?:RTCIceServer[]; idleFpsSupported?:boolean; fieldProbeSupported?:boolean;
+  answer?:RTCSessionDescriptionInit; rtcCodec?:string; rtcHevcLevel?:number; fallback?:boolean; pong?:number; stats?:CaptureStats;
+}
+function iceServers(value:unknown):RTCIceServer[]|undefined {
+  if(!Array.isArray(value))return;
+  const result:RTCIceServer[]=[];
+  for(const entry of value){
+    if(!isRecord(entry))return;
+    const urls=entry.urls;
+    if(typeof urls!=="string" && !(Array.isArray(urls)&&urls.every((u:unknown):u is string=>typeof u==="string")))return;
+    const server:RTCIceServer={urls};
+    if(typeof entry.username==="string")server.username=entry.username;
+    if(typeof entry.credential==="string")server.credential=entry.credential;
+    result.push(server);
+  }
+  return result;
+}
+function captureStats(value:unknown):CaptureStats|undefined {
+  if(!isRecord(value))return;
+  const result:CaptureStats={};
+  for(const key of ["capture","encode","drops","seq","time"] as const){const v=value[key];if(finite(v))result[key]=v;}
+  for(const key of ["hw","hevc","idle"] as const){const v=value[key];if(typeof v==="boolean"||v===0||v===1)result[key]=Boolean(v);}
+  return result;
+}
+// Wire verisi yalnız kullanılabilir, tanımlı alanlarıyla panele girer.
+export function decodeControlMessage(data:unknown):ControlMessage|null {
+  if(typeof data!=="string")return null;
+  let value:unknown;try{value=JSON.parse(data);}catch{return null;}
+  if(!isRecord(value))return null;
+  const result:ControlMessage={};
+  for(const key of ["error","rtcCodec"] as const){const v=value[key];if(typeof v==="string")result[key]=v;}
+  for(const key of ["permissionPending","inputRejected","dictation","known","initial","available","idleFpsSupported","fieldProbeSupported","fallback"] as const){const v=value[key];if(typeof v==="boolean")result[key]=v;}
+  for(const key of ["clipboard","fieldProbe","fieldTap","fieldType","idleFps","rtcHevcLevel","pong"] as const){const v=value[key];if(finite(v))result[key]=v;}
+  if(Array.isArray(value.fields))result.fields=value.fields.filter(validFieldRect);
+  if(validFieldRect(value.fieldRect))result.fieldRect=value.fieldRect;
+  const ice=iceServers(value.ice);if(ice)result.ice=ice;
+  if(isRecord(value.answer)&&value.answer.type==="answer"&&typeof value.answer.sdp==="string")result.answer={type:"answer",sdp:value.answer.sdp};
+  const stats=captureStats(value.stats);if(stats)result.stats=stats;
+  return result;
+}

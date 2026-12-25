@@ -1,4 +1,14 @@
-import { desktopLabels } from "./desktopLabels.js";
+import type { bindSurface } from "./app.ts";
+import { isRecord } from "./panelTypes.ts";
+import type { LucideIcon } from "lucide-react";
+interface ClipboardNotice {done?:string; revision?:number;}
+type ClipboardOperation = "copy"|"paste"|"selection";
+async function clipboardRequest(operation: ClipboardOperation, signal:AbortSignal, text?:string, revision?:number):Promise<{text?:string;revision:number}> {
+  const result=await post("clipboard",{operation,...(text!==undefined?{text}:{}),...(revision!==undefined?{revision}:{})},signal);
+  if(!isRecord(result)||typeof result.revision!=="number"||!Number.isSafeInteger(result.revision))throw Error("Pano yanıtı doğrulanamadı.");
+  return {revision:result.revision,...(typeof result.text==="string"?{text:result.text}:{})};
+}
+import { desktopLabels } from "./desktopLabels.ts";
 import React, { useState, useRef, useEffect } from "react";
 import {
   SlidersHorizontal,
@@ -13,15 +23,15 @@ import {
   PanelsTopLeft,
 } from "lucide-react";
 import { createPortal } from "react-dom";
-import { post } from "./app.js";
+import { post } from "./app.ts";
 
-export default function Tools({ surface, closeStats }) {
+export default function Tools({ surface, closeStats }: {surface:React.RefObject<ReturnType<typeof bindSurface>|null>;closeStats:()=>void}) {
   const [open, show] = useState(false),
     [msg, setMsg] = useState(""),
     [busy, setBusy] = useState(false);
-  const request = useRef(null);
-  const handled = useRef(null);
-  const latest = useRef(null);
+  const request = useRef<AbortController|null>(null);
+  const handled = useRef<number|null>(null);
+  const latest = useRef<number|null>(null);
   const [sync, setSync] = useState(() => {
     try {
       return localStorage.getItem("rs-sync-copy") !== "off";
@@ -31,17 +41,17 @@ export default function Tools({ surface, closeStats }) {
   });
   const syncRef = useRef(sync);
   syncRef.current = sync;
-  const [notice, notify] = useState(null);
+  const [notice, notify] = useState<ClipboardNotice|null>(null);
   useEffect(() => {
     if (!notice) return;
     const timer = setTimeout(() => notify(null), notice.done ? 2200 : 12000);
     return () => clearTimeout(timer);
   }, [notice]);
-  function received(revision) {
-    handled.current = revision;
+  function received(revision:number|undefined) {
+    handled.current = revision??null;
     notify((n) => (n?.revision === revision ? null : n));
   }
-  const manual = useRef(null);
+  const manual = useRef<HTMLTextAreaElement|null>(null);
   const [expanded, expand] = useState(false);
   const close = () => {
     request.current?.abort();
@@ -61,7 +71,7 @@ export default function Tools({ surface, closeStats }) {
     const hide = () => {
       if (document.hidden) reset();
     };
-    const changed = async ({ detail }) => {
+    const changed = async ({ detail }: WindowEventMap["clipboard-change"]) => {
       const revision = (latest.current = detail.clipboard);
       if (document.hidden || revision === handled.current) return;
       notify(detail.available ? { revision } : null);
@@ -78,7 +88,8 @@ export default function Tools({ surface, closeStats }) {
         const access = await navigator.permissions.query({
           name: "clipboard-write",
           allowWithoutGesture: true,
-        });
+          // Chromium'un ek izin alanı DOM tiplerinde tanımlı değildir; destek yoksa catch çalışır.
+        } as unknown as PermissionDescriptor);
         if (
           access.state === "granted" &&
           syncRef.current &&
@@ -92,8 +103,8 @@ export default function Tools({ surface, closeStats }) {
         /* Keep the one-tap action. */
       }
     };
-    const paste = (event) => {
-      if (event.target.id !== "text" || document.hidden || !event.isTrusted)
+    const paste = (event:ClipboardEvent) => {
+      if ((event.target as HTMLElement|null)?.id !== "text" || document.hidden || !event.isTrusted)
         return;
       const value = event.clipboardData?.getData("text/plain");
       if (!value) return;
@@ -122,9 +133,9 @@ export default function Tools({ surface, closeStats }) {
     };
   }, []);
   async function transfer(
-    operation,
-    supplied,
-    revision,
+    operation:ClipboardOperation,
+    supplied?:string,
+    revision?:number,
     automatic = false,
     inline = false,
   ) {
@@ -167,18 +178,18 @@ export default function Tools({ surface, closeStats }) {
           setMsg("En fazla 16 KB düz metin kopyala.");
           return;
         }
-        const result = await post("clipboard", { operation, text }, signal);
+        const result = await clipboardRequest(operation, signal,text);
         if (!signal.aborted) {
           received(result.revision);
-          surface.current.afterPaste();
+          surface.current?.afterPaste();
           if (!inline) close();
           notify({ done: "Metin Mac’e gönderildi" });
         }
       } else {
         // Safari requires write() inside the original activation. Resolve data later.
 
-        let copied;
-        const blob = post("clipboard", { operation, revision }, signal).then(
+        let copied:number|undefined;
+        const blob = clipboardRequest(operation,signal,undefined,revision).then(
           ({ text, revision: version }) => {
             copied = version;
             if (
@@ -307,7 +318,7 @@ export default function Tools({ surface, closeStats }) {
               </>
             )}
           </div>,
-          document.querySelector(".stage"),
+          document.querySelector(".stage")??document.body,
         )}
       {open && (
         <div className="scrim" onClick={close}>
@@ -383,14 +394,14 @@ export default function Tools({ surface, closeStats }) {
                 <div className="clipActions">
                   <button
                     disabled={busy}
-                    onClick={() => transfer("paste", manual.current.value)}
+                    onClick={() => transfer("paste", manual.current?.value??"")}
                   >
                     ⌘V ile yapıştır
                   </button>
                   <button
                     disabled={busy}
                     onClick={() => {
-                      const text = manual.current.value;
+                      const text = manual.current?.value??"";
                       if (
                         !text ||
                         text.length > 512 ||
@@ -399,7 +410,7 @@ export default function Tools({ surface, closeStats }) {
                         return setMsg(
                           "Doğrudan yazma için en fazla 512 karakterlik tek satır kullan.",
                         );
-                      if (surface.current.typeText(text)) close();
+                      if (surface.current?.typeText(text)) close();
                       else setMsg("Bağlantı hazır değil.");
                     }}
                   >
@@ -409,19 +420,19 @@ export default function Tools({ surface, closeStats }) {
               </div>
             )}
             <div className="shortcuts">
-              {[
+              {([
                 [Scan, "selectAll", "Tümünü seç"],
                 [Copy, "copy", "Kopyala"],
                 [Undo2, "undo", "Geri al"],
                 [PanelsTopLeft, "mission", "Pencereler"],
-              ].map(([Icon, key, name]) => (
+              ] as [LucideIcon,string,string][]).map(([Icon, key, name]) => (
                 <button
                   key={key}
                   disabled={busy}
                   onClick={() =>
                     key === "copy"
                       ? transfer("selection")
-                      : surface.current.shortcut(key)
+                      : surface.current?.shortcut(key)
                   }
                 >
                   <Icon />
@@ -430,10 +441,10 @@ export default function Tools({ surface, closeStats }) {
               ))}
             </div>
             <div className="clipActions">
-              <button onClick={() => surface.current.shortcut("left")}>
+              <button onClick={() => surface.current?.shortcut("left")}>
                 <ArrowLeft /> {desktopLabels.previous}
               </button>
-              <button onClick={() => surface.current.shortcut("right")}>
+              <button onClick={() => surface.current?.shortcut("right")}>
                 {desktopLabels.next} <ArrowRight />
               </button>
             </div>
@@ -442,9 +453,9 @@ export default function Tools({ surface, closeStats }) {
               <input
                 type="checkbox"
                 id="autoMic"
-                defaultChecked={surface.current.prefs.autoMic}
+                defaultChecked={surface.current?.prefs.autoMic}
                 onChange={(e) =>
-                  surface.current.preference("autoMic", e.target.checked)
+                  surface.current?.preference("autoMic", e.target.checked)
                 }
               />
             </label>
@@ -453,7 +464,7 @@ export default function Tools({ surface, closeStats }) {
               sesi en fazla 2 dakika iletilir. Kırmızı simgeye dokunarak kapat.
             </p>
             <h2>İki parmakla kaydır</h2>
-            {[
+            {([
               [
                 "horizontal",
                 "Yatay",
@@ -471,13 +482,13 @@ export default function Tools({ surface, closeStats }) {
                   ["windows", "Mission Control"],
                 ],
               ],
-            ].map(([key, name, options]) => (
+            ] as ["horizontal"|"vertical",string,[string,string][]][]).map(([key, name, options]) => (
               <label className="quality" key={key}>
                 {name}
                 <select
-                  defaultValue={surface.current.prefs[key]}
+                  defaultValue={surface.current?.prefs[key]}
                   onChange={(e) =>
-                    surface.current.preference(key, e.target.value)
+                    surface.current?.preference(key, e.target.value)
                   }
                 >
                   {options.map(([id, label]) => (
@@ -495,9 +506,9 @@ export default function Tools({ surface, closeStats }) {
                 min="0.5"
                 max="3.5"
                 step="0.1"
-                defaultValue={surface.current.prefs.speed}
+                defaultValue={surface.current?.prefs.speed}
                 onChange={(e) =>
-                  surface.current.preference("speed", Number(e.target.value))
+                  surface.current?.preference("speed", Number(e.target.value))
                 }
               />
             </label>
@@ -505,9 +516,9 @@ export default function Tools({ surface, closeStats }) {
               Doğal kaydırma
               <input
                 type="checkbox"
-                defaultChecked={surface.current.prefs.natural}
+                defaultChecked={surface.current?.prefs.natural}
                 onChange={(e) =>
-                  surface.current.preference("natural", e.target.checked)
+                  surface.current?.preference("natural", e.target.checked)
                 }
               />
             </label>

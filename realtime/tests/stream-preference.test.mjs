@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {streamPreference, readStreamPreference, saveStreamPreference, wantsHevc} from "../streamPreference.js";
+import {streamPreference, readStreamPreference, saveStreamPreference, wantsHevc} from "../streamPreference.ts";
 test("codec and resolution preferences persist independently, invalid values default safely", () => {
   const stored = new Map();
   globalThis.localStorage = {getItem: key => stored.get(key), setItem: (key, value) => stored.set(key, value)};

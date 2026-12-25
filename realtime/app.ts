@@ -1,13 +1,27 @@
-import { desktopKey, desktopMotion } from "./desktop.js";
-import { AutoKeyboardState, fieldContains, targetForTouch, validFieldRect } from "./fieldKeyboard.js";
-import { AdaptiveQuality, RelativeDelay, positiveDelta } from "./adaptive.js";
-import { DecoderPolicy } from "./decoderPolicy.js";
-import { RtcRetryPolicy } from "./rtcPolicy.js";
-import { streamPreference, wantsHevc } from "./streamPreference.js";
-export async function post(path, data, signal) {
+import { decodeControlMessage } from "./controlWire.ts";
+import type { CaptureStats } from "./controlWire.ts";
+import type { PanelElements, Timer, Cursor, Metrics, Report, Failure, Connection, Preferences } from "./panelTypes.ts";
+import { finite, isRecord, messageOf } from "./panelTypes.ts";
+import type { FieldRect, Point } from "./fieldKeyboard.ts";
+import type { InputCommand } from "./desktop.ts";
+type Geometry = {left:number;top:number;width:number;height:number};
+type Mode = "tap"|"right"|"drag";
+type Gesture = {id:number;type:string;mode:Mode;geometry:Geometry;point:Point;current?:Point|undefined;x:number;y:number;downAt:number;sentAt:number;sentX:number;sentY:number;zoom:boolean;scrolling:boolean;dragging?:boolean|undefined;moved?:boolean|undefined;hold?:Timer|null|undefined;canPan?:boolean|undefined;pan?:boolean|undefined;keepAlive?:Timer|undefined;fieldProbeID?:number|undefined;probedFieldType?:number|undefined;horizontal?:boolean|undefined;kind?:string|undefined};
+type Pair = {distance:number;mid:Cursor};
+type Pinch = {triggered?:boolean|undefined;moved:boolean;aimed:Gesture|null;start:Cursor;prev:Cursor;started:number;first:Point[];sentAt:number;distance:number;scale:number;anchor:Point|null;kind?:string|undefined;horizontal?:boolean|undefined};
+type SpaceSwipe = {count:number;start:Cursor;native:boolean;lifting?:boolean|undefined;key?:string|null|undefined};
+type Previous = {time:number;frames:number;bytes:number;drops:number;total?:number|undefined;count?:number|undefined;lost?:number|undefined;received?:number|undefined;emitted?:number|undefined;jitterTotal?:number|undefined;seq?:number|undefined;sourceTime?:number|undefined};
+type FieldMessage={fieldType?:number|undefined;fieldTap?:number|undefined;fieldProbe?:number|undefined;fieldRect?:unknown};
+import { desktopKey, desktopMotion } from "./desktop.ts";
+import { AutoKeyboardState, fieldContains, targetForTouch, validFieldRect } from "./fieldKeyboard.ts";
+import { AdaptiveQuality, RelativeDelay, positiveDelta } from "./adaptive.ts";
+import { DecoderPolicy } from "./decoderPolicy.ts";
+import { RtcRetryPolicy } from "./rtcPolicy.ts";
+import { streamPreference, wantsHevc } from "./streamPreference.ts";
+export async function post(path: string, data: unknown, signal?: AbortSignal) {
   const res = await fetch("/api/" + path, {
     method: "POST",
-    signal,
+    ...(signal ? {signal} : {}),
     headers: { "Content-Type": "application/json", "X-Remote-Intent": "1" },
     body: JSON.stringify(data),
     credentials: "same-origin",
@@ -15,45 +29,47 @@ export async function post(path, data, signal) {
   });
   if (res.status === 401) throw Error("Parola yanlış");
   if (res.status === 429) throw Error("Çok fazla deneme. Bir dakika bekle.");
-  if (!res.ok)
-    throw Error(
-      (await res.json().catch(() => ({}))).error || "Bağlantı hatası",
-    );
-  return res.json();
+  if (!res.ok) {const error:unknown=await res.json().catch(()=>({})); throw Error(isRecord(error)&&typeof error.error==="string"?error.error:"Bağlantı hatası");}
+  const result:unknown=await res.json();return result;
 }
 ("use strict");
 // Source liveness and presented media are separate: an idle source is
 // healthy, but new source frames with no presentations require recovery.
-export function videoStallCount(previousStalls, sourceFPS, presentedFPS) {
+export function videoStallCount(previousStalls:number, sourceFPS:number, presentedFPS:number) {
   return sourceFPS > 0 && presentedFPS === 0 ? previousStalls + 1 : 0;
 }
 export function bindSurface() {
-  const $ = (id) => document.getElementById(id);
-  let mode = "tap",
+  const $ = <K extends keyof PanelElements>(id: K): PanelElements[K] => {
+    const node=document.getElementById(String(id));
+    if (!node) throw new Error("Eksik panel öğesi: "+String(id));
+    // React Surface/Performance her öğeyi sabit etiket ve ID ile oluşturur.
+    return node as PanelElements[K];
+  };
+  let mode:Mode = "tap",
     last = { x: 0.5, y: 0.5 },
     composing = false,
     requestSharp = () => {};
-  let tipTimer;
-  function feedback(msg) {
+  let tipTimer: Timer | undefined;
+  function feedback(msg:string) {
     $("feedback").textContent = msg;
     clearTimeout(tipTimer);
     tipTimer = setTimeout(() => {
       $("feedback").textContent = "";
     }, 4000);
   }
-  let live,
-    fields = [],
+  let live: Connection | null = null,
+    fields: FieldRect[] = [],
     fieldsAt = 0,
     tapID = 0,
     tappedAt = 0,
     trustedTap = -Infinity;
   const autoKeyboard = new AutoKeyboardState();
-  let autoKeyboardTimer, autoDismissTimer, fieldProbeSupported=false, fieldProbeID=0, confirmedField=null;
-  function underTapPoint(r,p) { return fieldContains(r,p); }
-  const traceKeyboard=event=>live?.traceKeyboard?.(event);
-  function focusField(type, gesture=true, id=tapID) {
-    if (![1,2].includes(type)) return;
-    if (type===2 && !privateMode) $("privacy").onclick();
+  let autoKeyboardTimer:Timer|undefined, autoDismissTimer:Timer|undefined, fieldProbeSupported=false, fieldProbeID=0, confirmedField:{rect:FieldRect;at:number}|null=null;
+  function underTapPoint(r:unknown,p:Point|null|undefined) { return fieldContains(r,p); }
+  const traceKeyboard=(event:string)=>live?.traceKeyboard?.(event);
+  function focusField(type:number|undefined, gesture=true, id=tapID) {
+    if (type!==1&&type!==2) return;
+    if (type===2 && !privateMode) togglePrivacy();
     if (!mobileKeyboard()) { if (!keyboardOpen()) toggleTyping(true); return; }
     if (keyboardOpen()) { if (gesture) refocus(); return; }
     if (autoKeyboard.state==="pending" && autoKeyboard.tap===id) return;
@@ -79,29 +95,29 @@ export function bindSurface() {
     $("keyboard").classList.toggle("active",true);
     $("keyboard").setAttribute?.("aria-pressed","true");
   }
-  function expireAutoKeyboard(id) {
+  function expireAutoKeyboard(id:number) {
     if (autoKeyboard.expire(id)) {traceKeyboard("timeout");toggleTyping(false);}
   }
-  function receiveFieldProbe(m) {
-    if (gesture?.fieldProbeID!==m.fieldProbe || ![0,1,2].includes(m.fieldType)) return;
+  function receiveFieldProbe(m:FieldMessage) {
+    if (!gesture || gesture.fieldProbeID!==m.fieldProbe || m.fieldType!==0&&m.fieldType!==1&&m.fieldType!==2) return;
     if (m.fieldType===0) gesture.probedFieldType=0;
     else if (validFieldRect(m.fieldRect) && underTapPoint(m.fieldRect,gesture.point)) gesture.probedFieldType=m.fieldType;
   }
-  function receiveFieldTap(m) {
+  function receiveFieldTap(m:FieldMessage) {
     if (m.fieldType===0) {
       confirmedField=null;
-      if (autoKeyboard.reject(m.fieldTap)) {traceKeyboard("blocked_pending");toggleTyping(false);}
+      if (m.fieldTap!==undefined && autoKeyboard.reject(m.fieldTap)) {traceKeyboard("blocked_pending");toggleTyping(false);}
       else if(autoKeyboard.tap===m.fieldTap && autoKeyboard.state==="open") traceKeyboard("ignored_late_block");
       return;
     }
-    if (![1,2].includes(m.fieldType)) return;
+    if (m.fieldType!==1&&m.fieldType!==2) return;
     if (validFieldRect(m.fieldRect)) confirmedField={rect:m.fieldRect,at:performance.now()};
     focusField(m.fieldType,false,m.fieldTap);
   }
   const player = $("player"),
     canvas = $("canvas"),
     screenBox = $("screen");
-  let canvasPipStream = null;
+  let canvasPipStream: MediaStream | null = null;
   armPictureInPicture();
   function pictureInPictureOpen() {
     return !!(
@@ -149,18 +165,18 @@ export function bindSurface() {
       if (player.requestPictureInPicture && document.pictureInPictureEnabled)
         player.requestPictureInPicture().catch(() => {});
       else if (player.webkitSupportsPresentationMode?.("picture-in-picture"))
-        player.webkitSetPresentationMode("picture-in-picture");
+        player.webkitSetPresentationMode?.("picture-in-picture");
     } catch {}
   }
   // Retain only geometry, never pixels or typed text, across a mobile reload.
   const MAX_ZOOM = 10;
-  let priorTap = null;
-  let hevcFailed = false, rtcPolicy, previousCodecPreference;
+  let priorTap: {time:number;point:Point;type:string}|null = null;
+  let hevcFailed = false, rtcPolicy = new RtcRetryPolicy(), previousCodecPreference:string|undefined;
   const hevcCodec = "hev1.1.6.L153.B0";
   const viewKey = "rs-resume-view";
   // Keep the user's chosen center separate from transient Safari layout.
   // A keyboard or address-bar resize can clamp scrollTop before pagehide.
-  let viewCenter = null;
+  let viewCenter:Point|null = null;
   let viewEnabled = false;
   let lastViewWrite = -Infinity;
   function recordCenter() {
@@ -185,18 +201,18 @@ export function bindSurface() {
     rememberView(false);
   }
   function clearStoredView() {
-    for (const name of ["sessionStorage", "localStorage"]) {
+    for (const name of (["sessionStorage", "localStorage"] as const)) {
       try { globalThis[name]?.removeItem(viewKey); } catch {}
     }
   }
   function readStoredView() {
     // Aynı sekmenin konumu öncelikli; yeni sekme cihazdaki son konumu alır.
-    for (const name of ["sessionStorage", "localStorage"]) {
+    for (const name of (["sessionStorage", "localStorage"] as const)) {
       try {
         const storage = globalThis[name];
-        const view = JSON.parse(storage?.getItem(viewKey) ?? "null");
-        if (view && Number.isFinite(view.scale) && view.scale > 1 && view.scale <= MAX_ZOOM &&
-          [view.anchor?.x, view.anchor?.y].every(n => Number.isFinite(n) && n >= 0 && n <= 1)) return view;
+        const view:unknown = JSON.parse(storage?.getItem(viewKey) ?? "null");
+        if (isRecord(view) && finite(view.scale) && view.scale > 1 && view.scale <= MAX_ZOOM && isRecord(view.anchor) &&
+          finite(view.anchor.x) && finite(view.anchor.y) && view.anchor.x>=0 && view.anchor.x<=1 && view.anchor.y>=0 && view.anchor.y<=1) return {scale:view.scale,anchor:{x:view.anchor.x,y:view.anchor.y}};
         if (view) storage?.removeItem(viewKey);
       } catch {}
     }
@@ -212,13 +228,13 @@ export function bindSurface() {
     } else if (anchor && (force || performance.now() - lastViewWrite >= 120)) {
       const value = JSON.stringify({ anchor, scale });
       // Görüntü veya oturum sırrı saklanmaz; yalnızca oran ve konum.
-      for (const name of ["sessionStorage", "localStorage"]) {
+      for (const name of (["sessionStorage", "localStorage"] as const)) {
         try { globalThis[name]?.setItem(viewKey, value); } catch {}
       }
       lastViewWrite = performance.now();
     }
   }
-  function dimensions(w, h) {
+  function dimensions(w:number, h:number) {
     if (
       !w ||
       !h ||
@@ -240,10 +256,10 @@ export function bindSurface() {
     }
     if (zoomScale > 1) applyZoom(zoomScale, null, viewCenter);
   }
-  function send(data) {
+  function send(data:InputCommand) {
     return live ? live.input(data) : false;
   }
-  const prefs = {
+  const prefs: Preferences = {
     horizontal: "spaces",
     vertical: "windows",
     gestureVersion: 2,
@@ -251,28 +267,19 @@ export function bindSurface() {
     natural: true,
     autoMic: false,
   };
-  function preference(key, value, save = true) {
-    if (
-      (key === "horizontal" &&
-        ["history", "spaces", "scroll"].includes(value)) ||
-      (key === "vertical" && ["windows", "scroll"].includes(value)) ||
-      (key === "speed" &&
-        Number.isFinite(value) &&
-        value >= 0.5 &&
-        value <= 3.5) ||
-      (["natural", "autoMic"].includes(key) && typeof value === "boolean")
-    ) {
-      prefs[key] = value;
-      if (save && key === "autoMic" && !value)
-        window.dispatchEvent(new Event("auto-mic-off"));
-      if (save)
-        try {
-          localStorage.setItem("trackpad", JSON.stringify(prefs));
-        } catch {}
-    }
+  function preference(key:string, value:unknown, save=true) {
+    if (key==="horizontal" && typeof value==="string" && ["history","spaces","scroll"].includes(value)) prefs.horizontal=value;
+    else if (key==="vertical" && typeof value==="string" && ["windows","scroll"].includes(value)) prefs.vertical=value;
+    else if (key==="speed" && finite(value) && value>=0.5 && value<=3.5) prefs.speed=value;
+    else if (key==="natural" && typeof value==="boolean") prefs.natural=value;
+    else if (key==="autoMic" && typeof value==="boolean") prefs.autoMic=value;
+    else return;
+    if(save && key==="autoMic"&&!value)window.dispatchEvent(new Event("auto-mic-off"));
+    if(save) try {localStorage.setItem("trackpad",JSON.stringify(prefs));}catch{}
   }
   try {
-    const saved = JSON.parse(localStorage.getItem("trackpad") || "{}");
+    const parsed:unknown=JSON.parse(localStorage.getItem("trackpad")||"{}");
+    const saved=isRecord(parsed)?parsed:{};
     // Older builds saved the default pair even for unrelated speed changes.
     if (
       !saved.gestureVersion &&
@@ -285,7 +292,7 @@ export function bindSurface() {
     for (const [key, val] of Object.entries(saved)) preference(key, val, false);
   } catch {}
   const sensitivity = () => prefs.speed * (prefs.natural ? 1 : -1);
-  function shortcut(key) {
+  function shortcut(key:string) {
     send({ kind: "shortcut", key });
     fieldChanged();
   }
@@ -331,7 +338,7 @@ export function bindSurface() {
     viewCenter = null;
     clearStoredView();
   }
-  function open(report, fail, hideMetrics) {
+  function open(report:Report, fail:Failure, hideMetrics:()=>void) {
     const current=connect(report, fail, hideMetrics);
     live=current;
     const dispose = (preserveView=false) => {
@@ -345,7 +352,7 @@ export function bindSurface() {
     dispose.wake = current.wake;
     return dispose;
   }
-  function connect(report, onError, hideMetrics) {
+  function connect(report:Report, onError:Failure, hideMetrics:()=>void):Connection {
     const codecPreference = streamPreference("codec", $("codec")?.value);
     if (codecPreference !== previousCodecPreference) {
       rtcPolicy = new RtcRetryPolicy();
@@ -360,8 +367,8 @@ export function bindSurface() {
     let lastReply = performance.now();
     let wsOnly = false,
       rtcReady = false;
-    let frameDeadline, refreshTimer, permissionPending = false;
-    function awaitFrame(ms) {
+    let frameDeadline:Timer|undefined, refreshTimer:Timer|undefined, permissionPending = false;
+    function awaitFrame(ms:number) {
       frameWait.hidden = false;
       clearTimeout(frameDeadline);
       clearTimeout(refreshTimer);
@@ -372,39 +379,39 @@ export function bindSurface() {
     }
     awaitFrame(15000);
     let cancelGather=()=>{};
-    let channel,
-      route,
-      pc,
-      video,
-      decoder,
-      timeout,
-      callback,
+    let channel:RTCDataChannel|undefined,
+      route:RTCDataChannel|WebSocket|undefined,
+      pc:RTCPeerConnection|undefined,
+      video:WebSocket|null|undefined,
+      decoder:VideoDecoder|null|undefined,
+      timeout:Timer|undefined,
+      callback:number|undefined,
       closed = false,
       stalls = 0;
-    let lastPresentation=performance.now(), checkedSequence, evidenceGeneration=0;
+    let lastPresentation=performance.now(), checkedSequence:number|undefined, evidenceGeneration=0;
     let frames = 0,
       bytes = 0,
       drops = 0,
-      decode,
-      stats,
-      rtt,
-      mediaRTT,
-      inputMs,
-      probe,
+      decode:number|undefined,
+      stats:CaptureStats|undefined,
+      rtt:number|undefined,
+      mediaRTT:number|undefined,
+      inputMs:number|undefined,
+      probe:{point:Point;color:Uint8ClampedArray;start:number}|null = null,
       armed = false,
-      submitted = new Map();
+      submitted = new Map<number,number>();
     const adaptive = new AdaptiveQuality();
     const relativeDelay = new RelativeDelay();
     const decoderPolicy = new DecoderPolicy();
-    let wsHardwarePreference;
-    let queueLag, lastArrival, lastWsIdle, jitterMs, decoderInfo, trackId, pairId;
-    let hevcActive = false, hevcTimer;
+    let wsHardwarePreference:boolean|undefined;
+    let queueLag:number|undefined, lastArrival:number|undefined, lastWsIdle:boolean|undefined, jitterMs:number|undefined, decoderInfo:string|undefined, trackId:string|undefined, pairId:string|undefined;
+    let hevcActive = false, hevcTimer:Timer|undefined;
     let rtcHevcAttempted = false, rtcFallbackPending = false, rtcAvailable = false;
-    let rtcCodec, inboundRtcCodec, rtcHevcLevel;
+    let rtcCodec:string|undefined, inboundRtcCodec:string|undefined, rtcHevcLevel:number|undefined;
     let idleFpsSupported = false, idleFpsApplied = 4;
-    let previous = { time: performance.now(), frames, bytes, drops };
+    let previous:Previous = { time: performance.now(), frames, bytes, drops };
     let sentLevel=5, sentBudget=100;
-    function applyQuality(change) {
+    function applyQuality(change:{budget?:number;level?:number}|null) {
       if (!change) return;
       // An upward resize must carry the lower budget into encoder creation.
       if (change.budget != null && change.budget !== sentBudget) {
@@ -430,7 +437,7 @@ export function bindSurface() {
       if ($("quality")?.value === "auto")
         applyQuality(adaptive.sharp(performance.now()));
     };
-    function signal(data) {
+    function signal(data:Record<string,unknown>) {
       if (control.readyState !== 1 || closed) return false;
       try { control.send(JSON.stringify(data)); return true; }
       catch { fail("Bağlantı kesildi. Yeniden bağlan.", true); return false; }
@@ -459,7 +466,7 @@ export function bindSurface() {
       canvas.hidden = true;
       player.hidden = false;
     }
-    function fail(message, temporary = false) {
+    function fail(message:string, temporary = false) {
       if (closed) return;
       onError(message, temporary);
     }
@@ -467,9 +474,10 @@ export function bindSurface() {
     const probeCtx = document
       .createElement("canvas")
       .getContext("2d", { willReadFrequently: true });
-    const history = [];
-    function pixel(point) {
+    const history: number[] = [];
+    function pixel(point:Point) {
       const ctx = probeCtx;
+      if(!ctx)return new Uint8ClampedArray(4);
       const source = video ? canvas : player;
       ctx.drawImage(
         source,
@@ -491,7 +499,7 @@ export function bindSurface() {
       setMode(mode);
       feedback("Rengi değişen bir hedefe dokun");
     };
-    function input(data) {
+    function input(data:InputCommand) {
       if (
         (!video && pc?.connectionState !== "connected") ||
         control.readyState !== 1 ||
@@ -505,7 +513,7 @@ export function bindSurface() {
       if (armed && data.kind === "tap") {
         armed = false;
         inputMs = undefined;
-        probe = { point: data, color: pixel(data), start: performance.now() };
+        if (finite(data.x)&&finite(data.y)) {const point={x:data.x,y:data.y};probe = { point, color: pixel(point), start: performance.now() };}
       }
       // Keep one ordered path for the entire gesture and keyboard sequence.
       route ??= channel?.readyState === "open" ? channel : control;
@@ -526,7 +534,7 @@ export function bindSurface() {
         return false;
       }
     }
-    function presented(display) {
+    function presented(display:number) {
       if (closed || suspended || document.hidden) return;
       if (!frameWait.hidden) {
         permissionPending = false;
@@ -539,20 +547,21 @@ export function bindSurface() {
       frames++;
       lastPresentation=performance.now();
       if (!probe) return;
-      const color = pixel(probe.point);
+      const currentProbe=probe;
+      const color = pixel(currentProbe.point);
       if (display - probe.start > 2000) {
         probe = null;
         feedback("Değişim algılanmadı");
       } else if (
         display > probe.start &&
-        [0, 1, 2].some((i) => Math.abs(color[i] - probe.color[i]) > 65)
+        [0, 1, 2].some((i) => Math.abs((color[i]??0) - (currentProbe.color[i]??0)) > 65)
       ) {
         inputMs = display - probe.start;
         probe = null;
         feedback("Renk değişimi algılandı");
       }
     }
-    function frame(now, meta) {
+    function frame(now:number, meta:VideoFrameCallbackMetadata) {
       if (wsOnly || closed) return;
       clearTimeout(timeout);
       if (!rtcReady) {
@@ -571,7 +580,7 @@ export function bindSurface() {
       presented(meta.expectedDisplayTime ?? now);
       callback = player.requestVideoFrameCallback(frame);
     }
-    async function start(ice) {
+    async function start(ice:RTCIceServer[]) {
       timeout = setTimeout(fallback, 12000);
       const peer=pc = new RTCPeerConnection({ iceServers: ice });
       channel = pc.createDataChannel("input", { ordered: true });
@@ -609,13 +618,13 @@ export function bindSurface() {
         callback = player.requestVideoFrameCallback(frame);
       };
       pc.onconnectionstatechange = () => {
-        if (pc.connectionState === "failed") fallback();
+        if (peer.connectionState === "failed") fallback();
       };
       await peer.setLocalDescription(await peer.createOffer());
       if(closed||wsOnly)return;
       if (peer.iceGatheringState !== "complete")
-        await new Promise((resolve) => {
-          let timer;
+        await new Promise<void>((resolve) => {
+          let timer:Timer|undefined;
           const finish=()=>{
             clearTimeout(timer);
             peer.onicegatheringstatechange=null;
@@ -702,13 +711,13 @@ export function bindSurface() {
     // Bootstrap over the tunnel while ICE gathers. Keep the video element
     // visible beneath the canvas so WebKit can present its first RTC frame.
     const quality = $("quality");
-    let qualityTimer;
+    let qualityTimer:Timer|undefined;
     const idleFps = $("idleFps");
     const sendIdleFps = () => {
       if (idleFpsSupported && idleFps) signal({idleFps:Number(streamPreference("idleFps", idleFps.value))});
     };
     if (idleFps) idleFps.onchange = sendIdleFps;
-    quality.onchange = () => {
+    const qualityChanged = () => {
       clearTimeout(qualityTimer);
       qualityTimer = setTimeout(() => {
         if (quality.value === "auto") {
@@ -718,8 +727,9 @@ export function bindSurface() {
         }
       }, 300);
     };
+    quality.onchange=qualityChanged;
     control.onopen = () => {
-      if (quality.value !== "auto") quality.onchange();
+      if (quality.value !== "auto") qualityChanged();
       if (!closed && globalThis.VideoDecoder) startPreview();
     };
     function startPreview() {
@@ -746,10 +756,11 @@ export function bindSurface() {
 
       let needKey = true,
         pts = 0,
-        lastPTS,
-        config,
-        decoderConfig;
+        lastPTS:number|undefined,
+        config:string|undefined,
+        decoderConfig:string|undefined;
       const ctx = canvas.getContext("2d", { alpha: false });
+      if(!ctx){previewFailed();return;}
       let generation=0;
       function decoderFailure() {
         if (closed || socket!==video) return;
@@ -779,14 +790,14 @@ export function bindSurface() {
               if(decoderConfig===hevcCodec)clearTimeout(hevcTimer);
               hevcActive=decoderConfig===hevcCodec;
               canvas.hidden=false;
-              decode=performance.now()-submitted.get(f.timestamp);
+              decode=performance.now()-(submitted.get(f.timestamp)??NaN);
               submitted.delete(f.timestamp);
               if(canvas.width!==f.displayWidth||canvas.height!==f.displayHeight){
                 canvas.width=f.displayWidth;
                 canvas.height=f.displayHeight;
                 dimensions(canvas.width,canvas.height);
               }
-              ctx.drawImage(f,0,0);
+              ctx?.drawImage(f,0,0);
               presented(performance.now());
             } catch {
               decoderFailure();
@@ -799,7 +810,7 @@ export function bindSurface() {
       video.onopen = () => signal({ idr: true });
       video.onclose = previewFailed;
       video.onmessage = (e) => {
-        if (closed || video !== socket) return;
+        if (closed || video !== socket || !decoder) return;
         if (!(e.data instanceof ArrayBuffer) || e.data.byteLength<25) {
           drops++;
           signal({idr:true});
@@ -843,7 +854,7 @@ export function bindSurface() {
         // A 60 fps stream can briefly queue a few frames on the phone.
         // Resetting at two queued frames forces a keyframe wait and the
         // visible rate collapses until the next IDR.
-        const oldest=submitted.size?performance.now()-submitted.values().next().value:0;
+        const oldest=submitted.size?performance.now()-(submitted.values().next().value??NaN):0;
         // A 4 Hz WebKit decoder may legitimately wait for several startup
         // samples. Do not constantly reset it before the first presentation.
         const lateMotion=frames>0 && !lastWsIdle && submitted.size>=4 && oldest>400;
@@ -869,6 +880,7 @@ export function bindSurface() {
           }
           decoderConfig = config;
           try {
+            if (!config) throw new Error("Eksik codec profili");
             wsHardwarePreference=decoderPolicy.configure(decoder,config);
           } catch {
             return decoderFailure();
@@ -890,8 +902,8 @@ export function bindSurface() {
       };
     }
     control.onmessage = async (e) => {
-      const m = JSON.parse(e.data);
-      if (closed) return;
+      const m=decodeControlMessage(e.data);
+      if (closed||!m) return;
       if (m.error)
         return fail(m.error, String(m.error).includes("Yakalama durdu"));
       if (m.permissionPending === true && !frames) {
@@ -944,7 +956,7 @@ export function bindSurface() {
         receiveFieldTap(m);
         return;
       }
-      if ([4,6,8,10].includes(m.idleFps)) idleFpsApplied = m.idleFps;
+      if (m.idleFps!==undefined && [4,6,8,10].includes(m.idleFps)) idleFpsApplied = m.idleFps;
       if (m.ice) {
         idleFpsSupported = m.idleFpsSupported === true;
         fieldProbeSupported = m.fieldProbeSupported === true;
@@ -955,7 +967,7 @@ export function bindSurface() {
           fallback();
         }
       }
-      if (m.answer && !wsOnly && !rtcFallbackPending) {
+      if (m.answer && pc && !wsOnly && !rtcFallbackPending) {
         try {
           await pc.setRemoteDescription(m.answer);
           if (!closed && !wsOnly) {
@@ -979,16 +991,16 @@ export function bindSurface() {
       if (!wsOnly && player.paused && player.srcObject)
         player.play().catch(() => {});
     }
-    const fmt = (v) => (Number.isFinite(v) ? v.toFixed(1) : "—");
+    const fmt = (v:number|undefined) => (finite(v) ? v.toFixed(1) : "—");
     let sampling=false;
     async function sample() {
-      let total, count, lost, received, emitted, jitterTotal;
+      let total:number|undefined, count:number|undefined, lost:number|undefined, received:number|undefined, emitted:number|undefined, jitterTotal:number|undefined;
       if (pc && !video && !wsOnly) {
         const peer=pc,generation=evidenceGeneration,started=performance.now();
         const report=await peer.getStats();
         if (closed || suspended || video || wsOnly || pc!==peer ||
             generation!==evidenceGeneration || performance.now()-started>1500) return;
-        let inbound, selected;
+        let inbound:(RTCInboundRtpStreamStats & {powerEfficientDecoder?:boolean})|undefined, selected:RTCIceCandidatePairStats|undefined;
         report.forEach((s) => {
           if (s.type==="inbound-rtp" && (s.kind==="video" || s.mediaType==="video") &&
               (!inbound || (s.bytesReceived??0)>(inbound.bytesReceived??0))) inbound=s;
@@ -997,7 +1009,7 @@ export function bindSurface() {
         if (inbound) {
           if (trackId!==undefined && trackId!==inbound.id) resetEvidence();
           trackId=inbound.id;
-          const mime = report.get(inbound.codecId)?.mimeType?.toLowerCase();
+          const mime = inbound.codecId===undefined?undefined:report.get(inbound.codecId)?.mimeType?.toLowerCase();
           if (mime === "video/h265") inboundRtcCodec = "h265";
           else if (mime === "video/h264") inboundRtcCodec = "h264";
           bytes=inbound.bytesReceived??0;
@@ -1009,9 +1021,9 @@ export function bindSurface() {
           emitted=inbound.jitterBufferEmittedCount;
           jitterTotal=inbound.jitterBufferDelay;
           const decoded=positiveDelta(count,previous.count);
-          decode=decoded>0?positiveDelta(total,previous.total)*1000/decoded:undefined;
+          decode=decoded!==undefined&&decoded>0?(positiveDelta(total,previous.total)??NaN)*1000/decoded:undefined;
           const emittedDelta=positiveDelta(emitted,previous.emitted);
-          jitterMs=emittedDelta>0?positiveDelta(jitterTotal,previous.jitterTotal)*1000/emittedDelta:undefined;
+          jitterMs=emittedDelta!==undefined&&emittedDelta>0?(positiveDelta(jitterTotal,previous.jitterTotal)??NaN)*1000/emittedDelta:undefined;
           decoderInfo=typeof inbound.powerEfficientDecoder==="boolean"
             ? (inbound.powerEfficientDecoder?"Verimli çözücü bildiriliyor":"Verimli çözücü bildirilmiyor")
             : (typeof inbound.decoderImplementation==="string"?inbound.decoderImplementation.slice(0,80):undefined);
@@ -1021,21 +1033,22 @@ export function bindSurface() {
         if (selected) {
           if (pairId!==undefined && pairId!==selected.id) adaptive.resetEvidence();
           pairId=selected.id;
-          mediaRTT=Number.isFinite(selected.currentRoundTripTime)?selected.currentRoundTripTime*1000:undefined;
+          mediaRTT=finite(selected.currentRoundTripTime)?selected.currentRoundTripTime*1000:undefined;
         } else mediaRTT=undefined;
       }
       const time=performance.now(),seconds=(time-previous.time)/1000;
       if(seconds<=0)return;
-      const fps=positiveDelta(frames,previous.frames)/seconds;
-      const mbps=positiveDelta(bytes,previous.bytes)*8/seconds/1e6;
-      const sourceElapsed=positiveDelta(stats?.time,previous.sourceTime);
-      const captureFPS=sourceElapsed>0?positiveDelta(stats?.seq,previous.seq)*1000/sourceElapsed:undefined;
+      const fps=(positiveDelta(frames,previous.frames)??NaN)/seconds;
+      const mbps=(positiveDelta(bytes,previous.bytes)??NaN)*8/seconds/1e6;
+      const sourceElapsed=positiveDelta(stats?.time,previous.sourceTime)??NaN;
+      const captureFPS=sourceElapsed>0?(positiveDelta(stats?.seq,previous.seq)??NaN)*1000/sourceElapsed:undefined;
       const dropDelta=positiveDelta(drops,previous.drops);
       const lostDelta=positiveDelta(lost,previous.lost);
       const receivedDelta=positiveDelta(received,previous.received);
-      const lossRatio=lostDelta+receivedDelta>0?lostDelta/(lostDelta+receivedDelta):undefined;
-      const queueMs=video && time-lastArrival<2000
-        ? Math.max(queueLag??0,lastWsIdle===false&&submitted.size>=4?time-submitted.values().next().value:0)
+      const lossSum=(lostDelta??NaN)+(receivedDelta??NaN);
+      const lossRatio=lossSum>0?(lostDelta??NaN)/lossSum:undefined;
+      const queueMs=video && time-(lastArrival??NaN)<2000
+        ? Math.max(queueLag??0,lastWsIdle===false&&submitted.size>=4?time-(submitted.values().next().value??NaN):0)
         :undefined;
       const fresh=seconds>=.25 && seconds<=4 && sourceElapsed>0 && Number.isFinite(captureFPS);
       history.push(Number.isFinite(fps)?fps:0);
@@ -1067,12 +1080,12 @@ export function bindSurface() {
             (screenBox.naturalHeight || 0),
           rows: [
             ["Codec tercihi", codecPreference === "auto" ? "Otomatik" : codecPreference === "h265" && (video ? !hevcActive : (inboundRtcCodec ?? rtcCodec) === "h264") ? "H.265 · H.264 yedeği" : codecPreference === "h265" ? "H.265" : "H.264"],
-            ...(rtcCodec === "h265" && !video && rtcHevcLevel < 150 ? [["HEVC profil sınırı", "1200×750 · 30 FPS"]] : []),
+            ...(rtcCodec === "h265" && !video && (rtcHevcLevel??NaN) < 150 ? [["HEVC profil sınırı", "1200×750 · 30 FPS"]] : []),
             ["Bit hızı hedefi", "%" + adaptive.budget],
             ["Mac kodlayıcı",stats? (stats.hw?"Donanım":"Yazılım"):"—"],
             ["Telefon çözücü", video ? (wsHardwarePreference===true?"Donanım öncelikli (doğrulanmadı)":wsHardwarePreference===false?"Otomatik (doğrulanmadı)":"WebCodecs · bilinmiyor") : decoderInfo??"RTC · bilinmiyor"],
             ["Ek video kuyruğu / jitter",fmt(queueMs)+" / "+fmt(jitterMs)+" ms"],
-            ["Akış", stats?.idle == null ? "—" : stats.idle ? "Durgun · " + idleFpsApplied + " FPS hedefi" : "Hareket · " + (rtcCodec === "h265" && !video && rtcHevcLevel < 150 ? 30 : 60) + " FPS hedefi"],
+            ["Akış", stats?.idle == null ? "—" : stats.idle ? "Durgun · " + idleFpsApplied + " FPS hedefi" : "Hareket · " + (rtcCodec === "h265" && !video && (rtcHevcLevel??NaN) < 150 ? 30 : 60) + " FPS hedefi"],
             [
               "Giriş",
               route === control || wsOnly
@@ -1091,7 +1104,7 @@ export function bindSurface() {
             ["Yakalama yaşı", fmt((stats?.capture || NaN) / 1000) + " ms"],
             [
               "Kodlama / çözme",
-              fmt(stats?.encode / 1000) + " / " + fmt(decode) + " ms",
+              fmt((stats?.encode??NaN) / 1000) + " / " + fmt(decode) + " ms",
             ],
             ["Tık → renk", fmt(inputMs) + " ms"],
           ],
@@ -1105,7 +1118,7 @@ export function bindSurface() {
       signal({ping:performance.now()});
       // Source/presentation liveness is independent of getStats(), which
       // some browsers resolve slowly or never resolve during a transition.
-      const sourceAdvanced=positiveDelta(stats?.seq,checkedSequence)>0;
+      const sourceAdvanced=(positiveDelta(stats?.seq,checkedSequence)??NaN)>0;
       checkedSequence=stats?.seq;
       if(frames&&!document.hidden) {
         stalls=videoStallCount(stalls,sourceAdvanced?1:0,performance.now()-lastPresentation>1500?0:1);
@@ -1121,7 +1134,7 @@ export function bindSurface() {
       sampling=true;
       sample().catch(()=>{if(!closed)feedback("Ölçüm alınamadı");}).finally(()=>{sampling=false;});
     },1000);
-    let watchdog,
+    let watchdog:Timer|undefined,
       suspended = false;
     function suspend() {
       if (frames) rememberView();
@@ -1166,7 +1179,7 @@ export function bindSurface() {
       );
       return true;
     }
-    function traceKeyboard(event) {
+    function traceKeyboard(event:string) {
       if (control.readyState===1 && !closed && !suspended && control.bufferedAmount<4096) {
         try {control.send(JSON.stringify({keyboardDiag:event}));} catch { /* Teşhis ağ kesintisinde girdi akışına dokunmaz. */ }
       }
@@ -1189,24 +1202,25 @@ export function bindSurface() {
       height: h,
     };
   }
-  const clamp = (n, min, max) => Math.max(min, Math.min(max, n));
-  function norm(e, clamped = false, r = imageGeometry()) {
+  const clamp = (n:number, min:number, max:number) => Math.max(min, Math.min(max, n));
+  function norm(e:Cursor, clamped = false, r:Geometry|null = imageGeometry()):Point|null {
     if (!r) return null;
     let x = (e.clientX - r.left) / r.width,
       y = (e.clientY - r.top) / r.height;
     if (clamped) return { x: clamp(x, 0, 1), y: clamp(y, 0, 1) };
     return x >= 0 && x <= 1 && y >= 0 && y <= 1 ? { x, y } : null;
   }
-  let restoreZoom,
+  let restoreZoom:number|undefined,
     zoomScale = 1,
-    pinch = null,
+    pinch:Pinch|null = null,
     blockSingle = false,
-    touchPairState = null;
-  const pointers = new Map();
-  function pairFromTouches(list) {
+    touchPairState:Pair|null = null;
+  const pointers = new Map<number,Point>();
+  function pairFromTouches(list:TouchList|Touch[]|null|undefined):Pair|null {
     if (!list || list.length < 2) return null;
     const a = list[0],
       b = list[1];
+    if(!a||!b)return null;
     return {
       distance: Math.max(
         1,
@@ -1228,7 +1242,7 @@ export function bindSurface() {
         }
       : null;
   }
-  function applyZoom(scale, focus = null, anchor = null) {
+  function applyZoom(scale:number, focus:Cursor|null = null, anchor:Point|null = null) {
     const viewport = $("viewport"),
       img = $("screen"),
       rect = viewport.getBoundingClientRect();
@@ -1269,10 +1283,10 @@ export function bindSurface() {
       viewport.scrollTop = 0;
     }
   }
-  let selection = null;
-  function clearHold(g) {
+  let selection:{point:Point;timer:Timer}|null = null;
+  function clearHold(g:Gesture|null) {
     if (!g) return;
-    clearTimeout(g.hold);
+    clearTimeout(g.hold??undefined);
     g.hold = null;
   }
   function dropSelection(release = true) {
@@ -1288,11 +1302,11 @@ export function bindSurface() {
   document.addEventListener(
     "pointerdown",
     (e) => {
-      if (selection && !screenBox.contains(e.target)) cancelAll();
+      if (selection && !screenBox.contains(e.target as Node|null)) cancelAll();
     },
     true,
   );
-  function armHold(g) {
+  function armHold(g:Gesture) {
     if (g.mode !== "tap" || g.type !== "touch") return;
     if (selection) {
       g.mode = "drag";
@@ -1323,7 +1337,7 @@ export function bindSurface() {
       };
     }, 400);
   }
-  function finishDrag(g, point) {
+  function finishDrag(g:Gesture|null, point?:Point|null) {
     clearHold(g);
     clearInterval(g?.keepAlive);
     if (selection) {
@@ -1336,16 +1350,16 @@ export function bindSurface() {
   }
   // The Mac accepts a discrete Control+arrow shortcut. Keep the drag local
   // until the last finger lifts, so reversing or cancelling costs no round trip.
-  let spaceSwipe = null;
-  function centroid(points) {
+  let spaceSwipe:SpaceSwipe|null = null;
+  function centroid(points: (Cursor|Point)[]) {
     let x = 0, y = 0;
     for (const p of points) {
-      x += p.clientX ?? p.x;
-      y += p.clientY ?? p.y;
+      x += "clientX" in p ? p.clientX : p.x;
+      y += "clientY" in p ? p.clientY : p.y;
     }
     return { clientX: x / points.length, clientY: y / points.length };
   }
-  function beginThree(points, native) {
+  function beginThree(points:(Cursor|Point)[], native:boolean) {
     if (spaceSwipe?.count === 3) {
       if (native) spaceSwipe.native = true;
       return;
@@ -1356,7 +1370,7 @@ export function bindSurface() {
     blockSingle = true;
     spaceSwipe = { count: 3, start: centroid(points), native };
   }
-  function previewSpace(point) {
+  function previewSpace(point:Cursor) {
     const g = spaceSwipe;
     if (!g || g.lifting) return;
     const dx = point.clientX - g.start.clientX;
@@ -1377,7 +1391,7 @@ export function bindSurface() {
     cue.style.width = Math.abs(offset) + "px";
     cue.textContent = dx < 0 ? "→" : "←";
   }
-  function endSpaceSwipe(commit) {
+  function endSpaceSwipe(commit:boolean) {
     if (!spaceSwipe) return;
     const { key } = spaceSwipe;
     spaceSwipe = null;
@@ -1387,8 +1401,8 @@ export function bindSurface() {
     viewport.style.transform = "";
     if (commit && key && !document.hidden) shortcut(key);
   }
-  function liftSpaceFinger(remaining) {
-    spaceSwipe.lifting = true;
+  function liftSpaceFinger(remaining:number) {
+    if(spaceSwipe)spaceSwipe.lifting = true;
     pinch = touchPairState = null;
     if (!remaining) {
       endSpaceSwipe(true);
@@ -1507,8 +1521,8 @@ export function bindSurface() {
   }
   const SWIPE_THRESHOLD = 10,
     MOVE_INTERVAL = 1000 / 65;
-  let gesture = null;
-  function scrollGesture(e, finish = false) {
+  let gesture:Gesture|null = null;
+  function scrollGesture(e:Cursor & {pointerId:number}, finish = false) {
     const g = gesture;
     if (!g || g.id !== e.pointerId || g.mode !== "tap" || g.type === "mouse")
       return false;
@@ -1612,7 +1626,7 @@ export function bindSurface() {
     if (blockSingle) return;
     const geometry = imageGeometry();
     const point = norm(e, false, geometry);
-    if (!point) return;
+    if (!point || !geometry) return;
     if (mouse && !keyboardOpen()) screenBox.focus?.({preventScroll:true});
     gesture = {
       geometry,
@@ -1684,7 +1698,7 @@ export function bindSurface() {
         }, 1000);
       }
       if (t - g.sentAt >= MOVE_INTERVAL) {
-        g.current = norm(e, true);
+        g.current = norm(e, true)??undefined;
         if (!g.current) return;
         if (selection) selection.point = g.current;
         g.sentAt = t;
@@ -1728,7 +1742,7 @@ export function bindSurface() {
     }
     fieldChanged();
   }
-  function finishTouchPinch(e) {
+  function finishTouchPinch(e:TouchEvent) {
     if (spaceSwipe?.native) {
       if (e.cancelable) e.preventDefault();
       liftSpaceFinger(e.touches.length);
@@ -1794,7 +1808,7 @@ export function bindSurface() {
       enterPictureInPicture();
     } else leavePictureInPicture();
   });
-  function cancelPointer(e) {
+  function cancelPointer(e:PointerEvent) {
     if (!pointers.has(e.pointerId)) return;
     if (spaceSwipe && !spaceSwipe.native) return cancelAll();
     pointers.delete(e.pointerId);
@@ -1882,7 +1896,7 @@ export function bindSurface() {
           (end.x - priorTap.point.x) * g.geometry.width,
           (end.y - priorTap.point.y) * g.geometry.height,
         ) <= (tap ? 14 : 5);
-      if (twice) last = end = priorTap.point;
+      if (twice && priorTap) last = end = priorTap.point;
       const sent = send({
         kind: g.mode,
         ...end,
@@ -1897,30 +1911,31 @@ export function bindSurface() {
       fieldChanged();
       if (tap && sent && e.isTrusted!==false) {
         const mapTarget=targetForTouch(fields,end,tappedAt-fieldsAt);
-        if (mapTarget?.[4]>=3 && e.isTrusted && !document.hidden && underTapPoint(mapTarget,norm(e,true,g.geometry))) {
+        if (mapTarget && mapTarget[4]>=3 && e.isTrusted && !document.hidden && underTapPoint(mapTarget,norm(e,true,g.geometry))) {
           window.dispatchEvent(new CustomEvent(prefs.autoMic?"mic-tap":"mic-request",{detail:mapTarget[4]}));
         } else if (g.probedFieldType!==0) {
           const cached=confirmedField && tappedAt-confirmedField.at<1800 && underTapPoint(confirmedField.rect,end) && !fields.some(f=>f[4]===0&&underTapPoint(f,end)) ? confirmedField.rect[4] : null;
           const type=g.probedFieldType??mapTarget?.[4]??cached;
-          if ([1,2].includes(type)) focusField(type,true,tapID);
+          if (type===1||type===2) focusField(type,true,tapID);
         }
       }
     }
   });
-  let trackpadScale;
-  for (const event of ["gesturestart", "gesturechange", "gestureend"]) {
+  let trackpadScale:number|undefined|null;
+  for (const event of (["gesturestart", "gesturechange", "gestureend"] as const)) {
     $("viewport").addEventListener(event, (e) => {
       e.preventDefault();
       if (event === "gestureend") { trackpadScale = null; return; }
       if (pointers.size || pinch || touchPairState || !globalThis.matchMedia?.("(any-pointer: fine)").matches) return;
       if (event === "gesturestart") trackpadScale = zoomScale;
-      if (trackpadScale && e.scale > 0) {
-        applyZoom(trackpadScale * e.scale, norm(e) ? e : null);
+      if (trackpadScale && finite(e.scale) && e.scale > 0) {
+        const point=finite(e.clientX)&&finite(e.clientY)?{clientX:e.clientX,clientY:e.clientY}:null;
+        applyZoom(trackpadScale * e.scale, point && norm(point) ? point : null);
         recordCenter();
       }
     }, {passive:false});
   }
-  function setMode(m) {
+  function setMode(m:Mode) {
     if (gesture || selection) cancelAll();
     mode = mode === m ? "tap" : m;
     $("right").classList.toggle("active", mode === "right");
@@ -1945,22 +1960,22 @@ export function bindSurface() {
       return;
     const available =
       remote.clientHeight -
-      document.querySelector(".controls").offsetHeight -
+      (document.querySelector<HTMLElement>(".controls")?.offsetHeight??0) -
       $("typing").offsetHeight -
-      document.querySelector(".bottom").offsetHeight;
+      (document.querySelector<HTMLElement>(".bottom")?.offsetHeight??0);
     const ideal = (viewport.clientWidth * img.naturalHeight) / img.naturalWidth;
     viewport.style.setProperty(
       "--keyboard-frame-height",
       Math.max(1, Math.min(available, ideal)) + "px",
     );
   }
-  let keyboardClosing = null, closedHeight=0, closedWidth=0;
+  let keyboardClosing:{before:Geometry|null;height:number;width:number;started:boolean;deadline?:Timer|undefined}|null = null, closedHeight=0, closedWidth=0;
   function mobileKeyboard() { return Boolean(globalThis.visualViewport && (globalThis.navigator?.maxTouchPoints ?? 0)>0); }
   function softwareKeyboardVisible() {
     const v=globalThis.visualViewport;
     return !!v && (Math.max(closedWidth===v.width?closedHeight:0,globalThis.innerHeight||0)-v.height>115);
   }
-  let keyboardCloseAnimation = null;
+  let keyboardCloseAnimation:Animation|null|undefined = null;
   function cancelKeyboardClosing() {
     if (keyboardClosing) clearTimeout(keyboardClosing.deadline);
     keyboardClosing=null;
@@ -1975,6 +1990,7 @@ export function bindSurface() {
   }
   function beginKeyboardClosing() {
     const v=globalThis.visualViewport;
+    if (!v)return;
     const remembered=closedWidth===v.width ? closedHeight : 0;
     const target=Math.max(v.height, remembered || globalThis.innerHeight || 0);
     keyboardClosing={before:imageGeometry(),height:Math.floor(target),width:v.width,started:false};
@@ -2000,7 +2016,7 @@ export function bindSurface() {
         closing=null;
       } else return;
     }
-    if (!closing && !keyboardOpen() && v?.height>=120) {
+    if (!closing && !keyboardOpen() && v && v.height>=120) {
       if (closedWidth!==v.width) {closedWidth=v.width;closedHeight=0;}
       closedHeight=Math.max(closedHeight,v.height);
     }
@@ -2010,7 +2026,7 @@ export function bindSurface() {
     const maxTop = Math.max(0, fallback - height);
     const top =
       measured >= 120 && keyboardOpen()
-        ? clamp(Math.round(v.offsetTop || 0), 0, maxTop)
+        ? clamp(Math.round(v?.offsetTop || 0), 0, maxTop)
         : 0;
     document.body.classList.toggle("short-view", height > 0 && height < 300);
     if (height >= 120) {
@@ -2078,7 +2094,7 @@ export function bindSurface() {
     { passive: true },
   );
   // Safari can finish restoring its keyboard and viewport after pageshow.
-  let settle;
+  let settle:Timer|undefined;
   function restoreViewport() {
     if (document.hidden) return;
     clearTimeout(settle);
@@ -2095,16 +2111,16 @@ export function bindSurface() {
     typeof Intl.Segmenter === "function"
       ? new Intl.Segmenter("tr", { granularity: "grapheme" })
       : null;
-  const letters = (value) =>
+  const letters = (value:string) =>
     segments
       ? Array.from(segments.segment(value), (s) => s.segment)
       : Array.from(value);
   const SENTINEL_CHAR = "\u200b",
     SENTINEL = SENTINEL_CHAR.repeat(16);
-  let shadow = [],
+  let shadow:string[] = [],
     cursor = 0,
     privateMode = false,
-    blurTimer;
+    blurTimer:Timer|undefined;
   function syncCorrection() {
     const on = !privateMode;
     editor.setAttribute?.("autocorrect", on ? "on" : "off");
@@ -2129,7 +2145,7 @@ export function bindSurface() {
     if (document.activeElement !== editor)
       editor.focus({ preventScroll: true });
   }
-  function toggleTyping(visible) {
+  function toggleTyping(visible:boolean) {
     if (visible) cancelKeyboardClosing();
     else tapID++;
     clearTimeout(blurTimer);
@@ -2148,14 +2164,15 @@ export function bindSurface() {
   }
   $("keyboard").onclick = () => toggleTyping(!keyboardOpen());
   $("hideKeyboard").onclick = () => toggleTyping(false);
-  $("privacy").onclick = () => {
+  function togglePrivacy() {
     privateMode = !privateMode;
     $("privacy").setAttribute("aria-pressed", String(privateMode));
     editor.classList.toggle("masked", privateMode);
     syncCorrection();
     resetTextBuffer();
     refocus();
-  };
+  }
+  $("privacy").onclick=togglePrivacy;
   // Do not let a tap on the remote desktop move focus out of iOS's text field.
   $("screen").addEventListener(
     "touchend",
@@ -2169,7 +2186,7 @@ export function bindSurface() {
     { passive: false },
   );
   $("remote").addEventListener("mousedown", (e) => {
-    if (keyboardOpen() && e.target !== editor && e.target.tagName !== "SELECT")
+    if (keyboardOpen() && e.target !== editor && (e.target as HTMLElement|null)?.tagName !== "SELECT")
       e.preventDefault();
   });
   editor.addEventListener("blur", () => {
@@ -2226,7 +2243,7 @@ export function bindSurface() {
       feedback("Bir alanda en fazla 512 karakter");
       return;
     }
-    const message =
+    const message:InputCommand =
       !move && !erase
         ? { kind: "text", text: insert }
         : !move && erase === 1 && !insert
@@ -2247,7 +2264,7 @@ export function bindSurface() {
       editor.setSelectionRange?.(offset, offset);
     }
   }
-  function editSelection(backward) {
+  function editSelection(backward:boolean) {
     if (!shadow.length) {
       send({ kind: "key", key: backward ? "Backspace" : "Delete" });
       resetTextBuffer();
@@ -2267,7 +2284,7 @@ export function bindSurface() {
   function backspace() {
     editSelection(true);
   }
-  function special(key) {
+  function special(key:string) {
     if ((key === "ArrowLeft" || key === "ArrowRight") && shadow.length) {
       const left = key === "ArrowLeft";
       const pos = left ? editor.selectionStart : editor.selectionEnd;
@@ -2357,16 +2374,16 @@ export function bindSurface() {
     }
   });
   resetTextBuffer();
-  document.querySelectorAll("[data-key]").forEach((b) => {
+  document.querySelectorAll<HTMLButtonElement>("[data-key]").forEach((b) => {
     if (b.dataset.key !== "Backspace") {
       b.onclick = () => {
-        special(b.dataset.key);
+        if (b.dataset.key) special(b.dataset.key);
         refocus();
       };
       return;
     }
-    let delay = null,
-      repeat = null,
+    let delay:Timer|null = null,
+      repeat:Timer|null = null,
       held = false;
     function stop() {
       if (delay !== null) clearTimeout(delay);
@@ -2401,7 +2418,7 @@ export function bindSurface() {
   });
 
   if (globalThis.visualViewport) syncVisualViewport();
-  function typeText(text) {
+  function typeText(text:string) {
     return send({ kind: "text", text }) === true;
   }
   return {

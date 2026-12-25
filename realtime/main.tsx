@@ -1,8 +1,11 @@
-import { desktopLabels } from "./desktopLabels.js";
-import Tools from "./Tools.jsx";
-import FileTransfer from "./FileTransfer.jsx";
-import Microphone from "./audio/Microphone.jsx";
-import Speaker from "./audio/Speaker.jsx";
+import type { Metrics, Timer } from "./panelTypes.ts";
+import { messageOf } from "./panelTypes.ts";
+import type { LucideIcon } from "lucide-react";
+import { desktopLabels } from "./desktopLabels.ts";
+import Tools from "./Tools.tsx";
+import FileTransfer from "./FileTransfer.tsx";
+import Microphone from "./audio/Microphone.tsx";
+import Speaker from "./audio/Speaker.tsx";
 import React, { useState, useLayoutEffect, useEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import {
@@ -30,34 +33,36 @@ import {
   ArrowUp,
   ArrowDown,
 } from "lucide-react";
-import { followSession } from "./resume.mjs";
-import { post, bindSurface } from "./app.js";
-import { readStreamPreference, saveStreamPreference } from "./streamPreference.js";
+import { followSession } from "./resume.ts";
+import { post, bindSurface } from "./app.ts";
+import { readStreamPreference, saveStreamPreference } from "./streamPreference.ts";
 
 // Remove screenshots left by older builds, including before login.
 try {
   sessionStorage.removeItem("rs-last-frame");
 } catch {}
 
-function Login({ onSuccess, message, canRemember }) {
+function Login({ onSuccess, message, canRemember }: {onSuccess:()=>void;message:string;canRemember:boolean}) {
   const [shown, reveal] = useState(false),
     [busy, setBusy] = useState(false),
     [error, setError] = useState("");
-  async function submit(event) {
+  async function submit(event:React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy) return;
-    const field = event.currentTarget.elements.password;
+    const field = event.currentTarget.elements.namedItem("password");
+    if (!(field instanceof HTMLInputElement)) return;
+    const remember=event.currentTarget.elements.namedItem("remember");
     setBusy(true);
     setError("");
     try {
       await post("login", {
         password: field.value,
-        remember: event.currentTarget.elements.remember?.checked === true,
+        remember: remember instanceof HTMLInputElement && remember.checked === true,
       });
       field.value = "";
       onSuccess();
     } catch (e) {
-      setError(e.message);
+      setError(messageOf(e));
     } finally {
       setBusy(false);
     }
@@ -108,7 +113,7 @@ function Login({ onSuccess, message, canRemember }) {
   );
 }
 
-function Performance({ data, visible, dismiss }) {
+function Performance({ data, visible, dismiss }: {data:Metrics|null;visible:boolean;dismiss:()=>void}) {
   const history = data?.history || [];
   return (
     <aside id="metrics" hidden={!visible} aria-label="Performans">
@@ -192,13 +197,13 @@ function Performance({ data, visible, dismiss }) {
   );
 }
 
-const actions = [
+const actions: [string,LucideIcon,string][] = [
   ["keyboard", Keyboard, "Klavye"],
   ["right", Mouse, "Sağ tık"],
   ["drag", Move, "Sürükle"],
   ["zoom", ZoomIn, "2×"],
 ];
-const keys = [
+const keys: [string,React.ReactNode][] = [
   ["Backspace", <Delete />],
   ["Enter", <CornerDownLeft />],
   ["Tab", "Tab"],
@@ -224,7 +229,7 @@ function Fullscreen() {
     try {
       if (document.fullscreenElement) await document.exitFullscreen();
       else await document.documentElement.requestFullscreen();
-      document.getElementById("screen").focus({ preventScroll: true });
+      document.getElementById("screen")?.focus({ preventScroll: true });
     } catch {
       setFailed(true);
     }
@@ -238,7 +243,7 @@ function Fullscreen() {
   );
 }
 
-function Surface({ connected, metrics, toggle }) {
+function Surface({ connected, metrics, toggle }: {connected:boolean|null;metrics:boolean;toggle:()=>void}) {
   return (
     <section id="remote" hidden={!connected}>
       <div className="stage">
@@ -250,7 +255,7 @@ function Surface({ connected, metrics, toggle }) {
               autoPlay
               muted
               playsInline
-              autoPictureInPicture
+              {...{autoPictureInPicture:true}}
             />
             <canvas id="canvas" hidden />
           </div>
@@ -322,16 +327,16 @@ function Surface({ connected, metrics, toggle }) {
 }
 const Controls = React.memo(Surface);
 function App() {
-  const surface = useRef(null);
+  const surface = useRef<ReturnType<typeof bindSurface>|null>(null);
   const [canRemember, allowRemember] = useState(false);
-  const [connected, setConnected] = useState(null),
+  const [connected, setConnected] = useState<boolean|null>(null),
     [message, setMessage] = useState(""),
     [metrics, setMetrics] = useState(false),
-    [data, report] = useState(null);
+    [data, report] = useState<Metrics|null>(null);
   const toggle = React.useCallback(() => setMetrics((x) => !x), []);
   useLayoutEffect(() => {
     surface.current = bindSurface();
-    let retry;
+    let retry:Timer|undefined;
     async function verify() {
       try {
         const r = await fetch("/api/status", {
@@ -367,7 +372,7 @@ function App() {
     }
   }
   useEffect(() => {
-    if (!connected) return;
+    if (!connected || !surface.current) return;
     return followSession({
       open: surface.current.open,
       report,
@@ -422,4 +427,5 @@ function App() {
     </>
   );
 }
-createRoot(document.getElementById("root")).render(<App />);
+const root=document.getElementById("root");
+if(root)createRoot(root).render(<App />);

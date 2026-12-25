@@ -1,0 +1,12 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {decodeControlMessage} from '../controlWire.ts';
+test('valid control and RTC messages preserve the existing wire contract',()=>{
+ const message={ice:[{urls:['stun:example.test'],username:'',credential:''}],answer:{type:'answer',sdp:'v=0'},fieldTap:1,fieldType:1,fieldRect:[.1,.2,.3,.4,1],fields:[[.2,.3,.4,.5,0]],stats:{hw:1,idle:false,seq:42},pong:23.5};
+ const result=decodeControlMessage(JSON.stringify(message));
+ assert.deepEqual(result,{...message,stats:{hw:true,idle:false,seq:42}});
+});
+test('malformed, incomplete and unexpected control values never masquerade as valid types',()=>{
+ assert.equal(decodeControlMessage('{'),null);assert.equal(decodeControlMessage('[]'),null);assert.equal(decodeControlMessage(null),null);
+ assert.deepEqual(decodeControlMessage(JSON.stringify({fieldRect:[1,2],ice:{},answer:{type:'offer',sdp:'invalid'},error:5,stats:{seq:'bad'},pong:'bad',fields:[[1,2,3,4,0],[1,2]]})),{fields:[[1,2,3,4,0]],stats:{}});
+});

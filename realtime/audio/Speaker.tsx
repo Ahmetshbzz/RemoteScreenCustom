@@ -1,10 +1,11 @@
+interface SpeakerSession {context?:AudioContext;node?:AudioWorkletNode;socket?:WebSocket;resume?:(event:Event|null,force?:boolean)=>void;}
 import React, { useEffect, useRef, useState } from "react";
-import { audioEnabled, saveAudio } from "./preferences.js";
+import { audioEnabled, saveAudio } from "./preferences.ts";
 import { Volume2, VolumeX } from "lucide-react";
-import { speakerPower } from "./speakerPower.js";
+import { speakerPower } from "./speakerPower.ts";
 
-export default function Speaker({ connected }) {
-  const session = useRef(null);
+export default function Speaker({ connected }: {connected:boolean}) {
+  const session = useRef<SpeakerSession|null>(null);
   const muted = useRef(!audioEnabled("speaker", true));
   const [on, setOn] = useState(false);
   const [error, setError] = useState("");
@@ -23,7 +24,7 @@ export default function Speaker({ connected }) {
 
   async function start() {
     if (session.current || !connected) return;
-    const current = {};
+    const current:SpeakerSession = {};
     session.current = current;
     setError("");
     try {
@@ -31,7 +32,7 @@ export default function Speaker({ connected }) {
         latencyHint: "interactive",
       }));
       const power = speakerPower(context, {
-        postMessage: (...args) => current.node?.port.postMessage(...args),
+        postMessage: (data,transfer) => {if(transfer)current.node?.port.postMessage(data,transfer);else current.node?.port.postMessage(data);},
       }, () => session.current === current);
       power.resume();
       current.resume = power.resume;
@@ -54,7 +55,7 @@ export default function Speaker({ connected }) {
           else if (event.data === "quiet") power.silence();
           return;
         }
-        power.packet(event.data);
+        if(event.data instanceof ArrayBuffer)power.packet(event.data);
       };
       socket.onclose = () => {
         if (session.current === current)

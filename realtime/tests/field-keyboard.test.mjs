@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {AutoKeyboardState,targetForTouch} from '../fieldKeyboard.js';
+import {AutoKeyboardState,targetForTouch} from '../fieldKeyboard.ts';
 test('terminal tab excludes underlying broad text area; text and password stay distinct',()=>{
  const map=[[0,0,.5,.9,1],[0,.05,.5,.08,0],[.6,.1,.3,.06,2]];
  assert.equal(targetForTouch(map,{x:.2,y:.08},30),null);

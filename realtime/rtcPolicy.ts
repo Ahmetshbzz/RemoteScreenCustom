@@ -3,19 +3,19 @@
 export class RtcRetryPolicy {
   hevcBlocked = false;
   retryUsed = false;
-  healthySince = undefined;
-  lastFrame = undefined;
+  healthySince: number | undefined = undefined;
+  lastFrame: number | undefined = undefined;
   start() {
     this.healthySince = this.lastFrame = undefined;
   }
-  present(now) {
+  present(now: number) {
     if (!Number.isFinite(now)) return;
     if (this.lastFrame === undefined || now < this.lastFrame || now - this.lastFrame > 2500)
       this.healthySince = now;
     this.lastFrame = now;
-    if (now - this.healthySince >= 45000) this.retryUsed = false;
+    if (this.healthySince!==undefined && now - this.healthySince >= 45000) this.retryUsed = false;
   }
-  failure({ available, attemptedHevc, codec }) {
+  failure({ available, attemptedHevc, codec }: {available: boolean; attemptedHevc: boolean; codec?: string | undefined}) {
     this.start();
     if (!available) return "websocket";
     if (attemptedHevc && codec !== "h264" && !this.hevcBlocked) {

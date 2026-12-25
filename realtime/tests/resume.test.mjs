@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { followSession } from "../resume.mjs";
+import { followSession } from "../resume.ts";
 
 test("Safari background, duplicate resume events, expired session and explicit logout", async () => {
   globalThis.window = new EventTarget();
@@ -200,7 +200,7 @@ test("mobile return after suspension verifies once and reopens only a valid sess
 
 
 test("lower-rate idle media still detects a stalled decoder without reacting to true source idleness", async () => {
-  const { videoStallCount } = await import("../app.js");
+  const { videoStallCount } = await import("../app.ts");
   let stalls = 0;
   for (let i = 1; i <= 4; i++) {
     stalls = videoStallCount(stalls, 4, 0);

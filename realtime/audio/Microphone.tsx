@@ -1,9 +1,12 @@
+import type { bindSurface } from "../app.ts";
+import type { Timer } from "../panelTypes.ts";
+interface MicSession {auto:boolean;retries:number;stream?:MediaStream;socket?:WebSocket|null;node?:AudioWorkletNode;mute?:GainNode;context?:AudioContext;timer?:Timer;limit?:Timer;retry?:Timer;ready?:boolean;}
 import React, { useState, useRef, useEffect } from "react";
-import { audioEnabled, saveAudio } from "./preferences.js";
+import { audioEnabled, saveAudio } from "./preferences.ts";
 import { Mic, MicOff } from "lucide-react";
 
 import { createPortal } from "react-dom";
-export default function Microphone({ surface }) {
+export default function Microphone({ surface }: {surface:React.RefObject<ReturnType<typeof bindSurface>|null>}) {
   const [ask, setAsk] = useState(false);
   const [remember, setRemember] = useState(true);
 
@@ -32,7 +35,7 @@ export default function Microphone({ surface }) {
     const id = setTimeout(dismiss, 25000);
     return () => clearTimeout(id);
   }, [ask]);
-  const session = useRef(null);
+  const session = useRef<MicSession|null>(null);
   const enabled = useRef(audioEnabled("mic", false));
   const [state, setState] = useState("off"),
     [error, setError] = useState("");
@@ -60,7 +63,7 @@ export default function Microphone({ surface }) {
     };
     // Kayıtlı tercih izin yerine geçmez. Arka plandan dönüş ve Mac bildirimleri
     // yalnızca tarayıcı izni kesin olarak doğruladığında mikrofonu açabilir.
-    async function resumeGranted(auto) {
+    async function resumeGranted(auto:boolean) {
       if (blocked.current || document.hidden || session.current) return;
       const id = ++generation.current;
       let permission;
@@ -76,7 +79,7 @@ export default function Microphone({ surface }) {
         permission?.state !== "granted"
       )
         return;
-      if (auto ? surface.current.prefs.autoMic : enabled.current)
+      if (auto ? surface.current?.prefs.autoMic : enabled.current)
         toggle(auto, false, true);
     }
     const restore = () => {
@@ -87,12 +90,12 @@ export default function Microphone({ surface }) {
       setAsk(false);
       if (session.current?.auto) stop();
     }
-    function micTap({ detail }) {
+    function micTap({ detail }:WindowEventMap["mic-tap"]) {
       if (document.hidden) return;
       if (detail === 4 || session.current?.auto) return stopAutomatic();
       if (detail === 3 && !session.current && !blocked.current) toggle(true);
     }
-    function prompt({ detail }) {
+    function prompt({ detail }:WindowEventMap["mic-request"]) {
       if (detail === 4) return stopAutomatic();
       if (
         detail === 3 &&
@@ -103,7 +106,7 @@ export default function Microphone({ surface }) {
       )
         setAsk(true);
     }
-    function dictation({ detail }) {
+    function dictation({ detail }:WindowEventMap["dictation"]) {
       if (!detail.active) return stopAutomatic();
       if (
         !detail.recent ||
@@ -113,7 +116,7 @@ export default function Microphone({ surface }) {
         blocked.current
       )
         return;
-      if (surface.current.prefs.autoMic) resumeGranted(true);
+      if (surface.current?.prefs.autoMic) resumeGranted(true);
       else if (!dismissed.current) setAsk(true);
     }
     window.addEventListener("remote-ready", restore);
@@ -147,11 +150,11 @@ export default function Microphone({ surface }) {
     }
     generation.current++;
     if (!auto && !restoring) blocked.current = false;
-    const current = { auto, retries: 0 };
+    const current:MicSession = { auto, retries: 0 };
     session.current = current;
     setError("");
     setState("waiting");
-    const fail = (msg) => {
+    const fail = (msg:string) => {
       if (current === session.current) stop(msg);
     };
     try {
@@ -178,8 +181,10 @@ export default function Microphone({ surface }) {
         return;
       }
       current.stream = stream;
-      if (save) surface.current.preference("autoMic", true);
-      stream.getAudioTracks()[0].onended = () => {
+      if (save) surface.current?.preference("autoMic", true);
+      const audioTrack=stream.getAudioTracks()[0];
+      if(!audioTrack)return fail("Mikrofon akışı yok");
+      audioTrack.onended = () => {
         if (current !== session.current) return;
         blocked.current = true;
         fail("Mikrofon kapandı");
@@ -241,7 +246,7 @@ export default function Microphone({ surface }) {
               socket?.readyState === 1 &&
               socket.bufferedAmount < 48000
             )
-              socket.send(data);
+              if(data instanceof ArrayBuffer)socket.send(data);
           };
           context.createMediaStreamSource(stream).connect(node);
           // Keep the worklet alive without playing the phone microphone back

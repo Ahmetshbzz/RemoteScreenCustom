@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {RtcRetryPolicy} from "../rtcPolicy.js";
+import {RtcRetryPolicy} from "../rtcPolicy.ts";
 test("HEVC gets one AVC retry, then one independent RTC retry, then WS", () => {
   const p = new RtcRetryPolicy();
   assert.equal(p.failure({available:true,attemptedHevc:true,codec:"h265"}),"avc-retry");

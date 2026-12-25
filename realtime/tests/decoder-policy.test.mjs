@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {DecoderPolicy} from "../decoderPolicy.js";
+import {DecoderPolicy} from "../decoderPolicy.ts";
 test("hardware is preferred in actual configure; rejected preference falls back once",()=>{
   const p=new DecoderPolicy(),calls=[];
   const decoder={configure(c){calls.push(c);if(c.hardwareAcceleration)throw new Error("unsupported");}};

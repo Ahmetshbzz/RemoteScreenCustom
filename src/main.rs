@@ -431,7 +431,7 @@ async fn main() -> anyhow::Result<()> {
             get(|| async {
                 (
                     [("content-type", "application/javascript")],
-                    include_str!("../realtime/audio/listen.js"),
+                    include_str!("../target/listen.js"),
                 )
             }),
         )
@@ -440,7 +440,7 @@ async fn main() -> anyhow::Result<()> {
             get(|| async {
                 (
                     [("content-type", "application/javascript")],
-                    include_str!("../realtime/audio/worklet.js"),
+                    include_str!("../target/worklet.js"),
                 )
             }),
         )

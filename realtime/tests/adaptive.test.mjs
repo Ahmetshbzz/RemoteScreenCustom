@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { AdaptiveQuality, RelativeDelay, nominalMbps, positiveDelta } from "../adaptive.js";
+import { AdaptiveQuality, RelativeDelay, nominalMbps, positiveDelta } from "../adaptive.ts";
 const good={fresh:true,rtt:65,fps:60,sourceFps:60,idle:false,lossRatio:0,lost:0,drops:0};
 function feed(q,s,n,start=0) {
   const commands=[];

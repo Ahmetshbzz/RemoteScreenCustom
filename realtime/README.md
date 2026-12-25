@@ -4,14 +4,14 @@
 
 Sıfır bir Mac’te her şeyi tek seferde kurmak için depo kökünde `./setup.sh` çalıştırın. Bu komut giriş şifresini, ChatGPT, OpenCode, BlackHole 2ch, paneli, tüneli ve bekçiyi kurar.
 
-Yalnızca paneli derleyip yerelde açmak için Swift ve ScreenCaptureKit içeren Xcode araçları, Rust 2024 araç zinciri, Node.js ve npm gerekir. Depo kökünde çalıştırın.
+Yalnızca paneli derleyip yerelde açmak için Swift ve ScreenCaptureKit içeren Xcode araçları, Rust 2024 araç zinciri, Node.js ve npm gerekir (TypeScript kaynak testleri için Node 24.12 veya üzeri). Depo kökünde çalıştırın.
 
 ```sh
 ./build.sh
 ./Start.command
 ```
 
-Derleme React paketini yerelde oluşturur ve Rust ikilisine gömer. Panel çalışma sırasında CDN kullanmaz. Kaynak değiştiğinde yeniden derleyin. İlk çalıştırmada yapı eksikse Start.command derlemeyi de başlatır. Sunucu ve yardımcı programın target içindeki göreli konumlarını koruyun.
+Derleme React/TypeScript panelini `tsc --noEmit` ile strict denetler, ardından esbuild ile tarayıcının çalıştıracağı JavaScript paketini ve ses worklet varlıklarını yerelde oluşturup Rust ikilisine gömer. Panel çalışma sırasında CDN kullanmaz. Kaynak değiştiğinde yeniden derleyin. İlk çalıştırmada yapı eksikse Start.command derlemeyi de başlatır. Sunucu ve yardımcı programın target içindeki göreli konumlarını koruyun.
 
 En az 16 karakterlik benzersiz bir geçici parola girin. Parola terminalde görünmez. Yerel adres http://127.0.0.1:8790 yalnızca aynı Mac’te açılır. macOS Ekran Kaydı ve Erişilebilirlik izinlerini denetler. İzin yoksa canlı oturum başlamaz. Terminalde Ctrl+C sunucuyu durdurur.
 
@@ -30,7 +30,7 @@ Mevcut tünelin portunu korumak için sunucuyu boş ve eşleşen bir portta RS_P
 
 ## Akış ve denetim
 
-- Canlı yürütme yolu Swift yardımcıları, Rust sunucusu ve React panelinden oluşur; kare aktarımında Python sunucusu veya JPEG kullanılmaz.
+- Canlı yürütme yolu Swift yardımcıları, Rust sunucusu ve React/TypeScript panelinden oluşur; kare aktarımında Python sunucusu veya JPEG kullanılmaz.
 - SCStream ana ekranı en boy oranını koruyarak NV12 olarak alır. İlk hedef 1920×1200 ve 1/60 saniye. Değişen ekran kareleri gecikmeden (60 FPS’ye kadar) gönderilir. Masaüstü durduğunda tekrarlar varsayılan 4 FPS’ye düşer. Ölçüm panelinden 4, 6, 8 veya 10 FPS seçilebilir; tercih tarayıcıda saklanır ve bağlantıyı kesmeden yakalama ritmine uygulanır. Linux X11 sürümü bu macOS özelliğini sunmaz. Tek bir görsel değişim özdeş karelerin hızını yükseltmez. Son girişten sonraki 250 ms boyunca küçük değişimler de hemen gönderilir. Giriş ve anlamlı görüntü değişiminde tam hız geri gelir. ScreenCaptureKit yeni fakat görsel olarak aynı kareleri üretse de hafif NV12 parlaklık/renk örneklemesi bunları ayırır. Küçük değişimler en geç sıradaki tam kare tekrarında gösterilir ve kullanıcı girdisinde bekletilmez. Performans paneli hedef ritmi ve gerçek kodlanan/sunulan FPS’yi ayrı gösterir. Kuyruk derinliği üç, kodlayıcıya aynı anda verilen kare sayısı en fazla ikidir. VideoToolbox doğrudan piksel tamponu alır. Gerçek zamanlı H.264, kapalı kare yeniden sıralaması ve tam hızda yaklaşık bir saniyelik, durgun görüntüde en fazla dört saniyelik anahtar kare aralığı kullanılır. Donanım oturumu kurulamazsa VideoToolbox yazılım kodlayıcısı denenir.
 - Rust, Swift yardımcısını yalnızca doğrulanmış kontrol bağlantısı için başlatır. stdout üzerinde big-endian u32 uzunluk, ardından beş u32 alan ve bir Annex B erişim birimi taşınır. Alanlar sırasıyla görüntü yaşı ve kodlama süresi (µs), bayraklar (bit 0 donanım, bit 1 HEVC, bit 2 anahtar kare), PTS (µs, alt 32 bit) ve atlanan kaynak karesidir. stdin komutları görüntü içermez.
 - WebRTC, tarayıcının gerçek SDP teklifinde HEVC Main/Main-tier/SRST ve uyumlu seviye varsa macOS donanım kodlayıcısını H.265 olarak seçer. Safari seviye 3.1 teklifinde (level-id 93; 4.0/4.1 de güvenli düşük profili kullanır) kaynak en fazla 1200×750, 30 FPS ve 4,5 Mb/s hedefiyle sınırlanır; VPS/SPS seviyeleri RTP öncesi doğrulanır. Seviye 5 ve üzeri 1920×1200/60 hedefini korur. Destek yoksa H.264 kullanılır; anlaşılmış HEVC kodlayıcısı veya RTC akışı başarısız olursa bir kez H.264 WebRTC ile yeniden bağlanır. Geçici RTC hataları için ayrıca tek yeniden deneme yapılır; bütçe yalnız 45 saniye kesintisiz RTC sunumundan sonra yenilenir. Ardından WebSocket yedeği korunur. Linux yakalayıcısı H.264 olarak kalır. Bağlantı ikili WebSocket’e geçtiğinde panel WebCodecs desteğini sorgular. Uyumlu istemcilerde VideoToolbox donanımlı HEVC Main denenir. Donanım kodlayıcısı yoksa veya tarayıcı çözemezse H.264 kullanılır. WebCodecs yapılandırması donanımlı çözmeyi tercih eder; tarayıcı tercihi reddederse aynı biçimi varsayılan çözücüyle bir kez yeniden dener. Bu tercih fiziksel iPhone'da donanımın kullanıldığını kanıtlamaz. Performans panelinde Mac kodlayıcısı ve telefon çözücüsü ayrı görünür; RTC, tarayıcı bildiriyorsa çözücü verimliliği bilgisini gösterir. Ölçüm panelinde ilk çözülen kareden itibaren etkin biçim görünür. Yerel kodlayıcı testi için derlemeden sonra depo kökünde `python3 realtime/bench.py --hevc` çalıştırın.
@@ -78,6 +78,7 @@ Sunucu yalnızca loopback üzerinde dinler. Tam Host ve Origin kontrolü, POST n
 ./build.sh
 cargo test --release --locked
 cargo clippy --all-targets -- -D warnings
+npm --prefix realtime run typecheck
 npm --prefix realtime test
 swiftc -O -parse-as-library -D CADENCE_TEST realtime/*.swift realtime/tests/FrameCadenceTest.swift -o target/frame-cadence-test
 ./target/frame-cadence-test
@@ -146,6 +147,10 @@ swiftc -O -parse-as-library -D CADENCE_TEST realtime/*.swift realtime/tests/Inpu
 
 Gerçek HTTP ve WebSocket oturumu, bozuk girdi sonrası çalışan bağlantı, açık izin kaybı mesajı, iki ses yönünün PCM verileri, fare/klavye/tam ekran ve mobil yerleşim, Safari mikrofon izinleri ve gerçek (sesi sıfıra indirilmiş) AudioWorklet uyku/uyanma akışı doğrulanır. Sahte yardımcı ile gönderilen izin kaybı fiziksel macOS izin değişikliği değildir. Fiziksel iPhone gecikmesi, sıcaklığı ve Safari'nin gerçek mikrofon izinleri ayrıca doğrulanmalıdır.
 
+
+### TypeScript üretim kaynakları ve tip denetimi
+
+`realtime/` ve `realtime/audio/` altındaki panel kaynakları TS/TSX; `.cjs`/`.mjs` dosyaları izole test araçlarıdır. `npm --prefix realtime run typecheck` strict TypeScript'i, `noUncheckedIndexedAccess` ve `exactOptionalPropertyTypes` dahil, denetler. Ağ kontrol mesajları `controlWire.ts` içinde doğrulanır; panel paketinin ve ses iş parçacıklarının oluşturduğu JavaScript kaynak depoya eklenmez.
 
 ### Otomatik klavye regresyonu
 

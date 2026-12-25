@@ -1,4 +1,9 @@
 class Voice extends AudioWorkletProcessor {
+  declare phase: number;
+  declare total: number;
+  declare samples: number;
+  declare block: Int16Array<ArrayBuffer>;
+  declare used: number;
   constructor() {
     super();
     this.phase = 0;
@@ -7,7 +12,7 @@ class Voice extends AudioWorkletProcessor {
     this.block = new Int16Array(480);
     this.used = 0;
   }
-  process(inputs) {
+  process(inputs: Float32Array[][]) {
     for (const x of inputs[0]?.[0] || []) {
       this.total += x;
       this.samples++;

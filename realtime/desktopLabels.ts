@@ -20,4 +20,4 @@ const translations = {
 };
 
 export const desktopLabels =
-  translations[document.documentElement.lang.split("-")[0]] ?? translations.en;
+  (document.documentElement.lang.split("-")[0] === "tr" ? translations.tr : translations.en);

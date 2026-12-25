@@ -156,13 +156,13 @@ while True:
                         break
                     except OSError: time.sleep(.1)
                 else: raise RuntimeError("isolated server did not start")
-                scenarios=[("field_keyboard.cjs","webkit"),("field_keyboard.cjs","chromium"),("transport.cjs","chromium"),("desktop.cjs","webkit"),("desktop.cjs","chromium"),("microphone.cjs","webkit"),("speaker.cjs","chromium"),("speaker.cjs","webkit"),
+                scenarios=[("file_upload.cjs","chromium"),("clipboard_migration.cjs","webkit"),("field_keyboard.cjs","webkit"),("field_keyboard.cjs","chromium"),("transport.cjs","chromium"),("desktop.cjs","webkit"),("desktop.cjs","chromium"),("microphone.cjs","webkit"),("speaker.cjs","chromium"),("speaker.cjs","webkit"),
                     ("network.cjs","chromium"),("network.cjs","webkit"),
                     ("latency.cjs","chromium"),("rtc-long.cjs","chromium"),("hevc_rtc.cjs","chromium")]
                 only=os.environ.get("RS_TEST_ONLY")
                 for name,engine in scenarios:
                     if only and name!=only:continue
-                    if name in ("hevc_rtc.cjs","field_keyboard.cjs") and not only:continue
+                    if name in ("hevc_rtc.cjs","field_keyboard.cjs","file_upload.cjs","clipboard_migration.cjs") and not only:continue
                     if name=="rtc-long.cjs" and not only and os.environ.get("RS_TEST_LONG")!="1":continue
                     if os.environ.get("RS_TEST_ENGINE") not in (None,engine):continue
                     env["ENGINE"]=engine

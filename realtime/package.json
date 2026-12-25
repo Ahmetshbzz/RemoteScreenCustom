@@ -2,8 +2,9 @@
   "name": "remote-screen-ui",
   "private": true,
   "scripts": {
-    "build": "esbuild main.jsx --bundle --minify --target=safari16 --outfile=../target/panel.js",
-    "test": "node test_gestures.js && node --test tests/*.test.mjs"
+    "build": "npm run typecheck && esbuild main.tsx --bundle --minify --target=safari16 --outfile=../target/panel.js && esbuild audio/listen.ts audio/worklet.ts --target=safari16 --outdir=../target",
+    "test": "node test_gestures.cjs && node --test tests/*.test.mjs",
+    "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "lucide-react": "1.96.0",
@@ -11,6 +12,10 @@
     "react-dom": "19.3.1"
   },
   "devDependencies": {
-    "esbuild": "0.28.2"
-  }
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "esbuild": "0.28.2",
+    "typescript": "7.1.2"
+  },
+  "type": "module"
 }

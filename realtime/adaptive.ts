@@ -1,14 +1,16 @@
 // Otomatik kalite: gecikmenin kendisi değil, artışı, kayıp ve biriken
 // görüntüler tıkanıklığı gösterir. Durağan 4 Hz akış düşük sunum FPS'i
 // yüzünden cezalandırılmaz. Tüm kararlar yeni ölçümlere dayanır.
+const finite = (n: unknown): n is number => typeof n === "number" && Number.isFinite(n);
+export interface QualitySample { fresh: boolean; rtt?: number | undefined; queueMs?: number | undefined; jitterMs?: number | undefined; sourceFps?: number | undefined; lost?: number | undefined; lossRatio?: number | undefined; drops?: number | undefined; fps?: number | undefined; idle?: boolean | undefined; }
 export const nominalMbps = [2,3.5,5.5,7,9.5,13];
-const clamp = (n, min, max) => Math.min(max, Math.max(min, n));
+const clamp = (n: number, min: number, max: number) => Math.min(max, Math.max(min, n));
 export class RelativeDelay {
-  floor = undefined;
-  last = undefined;
+  floor: number | undefined = undefined;
+  last: number | undefined = undefined;
   reset() { this.floor=this.last=undefined; }
-  observe(arrivalMs, sourceMs) {
-    if (!Number.isFinite(arrivalMs) || !Number.isFinite(sourceMs)) return undefined;
+  observe(arrivalMs: number | undefined, sourceMs: number | undefined) {
+    if (!finite(arrivalMs) || !finite(sourceMs)) return undefined;
     const offset=arrivalMs-sourceMs;
     // The host and phone clocks do not need to be synchronized. Track only
     // extra delay above the best arrival offset in this transport generation.
@@ -28,59 +30,59 @@ export class AdaptiveQuality {
   bad=0;
   good=0;
   holdUntil=0;
-  rttFloor=undefined;
-  lastRtt=undefined;
+  rttFloor: number | undefined=undefined;
+  lastRtt: number | undefined=undefined;
   stableHigh=0;
   resetEvidence() { this.bad=this.good=this.stableHigh=0; this.rttFloor=this.lastRtt=undefined; }
-  manual(level,now) {
+  manual(level: number,now: number) {
     this.level=clamp(level,0,5);this.budget=100;
     this.resetEvidence();this.holdUntil=now+3000;
     return {level:this.level,budget:this.budget};
   }
-  changeBudget(value,now) {
+  changeBudget(value: number,now: number) {
     this.budget=clamp(value,45,100);
     this.good=0;
     // Let bitrate changes take effect before another decision.
     this.holdUntil=now+1000;
     return {budget:this.budget};
   }
-  changeLevel(next,now) {
-    const oldRate=nominalMbps[this.level]*this.budget/100;
+  changeLevel(next: number,now: number) {
+    const oldRate=(nominalMbps[this.level] ?? 2)*this.budget/100;
     const previous=this.level;
     this.level=clamp(next,0,5);
     // Keep an upward/downward resolution step from abruptly increasing
     // the configured bitrate. Actual measured traffic remains content-dependent.
-    const desired=clamp(Math.floor(oldRate/nominalMbps[this.level]*100),45,100);
+    const desired=clamp(Math.floor(oldRate/(nominalMbps[this.level] ?? 2)*100),45,100);
     this.budget=this.level<previous?Math.min(70,desired):desired;
     this.bad=this.good=0;
     this.holdUntil=now+4000;
     return {level:this.level,budget:this.budget};
   }
-  observe(s,now) {
-    if (!s.fresh || !Number.isFinite(now)) return null;
-    const rtt=Number.isFinite(s.rtt) && s.rtt>=0?s.rtt:undefined;
+  observe(s: QualitySample,now: number) {
+    if (!s.fresh || !finite(now)) return null;
+    const rtt=finite(s.rtt) && s.rtt>=0?s.rtt:undefined;
     if(rtt!==undefined && (this.rttFloor===undefined || rtt<this.rttFloor))this.rttFloor=rtt;
     let delayGrowth=rtt!==undefined && this.rttFloor!==undefined &&
       rtt-this.rttFloor>Math.max(80,this.rttFloor*.6);
-    const queue=Number.isFinite(s.queueMs)&&s.queueMs>180;
+    const queue=finite(s.queueMs)&&s.queueMs>180;
     // A jitter buffer holds frames on their source cadence. 250 ms of
     // dwell can be normal for a 4 Hz stream, unlike sustained motion.
-    const jitterLimit=Number.isFinite(s.sourceFps)&&s.sourceFps>0
+    const jitterLimit=finite(s.sourceFps)&&s.sourceFps>0
       ? Math.max(180,1400/s.sourceFps):180;
-    const jitter=Number.isFinite(s.jitterMs)&&s.jitterMs>jitterLimit;
-    const lossy=(s.lost??0)>=3 && Number.isFinite(s.lossRatio)&&s.lossRatio>.025;
+    const jitter=finite(s.jitterMs)&&s.jitterMs>jitterLimit;
+    const lossy=(s.lost??0)>=3 && finite(s.lossRatio)&&s.lossRatio>.025;
     const drops=(s.drops??0)>=4;
     // A changed but now stable route (e.g. Wi-Fi to mobile) may have a
     // permanently higher baseline. Relearn it only with no other congestion.
     this.stableHigh=delayGrowth&&!queue&&!jitter&&!lossy&&!drops&&
-      this.lastRtt!==undefined&&Math.abs(rtt-this.lastRtt)<30?this.stableHigh+1:0;
+      rtt!==undefined&&this.lastRtt!==undefined&&Math.abs(rtt-this.lastRtt)<30?this.stableHigh+1:0;
     this.lastRtt=rtt;
     if(this.stableHigh>=8){this.rttFloor=rtt;delayGrowth=false;this.stableHigh=0;}
     const congested=Boolean(delayGrowth||queue||jitter||lossy||drops);
     this.bad=congested?Math.min(30,this.bad+1):0;
     // Neither a paused stream nor a stale packet constitutes recovery proof.
-    const healthyPresentation=Number.isFinite(s.fps)&&s.fps>0&&
-      (s.idle===true || (Number.isFinite(s.sourceFps)&&s.sourceFps>0&&s.fps>=Math.max(1,s.sourceFps*.65)));
+    const healthyPresentation=finite(s.fps)&&s.fps>0&&
+      (s.idle===true || (finite(s.sourceFps)&&s.sourceFps>0&&s.fps>=Math.max(1,s.sourceFps*.65)));
     this.good=!congested&&healthyPresentation?Math.min(30,this.good+1):0;
     if(now<this.holdUntil)return null;
     if(this.bad>=2&&this.budget>45)return this.changeBudget(this.budget-15,now);
@@ -90,13 +92,13 @@ export class AdaptiveQuality {
     if(this.good>=(s.idle===true?12:6)&&this.level<5)return this.changeLevel(this.level+1,now);
     return null;
   }
-  sharp(now) {
+  sharp(now: number) {
     if (!this.bad && this.good>=3 && this.level<5 && now>=this.holdUntil) return this.changeLevel(this.level+1,now);
     return null;
   }
 }
 // Cumulative counters may reset on RTC track changes, decoder restarts or
 // reconnect. A decrease is not a negative loss rate or a useful sample.
-export function positiveDelta(value,previous) {
-  return Number.isFinite(value)&&Number.isFinite(previous)&&value>=previous?value-previous:undefined;
+export function positiveDelta(value: number | undefined,previous: number | undefined) {
+  return finite(value)&&finite(previous)&&value>=previous?value-previous:undefined;
 }

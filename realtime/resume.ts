@@ -1,8 +1,9 @@
+import type { Disposer, Failure, Report, Timer } from "./panelTypes.ts";
 // The cookie owns the session. Each foreground connection is disposable.
-export function followSession({ open, report, end, dismiss }) {
-  let dispose,
-    pending,
-    retry,
+export function followSession({ open, report, end, dismiss }: {open:(report:Report,fail:Failure,dismiss:()=>void)=>Disposer;report:Report;end:(reason:string)=>void;dismiss:()=>void}) {
+  let dispose:Disposer|null=null,
+    pending:AbortController|null=null,
+    retry:Timer|undefined,
     generation = 0,
     attempts = 0,
     stopped = false,
@@ -11,7 +12,7 @@ export function followSession({ open, report, end, dismiss }) {
   // after longer suspensions without navigating or reloading the document.
   const mobile = navigator.maxTouchPoints > 0;
   const graceMs = mobile ? 3000 : 12000;
-  let grace, hiddenAt, leftAt, pipWait, pendingTimeout;
+  let grace:Timer|undefined, hiddenAt:number|null=null, leftAt:number|null=null, pipWait:Timer|undefined, pendingTimeout:Timer|undefined;
   let pipHeld=false;
   let lastTick = Date.now();
   function pause(preserveView=false, keepMetrics=false) {
@@ -104,7 +105,7 @@ export function followSession({ open, report, end, dismiss }) {
     }
   }
   function pictureInPictureOpen() {
-    const video = document.getElementById?.("player");
+    const video = document.getElementById?.("player") as HTMLVideoElement|null;
     return !!(
       video &&
       (document.pictureInPictureElement === video ||
@@ -126,7 +127,7 @@ export function followSession({ open, report, end, dismiss }) {
       }
       let held = false;
       try {
-        held = dispose?.suspend?.();
+        held = dispose?.suspend?.()??false;
       } catch {
         // Safari may already have torn down the WebSocket.
       }
@@ -153,7 +154,7 @@ export function followSession({ open, report, end, dismiss }) {
     if (document.pictureInPictureElement)
       document.exitPictureInPicture?.().catch(() => {});
     else {
-      const video = document.getElementById?.("player");
+      const video = document.getElementById?.("player") as HTMLVideoElement|null;
       if (video?.webkitPresentationMode === "picture-in-picture")
         video.webkitSetPresentationMode?.("inline");
     }
@@ -163,7 +164,7 @@ export function followSession({ open, report, end, dismiss }) {
     leftAt = null;
     away = false;
     if (hiddenAt != null || wasPip) {
-      const recent = wasPip || Date.now() - hiddenAt < graceMs;
+      const recent = wasPip || Date.now() - (hiddenAt??NaN) < graceMs;
       hiddenAt = null;
       try {
         if (recent && dispose?.wake?.()) return;
@@ -188,12 +189,12 @@ export function followSession({ open, report, end, dismiss }) {
     }
     lastTick = now;
   }, 1000);
-  const listeners = [
+  const listeners: [EventTarget,string,EventListener][] = [
     [document, "visibilitychange", visibility],
     [window, "pagehide", hide],
     [window, "pageshow", show],
     [window, "focus", () => { if (!document.hidden && away) show(); }],
-    [window, "offline", reconnect],
+    [window, "offline", () => reconnect()],
     [window, "remote-codec-change", () => { attempts = 0; reconnect(true); }],
     [window, "online", show],
   ];

@@ -1,3 +1,6 @@
+import type { Point } from "./fieldKeyboard.ts";
+export type InputKind = "tap"|"right"|"move"|"scroll"|"dragStart"|"dragMove"|"dragEnd"|"dragHold"|"fieldProbe"|"text"|"key"|"edit"|"shortcut";
+export type InputCommand = { kind: InputKind; key?: string|undefined; text?: string|undefined; shift?: boolean|undefined; move?: number|undefined; erase?: number|undefined; x?: number|undefined; y?: number|undefined; dx?: number|undefined; dy?: number|undefined; tapID?: number|undefined; probeID?: number|undefined; clicks?: number|undefined };
 const commands = new Map([
   ["a", "selectAll"],
   ["c", "copy"],
@@ -30,7 +33,7 @@ const keys = new Set([
   "PageDown",
 ]);
 
-export function desktopKey(event) {
+export function desktopKey(event: KeyboardEvent): InputCommand | undefined {
   if (event.isComposing || event.defaultPrevented) return;
   const { key, ctrlKey, metaKey, altKey, shiftKey } = event;
   if (event.getModifierState?.("AltGraph") && Array.from(key).length === 1)
@@ -53,15 +56,15 @@ export function desktopKey(event) {
 }
 
 // Fare ve tekerlek olaylarının son konumunu koru, küçük kaydırma farklarını biriktir.
-export function desktopMotion(send) {
-  let timer,
-    pending,
+export function desktopMotion(send: (event: InputCommand)=>unknown) {
+  let timer: ReturnType<typeof setTimeout> | null = null,
+    pending: InputCommand | null = null,
     last = -Infinity,
     dx = 0,
     dy = 0;
   function cancel() {
-    clearTimeout(timer);
-    timer = pending = null;
+    if(timer!==null)clearTimeout(timer);
+    timer = null; pending = null;
     dx = dy = 0;
   }
   function flush() {
@@ -84,7 +87,7 @@ export function desktopMotion(send) {
     last = performance.now();
     send(event);
   }
-  function queue(kind, point, x = 0, y = 0) {
+  function queue(kind: "move" | "scroll", point: Point, x = 0, y = 0) {
     if (kind === "move" && pending?.kind === "scroll") return;
     pending = { kind, ...point };
     // Ağ tıkandığında sınırsız kuyruk veya saniyelerce gecikmiş kaydırma oluşturma.

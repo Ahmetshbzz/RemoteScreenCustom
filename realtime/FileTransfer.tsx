@@ -1,9 +1,10 @@
+import { isRecord, messageOf } from "./panelTypes.ts";
 import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { FileUp, X, CircleCheck, CircleAlert } from "lucide-react";
 
 const MAX_BYTES = 64 * 1024 * 1024;
-function uploadFile(file, signal, progress) {
+function uploadFile(file:File, signal:AbortSignal, progress:(value:number)=>void):Promise<{name:string}> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open("POST", "/api/upload");
@@ -17,7 +18,7 @@ function uploadFile(file, signal, progress) {
     xhr.upload.onprogress = e => { if (e.lengthComputable) progress(e.loaded / Math.max(1,e.total)); };
     xhr.onload = () => {
       if(xhr.status !== 200) return reject(Error(xhr.status === 413 ? "Dosya 64 MB sınırını aşıyor." : xhr.status === 401 ? "Oturum süresi dolmuş." : "Masaüstüne kaydedilemedi (" + xhr.status + ")."));
-      try {resolve(JSON.parse(xhr.responseText));} catch {reject(Error("Aktarım doğrulanamadı."));}
+      try {const result:unknown=JSON.parse(xhr.responseText);if(!isRecord(result)||typeof result.name!=="string")throw Error();resolve({name:result.name});} catch {reject(Error("Aktarım doğrulanamadı."));}
     };
     xhr.onerror = xhr.ontimeout = () => reject(Error("Aktarım tamamlanamadı."));
     xhr.onabort = () => reject(Error("Aktarım iptal edildi."));
@@ -25,13 +26,13 @@ function uploadFile(file, signal, progress) {
     xhr.send(file);
   });
 }
-function droppedFiles(data) {
+function droppedFiles(data:DataTransfer|null|undefined) {
   return Array.from(data?.files || []);
 }
-export default function FileTransfer({ closeStats }) {
+export default function FileTransfer({ closeStats }: {closeStats:()=>void}) {
   const [busy, setBusy] = useState(false), [status, setStatus] = useState(""), [percent,setPercent] = useState(0), [kind,setKind] = useState("success");
-  const request = useRef(null), file = useRef(null);
-  async function sendFiles(files) {
+  const request = useRef<AbortController|null>(null), file = useRef<HTMLInputElement|null>(null);
+  async function sendFiles(files:File[]) {
     if(request.current || !files.length) return;
     closeStats(); setPercent(0);
     if(files.length > 10) {setKind("error");return setStatus("Bir seferde en fazla 10 dosya seç.");}
@@ -47,20 +48,20 @@ export default function FileTransfer({ closeStats }) {
         saved.push(result.name);
       }
       setPercent(100); setKind("success");setStatus(saved.join(", "));
-    } catch(e) {setKind("error");setStatus((saved.length ? `${saved.length} dosya kaydedildi. ` : "")+e.message);}
+    } catch(e) {setKind("error");setStatus((saved.length ? `${saved.length} dosya kaydedildi. ` : "")+messageOf(e));}
     finally {if(request.current===abort){request.current=null;setBusy(false);}}
   }
   useEffect(()=>{
-    const inStage=e=>e.target instanceof Element && e.target.closest(".stage");
-    const over=e=>{if(inStage(e)&&Array.from(e.dataTransfer?.types||[]).includes("Files")){e.preventDefault();e.dataTransfer.dropEffect="copy";}};
-    const drop=e=>{if(!e.isTrusted||!inStage(e))return;const files=droppedFiles(e.dataTransfer);if(files.length){e.preventDefault();sendFiles(files);}};
-    const paste=e=>{if(!e.isTrusted||!inStage(e))return;const files=droppedFiles(e.clipboardData);if(files.length){e.preventDefault();e.stopPropagation();sendFiles(files);}};
+    const inStage=(e:Event)=>e.target instanceof Element && e.target.closest(".stage");
+    const over=(e:DragEvent)=>{if(inStage(e)&&Array.from(e.dataTransfer?.types||[]).includes("Files")){e.preventDefault();if(e.dataTransfer)e.dataTransfer.dropEffect="copy";}};
+    const drop=(e:DragEvent)=>{if(!e.isTrusted||!inStage(e))return;const files=droppedFiles(e.dataTransfer);if(files.length){e.preventDefault();sendFiles(files);}};
+    const paste=(e:ClipboardEvent)=>{if(!e.isTrusted||!inStage(e))return;const files=droppedFiles(e.clipboardData);if(files.length){e.preventDefault();e.stopPropagation();sendFiles(files);}};
     document.addEventListener("dragover",over);
     document.addEventListener("drop",drop);
     document.addEventListener("paste",paste,true);
     return ()=>{document.removeEventListener("dragover",over);document.removeEventListener("drop",drop);document.removeEventListener("paste",paste,true);request.current?.abort();};
   },[]);
-  const selected=e=>{const files=Array.from(e.target.files||[]);e.target.value="";sendFiles(files);};
+  const selected=(e:React.ChangeEvent<HTMLInputElement>)=>{const files=Array.from(e.target.files||[]);e.target.value="";sendFiles(files);};
   // iOS kendi dosya/fotoğraf/kamera menüsünü doğrudan açar. Asenkron işlem
   // başlamadan önce, kullanıcının aynı tıklamasında yerel seçici tetiklenir.
   const choose=()=>{if(!request.current){closeStats();file.current?.click();}};

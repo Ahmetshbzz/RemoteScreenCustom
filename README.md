@@ -2,7 +2,7 @@
 
 Mac ekranını iPhone Safari’den görüntülemek ve kontrol etmek için tek kullanıcılı, kendi sunucunuzda çalışan bir uygulama.
 
-**Swift** ile ScreenCaptureKit ve VideoToolbox üzerinden H.264 ve desteklenen WebRTC ve WebSocket bağlantılarında donanımlı HEVC üretilir. **Rust**, Tokio ve Axum ile oturumları, WebRTC’yi ve ikili WebSocket yedeğini yönetir. **React** paneli sistem temasını izler.
+**Swift** ile ScreenCaptureKit ve VideoToolbox üzerinden H.264 ve desteklenen WebRTC ve WebSocket bağlantılarında donanımlı HEVC üretilir. **Rust**, Tokio ve Axum ile oturumları, WebRTC’yi ve ikili WebSocket yedeğini yönetir. **React + TypeScript** paneli sistem temasını izler; strict tip kontrolü derlemeye dahildir. Tarayıcı için JavaScript varlıkları derleme sırasında oluşturulur.
 
 ## Grok Build ile Mac’i telefondan kullanma
 
