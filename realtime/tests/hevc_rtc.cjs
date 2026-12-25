@@ -9,6 +9,7 @@ const port=Number(process.env.RS_TEST_PORT);
 assert(Number.isInteger(port)&&port>1024&&port<65536);
 const password=fs.readFileSync(0,"utf8").trim();
 assert(/^[a-f0-9]{40}$/.test(password));
+const low=process.env.RS_TEST_HEVC_LEVEL93==="1";
 const reject=process.env.RS_TEST_HEVC_REJECT==="1";
 const profile=fs.mkdtempSync(path.join(os.tmpdir(),"rs-hevc-chrome-"));
 const chrome=spawn(process.env.CHROMIUM_PATH||"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",[
@@ -48,7 +49,10 @@ let ws;
     await call("Page.addScriptToEvaluateOnNewDocument",{source:`
       window.fixturePeers=[];
       const Native=window.RTCPeerConnection;
-      window.RTCPeerConnection=class extends Native {constructor(...args){super(...args);window.fixturePeers.push(this);}};
+      window.RTCPeerConnection=class extends Native {constructor(...args){super(...args);window.fixturePeers.push(this);}
+        async createOffer(...args){const offer=await super.createOffer(...args);
+          if(${low}){offer.sdp=offer.sdp.replace(/level-id=180(?=;|\\r|\\n)/g,"level-id=93");}
+          return offer;}};
       localStorage.setItem("rs-audio-speaker","off");
     `});
     await call("Page.navigate",{url:"http://127.0.0.1:"+port+"/"});
@@ -74,8 +78,8 @@ let ws;
       },40000);
     } catch (e) { console.error("Last isolated state",last); throw e; }
     assert.equal(seen.connections,reject?2:1,JSON.stringify(seen));
-    assert.equal(seen.width,reject?1280:1920);
-    assert.equal(seen.height,reject?800:1200);
+    assert.equal(seen.width,reject?1280:low?1200:1920);
+    assert.equal(seen.height,reject?800:low?750:1200);
     console.log("PASS actual Chrome codec and decode",JSON.stringify(seen));
   } finally {
     ws?.close();

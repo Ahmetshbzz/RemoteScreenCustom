@@ -79,6 +79,10 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
   var stream: SCStream!
   var force = true, hardware = false
   var wantsHEVC = false
+  var hevcLevel93 = false
+  private var lastEncode = -Double.infinity
+  private var encodeInterval = 0.0
+  private var activeFPS = 0
   var quality = 5
   var budget = 100
   var nominalRate = 0
@@ -141,10 +145,14 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
   }
   func configure(_ level: Int) async throws {
     // Real display updates retain 60 Hz; idle duplicate frame pacing is independent.
-    let (w, h, fps, rate) = [
+    var (w, h, fps, rate) = [
       (768, 480, 60, 2_000_000), (1024, 640, 60, 3_500_000), (1280, 800, 60, 5_500_000),
       (1280, 800, 60, 7_000_000), (1600, 1000, 60, 9_500_000), (1920, 1200, 60, 13_000_000),
     ][level]
+    if wantsHEVC && hevcLevel93 {
+      // Main tier 3.1: çözünürlük ve gerçek kare hızı birlikte sınırlanır.
+      w = min(w, 1200); h = min(h, 750); fps = 30; rate = min(rate, 6_000_000)
+    }
     let nativeWidth = CGDisplayCopyDisplayMode(display.displayID)?.pixelWidth ?? display.width
     let scale = min(
       Double(min(w, nativeWidth)) / Double(display.width), Double(h) / Double(display.height))
@@ -169,12 +177,15 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
     // A codec or bitrate change at the same size must not interrupt capture.
     let nextSize = CGSize(width: conf.width, height: conf.height)
     let resized = activeSize != nextSize
-    if stream != nil && resized { try await stream.updateConfiguration(conf) }
+    if stream != nil && (resized || activeFPS != fps) { try await stream.updateConfiguration(conf) }
+    activeFPS = fps
     activeSize = nextSize
     queue.sync {
       if let old = session { VTCompressionSessionInvalidate(old) }
       if resized { latest = nil; motion.reset() }
       session = next
+      encodeInterval = wantsHEVC && hevcLevel93 ? 1.0 / 30 : 0
+      lastEncode = -Double.infinity
       hardware = accelerated != nil
       refresh()
     }
@@ -228,13 +239,15 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
   }
   func submit(_ sample: CMSampleBuffer, age: Int) {
     guard !cadence.suspended, let image = sample.imageBuffer, let session else { return }
+    let start = now()
+    guard start - lastEncode >= encodeInterval else { return }
     guard slots.wait(timeout: .now()) == .success else {
       drops += 1
       return
     }
     let options = force ? [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary : nil
     force = false
-    let start = now()
+    lastEncode = start
     cadence.submitted(at: start)
     let idle = !cadence.isActive(at: start)
     // Live frames and repeated idle frames must share one clock. Mixing the
@@ -347,12 +360,15 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
         capture.queue.async { capture.refresh() }
         continue
       }
-      if line == "hevc" || line == "avc" {
-        if capture.wantsHEVC != (line == "hevc") {
-          capture.wantsHEVC = line == "hevc"
+      if line == "hevc" || line == "hevc:93" || line == "avc" {
+        let hevc = line != "avc"
+        let low = line == "hevc:93"
+        if capture.wantsHEVC != hevc || capture.hevcLevel93 != low {
+          capture.wantsHEVC = hevc
+          capture.hevcLevel93 = low
           try await capture.configure(capture.quality)
         }
-        if line == "hevc" && !capture.wantsHEVC {
+        if hevc && !capture.wantsHEVC {
           reportEvent(["codecUnavailable": "h265"])
         }
         continue

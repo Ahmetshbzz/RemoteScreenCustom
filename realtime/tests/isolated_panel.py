@@ -29,7 +29,7 @@ def run():
         alternate=ROOT/"target/synthetic-motion.packet"
         if alternate.exists():shutil.copy2(alternate,base/"synthetic-motion.packet")
         if os.environ.get("RS_TEST_ONLY") == "hevc_rtc.cjs":
-            shutil.copy2(ROOT/"target/hevc-hardware.packet",base/"synthetic-hevc.packet")
+            shutil.copy2(ROOT/("target/hevc-level93.packet" if os.environ.get("RS_TEST_HEVC_LEVEL93") == "1" else "target/hevc-hardware.packet"),base/"synthetic-hevc.packet")
             if os.environ.get("RS_TEST_HEVC_REJECT") == "1": (base/"reject-hevc").touch()
         helper(base/"capture", """
 import json, os, struct, sys, threading, time
@@ -48,7 +48,7 @@ print('event:{"permissionPending":true}',file=sys.stderr,flush=True)
 def control():
     global hevc_enabled
     for line in sys.stdin:
-        if line.strip()=="hevc":
+        if line.strip() in ("hevc", "hevc:93"):
             hevc_enabled=hevc_frame is not None and not (root/"reject-hevc").exists()
             if not hevc_enabled: print('event:{"codecUnavailable":"h265"}',file=sys.stderr,flush=True)
         elif line.strip()=="avc": hevc_enabled=False

@@ -1,5 +1,5 @@
 use super::*;
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use axum::{
     body::Bytes,
     extract::ws::{Message, WebSocket},
@@ -151,7 +151,7 @@ impl RtpClock {
     }
 }
 // RFC 7798: yalnız Main, Main tier, SRST ve donanım kodlayıcımızın
-// 1920×1200/60 tavanını karşılayan seviye. İstemcinin SDP değeri korunur.
+// İstemcinin alım seviyesi, yakalama çözünürlüğünü ve kare hızını sınırlar.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum RtcVideoCodec {
     Avc,
@@ -208,8 +208,17 @@ fn select_rtc_codec(remote: &RTCSessionDescription, prefer_hevc: bool) -> RtcVid
                 valid = false; break;
             }
         }
-        let Some(level) = params.get("level-id").and_then(|v| v.parse::<u8>().ok()) else { continue; };
-        if valid && matches!(level, 150 | 153 | 156 | 180 | 183 | 186)
+        let default_level = match params.get("level-id") {
+            Some(v) => match v.parse::<u8>() { Ok(v) => v, Err(_) => continue },
+            None => 93,
+        };
+        if params.get("max-recv-level-id").is_some_and(|v| v.parse::<u8>().map_or(true, |v| v <= default_level)) { continue; }
+        // Fmtp anlaşmasının varsayılan seviyesi korunur; üst alıcı sınırı
+        // daha yüksek çözünürlükte kodlamayı zorunlu kılmaz.
+        let level = default_level;
+        if valid && matches!(default_level, 30 | 60 | 63 | 90 | 93 | 120 | 123 | 150 | 153 | 156 | 180 | 183 | 186)
+            && matches!(level, 93 | 120 | 123 | 150 | 153 | 156 | 180 | 183 | 186)
+            && params.get("profile-space").is_none_or(|v| *v == "0")
             && params.get("profile-id").is_none_or(|v| *v == "1")
             && params.get("tier-flag").is_none_or(|v| *v == "0")
             && params.get("tx-mode").is_none_or(|v| v.eq_ignore_ascii_case("SRST"))
@@ -221,7 +230,7 @@ fn select_rtc_codec(remote: &RTCSessionDescription, prefer_hevc: bool) -> RtcVid
     RtcVideoCodec::Avc
 }
 // Yalnız codec bilgisi: SDP, ICE adresleri, SDP kimlikleri ve sırlar loglanmaz.
-fn hevc_offer_summary(remote: &RTCSessionDescription) -> Vec<(Option<u8>, Option<u8>, Option<u8>, bool)> {
+fn hevc_offer_summary(remote: &RTCSessionDescription) -> Vec<(Option<u8>, Option<u8>, Option<u8>, Option<u8>, bool)> {
     let Ok(sdp) = remote.unmarshal() else { return Vec::new(); };
     let Some(video) = sdp.media_descriptions.iter().find(|m| m.media_name.media == "video"
         && m.media_name.port.value != 0) else { return Vec::new(); };
@@ -239,9 +248,32 @@ fn hevc_offer_summary(remote: &RTCSessionDescription) -> Vec<(Option<u8>, Option
             .find_map(|(key,value)| key.eq_ignore_ascii_case(name).then_some(value.trim()));
         Some((param("profile-id").and_then(|v| v.parse::<u8>().ok()),
               param("level-id").and_then(|v| v.parse::<u8>().ok()),
+              param("max-recv-level-id").and_then(|v| v.parse::<u8>().ok()),
               param("tier-flag").and_then(|v| v.parse::<u8>().ok()),
               param("tx-mode").is_none_or(|v| v.eq_ignore_ascii_case("SRST"))))
     }).take(8).collect()
+}
+// VPS ve SPS içindeki gerçek Main/Main-tier seviyesini doğrular; hatalı
+// donanım çıktısı düşük seviye olarak RTP'ye taşınmaz.
+fn hevc_level93_keyframe(data: &[u8]) -> bool {
+    let mut verified = 0u8;
+    let offsets: Vec<_> = data.windows(4).enumerate().filter_map(|(i,w)| (w == [0,0,0,1]).then_some(i)).collect();
+    for (i,start) in offsets.iter().enumerate() {
+        let nal = &data[start+4..offsets.get(i+1).copied().unwrap_or(data.len())];
+        if nal.len() < 3 { continue; }
+        let (position, flag) = match (nal[0]>>1)&63 { 32 => (15,1), 33 => (12,2), _ => continue };
+        let mut rbsp = Vec::with_capacity(position + 1);
+        let mut zeros = 0;
+        for &byte in &nal[2..] {
+            if zeros >= 2 && byte == 3 { zeros=0; continue; }
+            rbsp.push(byte);
+            if rbsp.len() > position { break; }
+            zeros=if byte == 0 { zeros+1 } else { 0 };
+        }
+        if rbsp.len() <= position || rbsp[position-11] & 0x1f != 1 || rbsp[position-11] & 0xe0 != 0 || rbsp[position] > 93 { return false; }
+        verified |= flag;
+    }
+    verified == 3
 }
 // Swift yardımcı süreci dört baytlı Annex B başlangıç kodları üretir.
 // RFC 7798 tek NAL ve FU: VPS/SPS/PPS dahil her NAL tipi korunur;
@@ -287,7 +319,7 @@ async fn rtc(
 ) -> Result<()> {
     let remote: RTCSessionDescription = serde_json::from_value(offer)?;
     let codec = select_rtc_codec(&remote, prefer_hevc && cfg!(target_os = "macos"));
-    eprintln!("[rtc] preferred_hevc={prefer_hevc} selected={} offered_hevc_profile_level_tier_srst={:?}", codec.name(), hevc_offer_summary(&remote));
+    eprintln!("[rtc] preferred_hevc={prefer_hevc} selected={} offered_hevc_profile_level_maxrecv_tier_srst={:?}", codec.name(), hevc_offer_summary(&remote));
     let mut engine = MediaEngine::default();
     let parameters = codec.parameters();
     let cap = parameters.capability.clone();
@@ -329,7 +361,7 @@ async fn rtc(
     let mut gathered = pc.gathering_complete_promise().await;
     pc.set_local_description(answer).await?;
     let _ = timeout(Duration::from_secs(5), gathered.recv()).await;
-    tx.send(json!({"answer":pc.local_description().await,"rtcCodec":codec.name()}))
+    tx.send(json!({"answer":pc.local_description().await,"rtcCodec":codec.name(),"rtcHevcLevel":match codec { RtcVideoCodec::Hevc {level,..}=>Some(level), _=>None }}))
         .await?;
     let mut c = Continuity::default();
     let mut clock = RtpClock {
@@ -371,6 +403,9 @@ async fn rtc(
                 if c.accept(&f) {
                     let timestamp = clock.stamp(f.pts);
                     let annex_b = f.data.slice(20..);
+                    if matches!(codec, RtcVideoCodec::Hevc {level,..} if level < 150) && f.key {
+                        ensure!(hevc_level93_keyframe(&annex_b), "HEVC Main 3.1 encoder level exceeded");
+                    }
                     let fragments = if codec.is_hevc() { hevc_payloads(&annex_b, 1180)? }
                         else { payloader.payload(1180, &annex_b)? };
                     let count = fragments.len();
@@ -593,7 +628,9 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
                     if v["answer"].is_object() {
                         if websocket_only || stream.is_empty() { continue; }
                         if v["rtcCodec"] == "h265" {
-                            timeout(Duration::from_millis(250), input.write_all(b"hevc\n")).await??;
+                            let level = v["rtcHevcLevel"].as_u64().context("Missing HEVC receive level")?;
+                            let command = if level < 150 { "hevc:93\n" } else { "hevc\n" };
+                            timeout(Duration::from_millis(250), input.write_all(command.as_bytes())).await??;
                             rtc_hevc_active = true;
                         }
                     }
@@ -853,18 +890,32 @@ mod tests {
         assert_eq!(select_rtc_codec(&offer_for_hevc(good, 45), true),
             RtcVideoCodec::Hevc {payload:45, level:153});
         assert_eq!(select_rtc_codec(&offer_for_hevc(good, 45), false), RtcVideoCodec::Avc);
+        for fmtp in ["level-id=93;tx-mode=SRST", "tx-mode=SRST"] {
+            assert_eq!(select_rtc_codec(&offer_for_hevc(fmtp,49),true),RtcVideoCodec::Hevc{payload:49,level:93});
+        }
+        assert_eq!(select_rtc_codec(&offer_for_hevc("level-id=93;max-recv-level-id=153",49),true),RtcVideoCodec::Hevc{payload:49,level:93});
         for bad in [
-            "level-id=93;profile-id=1;tier-flag=0;tx-mode=SRST",
-            "level-id=123;profile-id=1;tier-flag=0;tx-mode=SRST",
+            "level-id=90;profile-id=1;tier-flag=0;tx-mode=SRST",
+            "level-id=153;max-recv-level-id=93",
             "level-id=153;profile-id=2;tier-flag=0;tx-mode=SRST",
             "level-id=153;profile-id=1;tier-flag=1;tx-mode=SRST",
             "level-id=153;profile-id=1;tx-mode=MRST",
             "level-id=153;profile-id=1;sprop-max-don-diff=1",
             "level-id=153;level-id=90",
-            "profile-id=1",
+            "profile-id=1;profile-space=1",
         ] {
             assert_eq!(select_rtc_codec(&offer_for_hevc(bad, 45), true), RtcVideoCodec::Avc, "{bad}");
         }
+    }
+    #[test]
+    fn low_hevc_level_checks_both_parameter_sets() {
+        let mut vps = vec![0x40,1,0x0c,1,0xff,0xff,1,0x60,0,0,0,0xb0,0,0,0,0,0,93];
+        let sps = [0x42,1,1,1,0x60,0,0,0,0xb0,0,0,0,0,0,93];
+        let key = |v:&[u8]| [vec![0,0,0,1],v.to_vec(),vec![0,0,0,1],sps.to_vec()].concat();
+        assert!(hevc_level93_keyframe(&key(&vps)));
+        *vps.last_mut().unwrap() = 120;
+        assert!(!hevc_level93_keyframe(&key(&vps)));
+        assert!(!hevc_level93_keyframe(&[0,0,0,1,0x42,1]));
     }
     #[test]
     fn hevc_packetization_preserves_parameter_sets_and_exact_mtu_tail() {
