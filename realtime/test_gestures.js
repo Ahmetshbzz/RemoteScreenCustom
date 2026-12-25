@@ -665,6 +665,40 @@ sandbox.capture = captureSuccess;
 vm.runInContext("toggleTyping(false)", sandbox);
 console.log("PASS: Enter closes keyboard only after successful delivery (native, software, panel, IME, failure)");
 
+// iOS geç AX cevabı hayali açık klavye oluşturmaz; gerçek jest açar.
+sandbox.navigator = {maxTouchPoints: 5};
+sandbox.innerHeight = 844;
+sandbox.visualViewport = {width:390,height:844,offsetTop:0};
+body.classList.add = key => body.classList.toggle(key,true);
+body.classList.remove = key => body.classList.toggle(key,false);
+vm.runInContext("syncVisualViewport();focusField(1,false)",sandbox);
+assert.equal(elem("typing").hidden,true);
+vm.runInContext("focusField(1,true)",sandbox);
+assert.equal(elem("typing").hidden,false);
+let focusCount = 0;
+text.focus = () => {focusCount++; sandbox.document.activeElement=text;};
+vm.runInContext("keyboardFocusAt=performance.now()-500;focusField(1,true)",sandbox);
+assert.equal(focusCount,1);
+// Klavye kapanırken birden fazla ara Safari viewport ölçümü eski düzeni oynatmaz.
+sandbox.visualViewport.height=450;
+sandbox.visualViewport.offsetTop=200;
+vm.runInContext("syncVisualViewport();toggleTyping(false)",sandbox);
+assert.equal(elem("typing").hidden,true);
+assert.equal(body.classList.contains("keyboard-closing"),true);
+assert.equal(stored["--app-height"],"450px");
+sandbox.visualViewport.height=630;
+sandbox.visualViewport.offsetTop=80;
+vm.runInContext("syncVisualViewport()",sandbox);
+assert.equal(stored["--app-height"],"450px");
+sandbox.visualViewport.height=844;
+sandbox.visualViewport.offsetTop=0;
+vm.runInContext("syncVisualViewport();finishKeyboardClosing()",sandbox);
+assert.equal(body.classList.contains("keyboard-closing"),false);
+assert.equal(body.classList.contains("typing-open"),false);
+assert.equal(stored["--app-height"],"844px");
+assert.equal(stored["--app-top"],"0px");
+console.log("PASS: delayed Safari field focus, trusted retry and single settled keyboard-close layout");
+delete sandbox.navigator;
 const actions = [];
 sandbox.window = { dispatchEvent: (e) => actions.push([e.type, e.detail]) };
 sandbox.CustomEvent = class {

@@ -69,6 +69,12 @@ func reportEvent(_ message: [String: Any]) {
   guard let json = try? JSONSerialization.data(withJSONObject: message) else { return }
   try? FileHandle.standardError.write(contentsOf: Data("event:".utf8) + json + Data([10]))
 }
+// Geometriyi içerik okumadan ekran koordinatlarına dönüştür.
+private func fieldRect(_ item: AXUIElement, _ type: Int, display: CGRect) -> [Double]? {
+  guard let rect = bounds(item), !rect.isEmpty, display.contains(CGPoint(x: rect.midX, y: rect.midY)) else { return nil }
+  return [(rect.minX-display.minX)/display.width, (rect.minY-display.minY)/display.height,
+    rect.width/display.width, rect.height/display.height, Double(type)]
+}
 // A small, bounded map lets Safari focus its editor during the user's tap.
 func watchFields() {
   DispatchQueue.global(qos: .utility).async {
@@ -83,6 +89,13 @@ func watchFields() {
         else { return }
         let display = CGDisplayBounds(CGMainDisplayID())
         let deadline = now() + 0.065
+        // Terminal ve erişilebilirliği büyük olan uygulamalarda odaktaki giriş
+        // alanı ağaç taraması zaman sınırına takılmadan önce iletilir.
+        if let focus = element(attribute(system, "AXFocusedUIElement")),
+          let role = attribute(focus, "AXRole") as? String, let type = fieldType(focus, role), type <= 2,
+          let rect = fieldRect(focus, type, display: display) {
+          fields.append(rect)
+        }
         var queue = [window]
         var index = 0
         while index < queue.count && now() < deadline && fields.count < 32 {
@@ -100,11 +113,7 @@ func watchFields() {
                 let hit, CFEqual(hit, node)
               else { continue }
             }
-            fields.append([
-              (rect.minX - display.minX) / display.width,
-              (rect.minY - display.minY) / display.height, rect.width / display.width,
-              rect.height / display.height, Double(type),
-            ])
+            if let entry = fieldRect(node, type, display: display), !fields.contains(entry) { fields.append(entry) }
           } else if !["AXStaticText", "AXButton", "AXImage", "AXMenuBar", "AXScrollBar"].contains(
             role), queue.count < 240,
             let children = attribute(node, "AXChildren") as? [AXUIElement]
@@ -126,6 +135,7 @@ func checkFocus(_ id: Int, at point: CGPoint) {
       let role = attribute(node, "AXRole") as? String, let type = fieldType(node, role), type <= 2,
       let rect = bounds(node), rect.contains(point)
     else { return }
-    reportEvent(["fieldTap": id, "fieldType": type])
+    guard let mapped = fieldRect(node, type, display: CGDisplayBounds(CGMainDisplayID())) else { return }
+    reportEvent(["fieldTap": id, "fieldType": type, "fieldRect": mapped])
   }
 }

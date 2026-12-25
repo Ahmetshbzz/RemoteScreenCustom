@@ -46,12 +46,22 @@ export function bindSurface() {
     tapID = 0,
     tappedAt = 0,
     trustedTap = -Infinity;
+  let confirmedField = null;
   function underTapPoint([x, y, w, h], p) {
     return p.x >= x && p.x <= x + w && p.y >= y && p.y <= y + h;
   }
-  function focusField(type) {
+  function focusField(type, gesture = true) {
+    // WebKit asenkron AX yanıtından gelen focus() ile yazılım klavyesini
+    // açmayabilir. Sahte açık/yeşil durum yerine gerçek dokunuşu kullan.
+    if (!gesture && mobileKeyboard() && !keyboardOpen()) return;
     if (type === 2 && !privateMode) $("privacy").onclick();
     if (!keyboardOpen()) toggleTyping(true);
+    else if (gesture && mobileKeyboard() && !softwareKeyboardVisible() && performance.now()-keyboardFocusAt>350) {
+      // DOM odaklı ama yazılım klavyesi kapalıysa yeni kullanıcı dokunuşunda tekrar aç.
+      editor.blur();
+      refocus();
+      keyboardFocusAt=performance.now();
+    }
   }
   const player = $("player"),
     canvas = $("canvas"),
@@ -260,6 +270,8 @@ export function bindSurface() {
     blockSingle = false;
     fields = [];
     trustedTap = -Infinity;
+    confirmedField = null;
+    cancelKeyboardClosing();
     tapID++;
     restoreZoom = undefined;
     viewCenter = null;
@@ -888,7 +900,13 @@ export function bindSurface() {
         !document.hidden &&
         !suspended
       ) {
-        focusField(m.fieldType);
+        if ([1,2].includes(m.fieldType)) {
+          if (Array.isArray(m.fieldRect) && m.fieldRect.length===5 && m.fieldRect.every(Number.isFinite) && m.fieldRect[4]===m.fieldType)
+            confirmedField={rect:m.fieldRect,at:performance.now()};
+          // Geç gelen cevap SAFARI'de otomatik klavyeyi açabilecek kullanıcı hareketi değildir.
+          if (mobileKeyboard() && !keyboardOpen()) feedback("Yazı alanı hazır · tekrar dokun");
+          else focusField(m.fieldType,false);
+        }
         return;
       }
       if ([4,6,8,10].includes(m.idleFps)) idleFpsApplied = m.idleFps;
@@ -1831,9 +1849,10 @@ export function bindSurface() {
           : null;
       trustedTap = tap && sent && e.isTrusted ? tappedAt : -Infinity;
       fieldChanged();
-      if (tap && sent && tappedAt - fieldsAt < 1800) {
+      if (tap && sent && (tappedAt - fieldsAt < 1800 || confirmedField && tappedAt-confirmedField.at<1800)) {
         const underTap = (f) => underTapPoint(f, end);
-        const button = fields.find((f) => f[4] >= 3 && underTap(f));
+        const currentFields = tappedAt-fieldsAt<1800 ? fields : [];
+        const button = currentFields.find((f) => f[4] >= 3 && underTap(f));
         if (button) {
           if (
             e.isTrusted &&
@@ -1847,8 +1866,8 @@ export function bindSurface() {
               }),
             );
         } else {
-          const match = fields.find(underTap);
-          if (match) focusField(match[4]);
+          const match = currentFields.find(underTap) ?? (confirmedField && tappedAt-confirmedField.at<1800 && underTap(confirmedField.rect) ? confirmedField.rect : null);
+          if (match) focusField(match[4], e.isTrusted !== false);
         }
       }
     }
@@ -1900,8 +1919,51 @@ export function bindSurface() {
       Math.max(1, Math.min(available, ideal)) + "px",
     );
   }
+  let keyboardClosing = null, keyboardFocusAt = -Infinity, closedHeight=0, closedWidth=0;
+  function mobileKeyboard() { return Boolean(globalThis.visualViewport && (globalThis.navigator?.maxTouchPoints ?? 0)>0); }
+  function softwareKeyboardVisible() {
+    const v=globalThis.visualViewport;
+    return !!v && (Math.max(closedHeight,globalThis.innerHeight||0)-v.height>115 || v.offsetTop>115);
+  }
+  function cancelKeyboardClosing() {
+    if (!keyboardClosing) return;
+    clearTimeout(keyboardClosing.quiet);clearTimeout(keyboardClosing.deadline);
+    keyboardClosing=null;
+    document.body.classList.remove("keyboard-closing");
+    if (!keyboardOpen()) document.body.classList.remove("typing-open");
+  }
+  function finishKeyboardClosing() {
+    const before=keyboardClosing?.before;
+    cancelKeyboardClosing();
+    syncVisualViewport();
+    const after=imageGeometry();
+    // Tek bir doğal konum değişimi; tarayıcının ara ölçümlerini ekrana yansıtma.
+    if (before && after && !document.hidden && !globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+      const dy=before.top+before.height/2-after.top-after.height/2;
+      if(Math.abs(dy)>2) screenBox.animate?.([{transform:`translateY(${dy}px)`},{transform:"translateY(0px)"}],{duration:180,easing:"ease-out"});
+    }
+  }
+  function beginKeyboardClosing() {
+    const v=globalThis.visualViewport;
+    keyboardClosing={before:imageGeometry(),height:v.height,top:v.offsetTop};
+    document.body.classList.add("keyboard-closing");
+    keyboardClosing.quiet=setTimeout(finishKeyboardClosing,320);
+    keyboardClosing.deadline=setTimeout(finishKeyboardClosing,650);
+  }
   function syncVisualViewport() {
     const v = globalThis.visualViewport;
+    if (keyboardClosing) {
+      if (v && (v.height!==keyboardClosing.height || v.offsetTop!==keyboardClosing.top)) {
+        keyboardClosing.height=v.height;keyboardClosing.top=v.offsetTop;
+        clearTimeout(keyboardClosing.quiet);
+        keyboardClosing.quiet=setTimeout(finishKeyboardClosing,120);
+      }
+      return;
+    }
+    if (!keyboardOpen() && v?.height>=120) {
+      if (closedWidth!==v.width) {closedWidth=v.width;closedHeight=0;}
+      closedHeight=Math.max(closedHeight,v.height);
+    }
     // iOS Safari can report a 0-height visual viewport while the tab is
     // returning from the background. Writing that value collapses the page
     // to a blank white screen until a full reload.
@@ -2018,10 +2080,13 @@ export function bindSurface() {
       editor.focus({ preventScroll: true });
   }
   function toggleTyping(visible) {
-    if (!visible) tapID++;
+    if (visible) {cancelKeyboardClosing();keyboardFocusAt=performance.now();}
+    else tapID++;
     clearTimeout(blurTimer);
+    const smoothClose = !visible && keyboardOpen() && mobileKeyboard() && softwareKeyboardVisible() && !document.hidden;
+    if (smoothClose) beginKeyboardClosing();
     $("typing").hidden = !visible;
-    document.body.classList.toggle("typing-open", visible);
+    document.body.classList.toggle("typing-open", visible || smoothClose);
     $("keyboard").classList.toggle("active", visible);
     $("keyboard").setAttribute?.("aria-pressed", String(visible));
     resetTextBuffer();
