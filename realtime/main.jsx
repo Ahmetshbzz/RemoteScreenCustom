@@ -397,6 +397,7 @@ function App() {
           </>
         )}
       </header>
+      <div id="transferNotice"/>
       <main>
         {connected === null && (
           <div className="checking" role="status">

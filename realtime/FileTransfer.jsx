@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Camera, FileUp, Images, ClipboardPaste, X } from "lucide-react";
+import { createPortal } from "react-dom";
+import { FileUp, X } from "lucide-react";
 
 const MAX_BYTES = 64 * 1024 * 1024;
 function uploadFile(file, signal, progress) {
@@ -28,11 +29,11 @@ function droppedFiles(data) {
   return Array.from(data?.files || []);
 }
 export default function FileTransfer({ closeStats }) {
-  const [open, show] = useState(false), [busy, setBusy] = useState(false), [status, setStatus] = useState(""), [percent,setPercent] = useState(0);
-  const request = useRef(null), file = useRef(null), photos = useRef(null), camera = useRef(null);
+  const [busy, setBusy] = useState(false), [status, setStatus] = useState(""), [percent,setPercent] = useState(0);
+  const request = useRef(null), file = useRef(null);
   async function sendFiles(files) {
     if(request.current || !files.length) return;
-    show(true); closeStats(); setPercent(0);
+    closeStats(); setPercent(0);
     if(files.length > 10) return setStatus("Bir seferde en fazla 10 dosya seç.");
     const oversized=files.find(f => f.size>MAX_BYTES);
     if(oversized) return setStatus(oversized.name + ": 64 MB sınırını aşıyor.");
@@ -49,19 +50,6 @@ export default function FileTransfer({ closeStats }) {
     } catch(e) {setStatus((saved.length ? `${saved.length} dosya kaydedildi. ` : "")+e.message);}
     finally {if(request.current===abort){request.current=null;setBusy(false);}}
   }
-  async function pasteImage() {
-    if(request.current) return;
-    try {
-      const items=await navigator.clipboard.read();
-      const images=[];
-      for(const item of items) {
-        const type=item.types.find(t=>t.startsWith("image/"));
-        if(type) {const blob=await item.getType(type);const ext=type.split("/")[1]?.replace(/[^a-z0-9]/gi,"")||"png";images.push(new File([blob],`Ekran-${Date.now()}.${ext}`,{type}));}
-      }
-      if(images.length) return sendFiles(images);
-      setStatus("Panoda fotoğraf bulunamadı. Fotoğraf seç’i kullanabilirsin.");
-    } catch {setStatus("Safari panoyu okuyamadı. Fotoğraf seç’i kullanabilirsin.");}
-  }
   useEffect(()=>{
     const inStage=e=>e.target instanceof Element && e.target.closest(".stage");
     const over=e=>{if(inStage(e)&&Array.from(e.dataTransfer?.types||[]).includes("Files")){e.preventDefault();e.dataTransfer.dropEffect="copy";}};
@@ -73,22 +61,27 @@ export default function FileTransfer({ closeStats }) {
     return ()=>{document.removeEventListener("dragover",over);document.removeEventListener("drop",drop);document.removeEventListener("paste",paste,true);request.current?.abort();};
   },[]);
   const selected=e=>{const files=Array.from(e.target.files||[]);e.target.value="";sendFiles(files);};
+  // iOS kendi dosya/fotoğraf/kamera menüsünü doğrudan açar. Asenkron işlem
+  // başlamadan önce, kullanıcının aynı tıklamasında yerel seçici tetiklenir.
+  const choose=()=>{if(!request.current){closeStats();file.current?.click();}};
+  useEffect(()=>{
+    if(busy || !status) return;
+    const timer=setTimeout(()=>setStatus(""),12000);
+    return ()=>clearTimeout(timer);
+  },[busy,status]);
+  const notice=document.getElementById("transferNotice");
   return <>
-    <button id="fileTransfer" aria-label="Masaüstüne dosya gönder" aria-expanded={open} onClick={()=>{closeStats();show(!open);}}><FileUp size={19}/></button>
+    <button id="fileTransfer" disabled={busy} aria-label="Masaüstüne dosya gönder" onClick={choose}><FileUp size={19}/></button>
     <input hidden ref={file} id="transferFiles" type="file" multiple onChange={selected}/>
-    <input hidden ref={photos} id="transferPhotos" type="file" accept="image/*" multiple onChange={selected}/>
-    <input hidden ref={camera} id="transferCamera" type="file" accept="image/*" capture="environment" onChange={selected}/>
-    {open && <div className="scrim" onClick={()=>{if(!busy)show(false);}}><aside className="settings transferDialog" role="dialog" aria-label="Masaüstüne dosya gönder" onClick={e=>e.stopPropagation()}>
-      <div className="metricTitle">Masaüstüne gönder<button disabled={busy} onClick={()=>show(false)} aria-label="Kapat"><X size={19}/></button></div>
-      <p>Dosyalar orijinal halleriyle bilgisayarın masaüstüne kaydedilir. En fazla 64 MB / dosya.</p>
-      <div className="transferChoices">
-        <button disabled={busy} onClick={()=>file.current?.click()}><FileUp size={20}/>Dosya seç</button>
-        <button disabled={busy} onClick={()=>photos.current?.click()}><Images size={20}/>Fotoğraf seç</button>
-        <button disabled={busy} onClick={()=>camera.current?.click()}><Camera size={20}/>Fotoğraf çek</button>
-        <button disabled={busy} onClick={pasteImage}><ClipboardPaste size={20}/>Panodan görsel</button>
+    {notice && status && createPortal(<div className="transferNotice">
+      <div role="status" className="transferStatus">
+        <span>{status}</span>
+        {busy && <><progress aria-label="Dosya aktarımı" value={percent} max={100}/>
+          {percent===100 && <span>Mac kaydı bekleniyor. İzin penceresi açıksa ekrandan onaylayabilirsin.</span>}</>}
       </div>
-      {busy && <><progress value={percent} max={100}/><button onClick={()=>request.current?.abort()}>İptal</button></>}
-      <p role="status" className="transferStatus">{status}</p>
-    </aside></div>}
+      <button onClick={()=>busy?request.current?.abort():setStatus("")} aria-label={busy?"Aktarımı iptal et":"Bildirimi kapat"}>
+        {busy?"İptal":<X size={15}/>}
+      </button>
+    </div>,notice)}
   </>;
 }

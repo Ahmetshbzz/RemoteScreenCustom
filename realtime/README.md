@@ -166,4 +166,4 @@ Ağ testinde sabit 260 ms kontrol RTT'si ve görüntüye sonradan eklenen 450 ms
 
 ## Dosya aktarımı
 
-Panel başlığından dosya, fotoğraf veya kamera seçimiyle Mac masaüstüne orijinal dosyayı gönderin. 64 MiB/dosya, en çok 10 dosya; mevcut dosyalar korunur.
+Panel başlığındaki dosya simgesi doğrudan cihazın doğal dosya seçicisini açar. Dosya, fotoğraf veya kamera seçenekleri cihaz tarafından sunulur. Aktarım sırasında ekran kontrolü açık kalır; macOS izin penceresini kullanıcı doğrudan onaylayabilir. 64 MiB/dosya, en çok 10 dosya; mevcut dosyalar korunur.
