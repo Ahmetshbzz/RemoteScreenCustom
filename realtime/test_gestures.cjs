@@ -132,11 +132,14 @@ fire("pointerup", 220, 161);
 assert.deepEqual(sends, [{kind:"scroll",x:0.5,y:0.48,dx:0,dy:-1}], "a tiny swipe should not jump");
 sends = [];
 // Gerçek zamanlı hızlı fiske: yalnız bırakınca, azalan ivme; yeni temas anında keser.
-fire("pointerdown",220,180);now-=94;fire("pointermove",220,150);now-=94;fire("pointermove",220,110);now-=94;fire("pointerup",220,110);
-const directCount=sends.length;assert.equal(typeof timer,"function");
+fire("pointerdown",220,180);now-=94;fire("pointermove",220,150);now-=94;fire("pointermove",220,110);now-=94;fire("pointerup",220,109);
+const directCount=sends.length;assert.ok(Math.abs(sends.reduce((n,c)=>n+c.dy,0))>100,"fast motion travels farther than slow motion of the same distance");assert.equal(typeof timer,"function");
 timer();assert.equal(sends.length,directCount+1);const firstTail=sends.at(-1).dy;assert.ok(firstTail<0);
 timer();assert.ok(Math.abs(sends.at(-1).dy)<Math.abs(firstTail));
 fire("pointerdown",220,120);assert.equal(vm.runInContext("flingTimer",sandbox),null);fire("pointerup",220,120);
+sends = [];
+fire("pointerdown",220,180);now-=94;fire("pointermove",220,140);now+=200;fire("pointerup",220,140);
+assert.equal(vm.runInContext("flingTimer",sandbox),null,"Holding still before release must not coast");
 sends = [];
 fire("pointerdown", 220, 100);
 fire("pointermove", 220, 160);

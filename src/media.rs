@@ -688,6 +688,17 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
                 let Some(Ok(Message::Text(text))) = message else {break};
                 ensure!(s.valid());
                 let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+                if v.get("scrollDiag").is_some() {
+                    if keyboard_diag_start.elapsed() >= Duration::from_secs(1) {
+                        keyboard_diag_start = Instant::now();
+                        keyboard_diag_count = 0;
+                    }
+                    if keyboard_diag_count < 8 && let Some(event) = v["scrollDiag"].as_str().filter(|e| matches!(*e, "input_blocked" | "release_stale" | "release_slow" | "fling_started" | "fling_done" | "fling_blocked")) {
+                        eprintln!("[scroll-ui] {event}");
+                        keyboard_diag_count += 1;
+                    }
+                    continue;
+                }
                 if v.get("keyboardDiag").is_some() {
                     if keyboard_diag_start.elapsed() >= Duration::from_secs(1) {
                         keyboard_diag_start = Instant::now();

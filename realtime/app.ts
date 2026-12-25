@@ -6,7 +6,7 @@ import type { FieldRect, Point } from "./fieldKeyboard.ts";
 import type { InputCommand } from "./desktop.ts";
 type Geometry = {left:number;top:number;width:number;height:number};
 type Mode = "tap"|"right"|"drag";
-type Gesture = {id:number;type:string;mode:Mode;geometry:Geometry;point:Point;current?:Point|undefined;x:number;y:number;downAt:number;sentAt:number;sentX:number;sentY:number;zoom:boolean;scrolling:boolean;scrollSample?:{x:number;y:number;at:number;vx:number;vy:number}|undefined;scrollBlocked?:boolean|undefined;dragging?:boolean|undefined;moved?:boolean|undefined;hold?:Timer|null|undefined;canPan?:boolean|undefined;pan?:boolean|undefined;keepAlive?:Timer|undefined;fieldProbeID?:number|undefined;probedFieldType?:number|undefined;horizontal?:boolean|undefined;kind?:string|undefined};
+type Gesture = {id:number;type:string;mode:Mode;geometry:Geometry;point:Point;current?:Point|undefined;x:number;y:number;downAt:number;sentAt:number;sentX:number;sentY:number;zoom:boolean;scrolling:boolean;scrollHistory?:{x:number;y:number;at:number}[]|undefined;scrollBlocked?:boolean|undefined;dragging?:boolean|undefined;moved?:boolean|undefined;hold?:Timer|null|undefined;canPan?:boolean|undefined;pan?:boolean|undefined;keepAlive?:Timer|undefined;fieldProbeID?:number|undefined;probedFieldType?:number|undefined;horizontal?:boolean|undefined;kind?:string|undefined};
 type Pair = {distance:number;mid:Cursor};
 type Pinch = {triggered?:boolean|undefined;moved:boolean;aimed:Gesture|null;start:Cursor;prev:Cursor;started:number;first:Point[];sentAt:number;distance:number;scale:number;anchor:Point|null;kind?:string|undefined;horizontal?:boolean|undefined};
 type SpaceSwipe = {count:number;start:Cursor;native:boolean;lifting?:boolean|undefined;key?:string|null|undefined};
@@ -1190,7 +1190,12 @@ export function bindSurface() {
         try {control.send(JSON.stringify({keyboardDiag:event}));} catch { /* Teşhis ağ kesintisinde girdi akışına dokunmaz. */ }
       }
     }
-    return { close, input, suspend, wake, traceKeyboard };
+    function traceScroll(event:string) {
+      if(control.readyState===1&&!closed&&!suspended&&control.bufferedAmount<4096){
+        try{control.send(JSON.stringify({scrollDiag:event}));}catch{/* Ağ kesintisinde teşhis gönderilmez. */}
+      }
+    }
+    return { close, input, suspend, wake, traceKeyboard, traceScroll };
   }
   function imageGeometry() {
     const img = $("screen"),
@@ -1534,23 +1539,45 @@ export function bindSurface() {
     if (flingTimer !== null) clearTimeout(flingTimer);
     flingTimer = null;
   }
-  // Hızlı bir fiske kısa süre süzülür; yavaş kaydırma, bekleme ve yeni dokunuş ivme üretmez.
+  // Safari'nin son küçük/tekrarlı pointerup örneği önceki hızlı hareketi silmemeli.
+  function observeScroll(g:Gesture,e:Cursor,now:number) {
+    const history=g.scrollHistory??=[{x:g.x,y:g.y,at:g.downAt}];
+    const last=history.at(-1)!;
+    if (Math.hypot(e.clientX-last.x,e.clientY-last.y)<1 || now<=last.at) return;
+    history.push({x:e.clientX,y:e.clientY,at:now});
+    while (history.length>2 && (history.length>10 || now-history[1]!.at>150)) history.shift();
+  }
+  function scrollVelocity(g:Gesture,now:number) {
+    const history=g.scrollHistory, last=history?.at(-1);
+    if(!history||!last||history.length<2||now-last.at>140)return {x:0,y:0};
+    const first=history.find(p=>last.at-p.at<=150 && last.at-p.at>=12)??history.at(-2)!;
+    const dt=last.at-first.at;
+    if(dt<=0||dt>190)return {x:0,y:0};
+    const remaining=clamp(1-Math.max(0,now-last.at-55)/120,0,1);
+    return {x:g.zoom&&!g.canPan?(last.x-first.x)/Math.max(12,dt)*remaining:0,y:(last.y-first.y)/Math.max(12,dt)*remaining};
+  }
+  const scrollGain=(speed:number)=>1+clamp((speed-0.60)*1.25,0,1.8);
+  const traceScroll=(event:string)=>live?.traceScroll?.(event);
+  // Hızlı bir fiske belirgin biçimde süzülür; gecikmiş veya küçük hareket ivme üretmez.
   function startFling(g:Gesture) {
     cancelFling();
-    const sample=g.scrollSample;
-    if (g.scrollBlocked || !sample || performance.now()-sample.at > 80 || Math.hypot(sample.x-g.x,sample.y-g.y)<24) return;
-    const speed=sensitivity()/Math.max(1,zoomScale);
-    const vx=g.zoom&&!g.canPan?sample.vx:0, vy=sample.vy;
-    if (Math.hypot(vx,vy)<0.42) return;
-    let x=clamp(vx*speed*32*0.85,-36,36), y=clamp(vy*speed*32*0.85,-36,36), count=0;
-    const deadline=performance.now()+360;
+    const sample=g.scrollHistory?.at(-1), now=performance.now();
+    if(g.scrollBlocked){traceScroll("input_blocked");return;}
+    if(!sample||now-sample.at>140){traceScroll("release_stale");return;}
+    const v=scrollVelocity(g,now), magnitude=Math.hypot(v.x,v.y);
+    if(Math.hypot(sample.x-g.x,sample.y-g.y)<18||magnitude<0.44){traceScroll("release_slow");return;}
+    const speed=sensitivity()/Math.max(1,zoomScale)*scrollGain(magnitude);
+    let x=clamp(v.x*speed*32*1.1,-74,74),y=clamp(v.y*speed*32*1.1,-74,74),count=0;
+    const deadline=now+650;
+    traceScroll("fling_started");
     const tick=()=>{
       flingTimer=null;
-      if (document.hidden || pointers.size || performance.now()>deadline || ++count>10) return;
+      if(document.hidden||pointers.size||performance.now()>deadline||++count>18){traceScroll("fling_done");return;}
       const dx=Math.round(x),dy=Math.round(y);
-      if ((!dx&&!dy) || Math.hypot(x,y)<1.5 || send({kind:"scroll",...g.point,dx,dy})===false) return;
-      x*=0.76;y*=0.76;
-      if (count<10) flingTimer=setTimeout(tick,32);
+      if((!dx&&!dy)||Math.hypot(x,y)<1.5){traceScroll("fling_done");return;}
+      if(send({kind:"scroll",...g.point,dx,dy})===false){traceScroll("fling_blocked");return;}
+      x*=0.85;y*=0.85;
+      if(count<18)flingTimer=setTimeout(tick,32);else traceScroll("fling_done");
     };
     flingTimer=setTimeout(tick,32);
   }
@@ -1585,14 +1612,11 @@ export function bindSurface() {
       return true;
     }
     const now = performance.now();
-    const previous=g.scrollSample??{x:g.x,y:g.y,at:g.downAt,vx:0,vy:0};
-    if(e.clientX!==previous.x || e.clientY!==previous.y){
-      const dt=now-previous.at;
-      g.scrollSample={x:e.clientX,y:e.clientY,at:now,vx:dt>0&&dt<=100?(e.clientX-previous.x)/dt:0,vy:dt>0&&dt<=100?(e.clientY-previous.y)/dt:0};
-    }
+    observeScroll(g,e,now);
     if (finish || now - g.sentAt >= MOVE_INTERVAL) {
-      // Daha büyük görüntü ölçeği aynı parmak hareketini görsel olarak büyütmesin.
-      const speed = sensitivity() / Math.max(1, zoomScale);
+      // Yavaş hareket doğrusal, hızlı hareket daha güçlü; zoom farklılığı dengelenir.
+      const v=scrollVelocity(g,now);
+      const speed=sensitivity()/Math.max(1,zoomScale)*scrollGain(Math.hypot(v.x,v.y));
       const pixelsY = clamp(
         Math.round((e.clientY - g.sentY) * speed),
         -720,
