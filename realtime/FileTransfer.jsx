@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { FileUp, X } from "lucide-react";
+import { FileUp, X, CircleCheck, CircleAlert } from "lucide-react";
 
 const MAX_BYTES = 64 * 1024 * 1024;
 function uploadFile(file, signal, progress) {
@@ -29,16 +29,16 @@ function droppedFiles(data) {
   return Array.from(data?.files || []);
 }
 export default function FileTransfer({ closeStats }) {
-  const [busy, setBusy] = useState(false), [status, setStatus] = useState(""), [percent,setPercent] = useState(0);
+  const [busy, setBusy] = useState(false), [status, setStatus] = useState(""), [percent,setPercent] = useState(0), [kind,setKind] = useState("success");
   const request = useRef(null), file = useRef(null);
   async function sendFiles(files) {
     if(request.current || !files.length) return;
     closeStats(); setPercent(0);
-    if(files.length > 10) return setStatus("Bir seferde en fazla 10 dosya seç.");
+    if(files.length > 10) {setKind("error");return setStatus("Bir seferde en fazla 10 dosya seç.");}
     const oversized=files.find(f => f.size>MAX_BYTES);
-    if(oversized) return setStatus(oversized.name + ": 64 MB sınırını aşıyor.");
+    if(oversized) {setKind("error");return setStatus(oversized.name + ": 64 MB sınırını aşıyor.");}
     const abort = request.current = new AbortController();
-    setBusy(true);
+    setKind("progress");setBusy(true);
     const saved=[];
     try {
       for(const [index,f] of files.entries()) {
@@ -46,8 +46,8 @@ export default function FileTransfer({ closeStats }) {
         const result=await uploadFile(f,abort.signal,n=>setPercent(Math.round((index+n)/files.length*100)));
         saved.push(result.name);
       }
-      setPercent(100); setStatus(`${saved.join(", ")} · Masaüstüne kaydedildi.`);
-    } catch(e) {setStatus((saved.length ? `${saved.length} dosya kaydedildi. ` : "")+e.message);}
+      setPercent(100); setKind("success");setStatus(saved.join(", "));
+    } catch(e) {setKind("error");setStatus((saved.length ? `${saved.length} dosya kaydedildi. ` : "")+e.message);}
     finally {if(request.current===abort){request.current=null;setBusy(false);}}
   }
   useEffect(()=>{
@@ -66,15 +66,17 @@ export default function FileTransfer({ closeStats }) {
   const choose=()=>{if(!request.current){closeStats();file.current?.click();}};
   useEffect(()=>{
     if(busy || !status) return;
-    const timer=setTimeout(()=>setStatus(""),12000);
+    const timer=setTimeout(()=>setStatus(""),kind === "success" ? 4000 : 8000);
     return ()=>clearTimeout(timer);
-  },[busy,status]);
+  },[busy,status,kind]);
   const notice=document.getElementById("transferNotice");
   return <>
     <button id="fileTransfer" disabled={busy} aria-label="Masaüstüne dosya gönder" onClick={choose}><FileUp size={19}/></button>
     <input hidden ref={file} id="transferFiles" type="file" multiple onChange={selected}/>
-    {notice && status && createPortal(<div className="transferNotice">
+    {notice && status && createPortal(<div className={"transferNotice" + (busy ? "" : " transferToast " + kind)}>
+      {!busy && <span className="transferToastIcon" aria-hidden="true">{kind === "success" ? <CircleCheck size={23}/> : <CircleAlert size={23}/>}</span>}
       <div role="status" className="transferStatus">
+        {!busy && <strong>{kind === "success" ? "Masaüstüne kaydedildi" : "Aktarım tamamlanamadı"}</strong>}
         <span>{status}</span>
         {busy && <><progress aria-label="Dosya aktarımı" value={percent} max={100}/>
           {percent===100 && <span>Mac kaydı bekleniyor. İzin penceresi açıksa ekrandan onaylayabilirsin.</span>}</>}

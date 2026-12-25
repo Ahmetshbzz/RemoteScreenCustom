@@ -921,3 +921,29 @@ div.micError button:last-child {
 .transferStatus { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 3px; overflow-wrap: anywhere; font-size: 12px; color: var(--muted); }
 .transferNotice progress { width: 100%; height: 5px; accent-color: var(--accent); }
 .transferNotice button { flex: none; min-height: 32px; }
+
+/* Başarı/hata bildirimi yer kaplamaz. Yalnız kapatma düğmesi tıklamayı yakalar. */
+.transferNotice.transferToast {
+  position: fixed;
+  z-index: 20;
+  top: calc(env(safe-area-inset-top, 0px) + 60px);
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(390px, calc(100% - 24px));
+  padding: 11px 12px;
+  gap: 11px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 17px;
+  box-shadow: 0 8px 32px #0003;
+  pointer-events: none;
+  animation: transferToastIn 180ms ease-out both;
+}
+.transferToast .transferToastIcon { color: var(--accent); display: grid; place-items: center; flex: none; }
+.transferToast.error .transferToastIcon { color: var(--error); }
+.transferToast .transferStatus { gap: 2px; }
+.transferToast .transferStatus strong { color: var(--text); font-size: 13px; font-weight: 650; }
+.transferToast .transferStatus span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.transferToast button { pointer-events: auto; color: var(--muted); min-width: 32px; }
+@keyframes transferToastIn { from { opacity: 0; transform: translate(-50%,-6px); } to { opacity: 1; transform: translate(-50%,0); } }
+@media (prefers-reduced-motion: reduce) { .transferNotice.transferToast { animation: none; } }

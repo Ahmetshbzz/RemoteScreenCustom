@@ -115,7 +115,9 @@ let ws;
       await call("DOM.setFileInputFiles",{nodeId,files:[process.env.RS_TEST_UPLOAD_FIXTURE]});
       await waitFor(()=>evaluate(`document.querySelector('.transferStatus')?.textContent.includes('(2).png')`),10000);
       assert.equal((await status()).connections,seen.connections);
-      console.log("PASS native file input -> authenticated upload without reconnect");
+      assert.equal(await evaluate(`(()=>{const t=document.querySelector('.transferToast.success');return !!t&&getComputedStyle(t).position==='fixed'&&getComputedStyle(t).pointerEvents==='none';})()`),true);
+      await waitFor(()=>evaluate(`document.querySelector('.transferToast')===null`),7000);
+      console.log("PASS native file input -> authenticated upload without reconnect; toast auto-dismisses and does not intercept desktop clicks");
     }
     if(adjustIdle){
       await evaluate(`const select=document.querySelector('#idleFps');select.value='10';select.dispatchEvent(new Event('change',{bubbles:true}));true`);
