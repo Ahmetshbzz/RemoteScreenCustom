@@ -28,6 +28,7 @@ def run():
         shutil.copy2(ROOT/"target/synthetic.packet",base/"synthetic.packet")
         alternate=ROOT/"target/synthetic-motion.packet"
         if alternate.exists():shutil.copy2(alternate,base/"synthetic-motion.packet")
+        if os.environ.get("RS_TEST_ONLY") == "field_keyboard.cjs": (base/"field-mode").touch()
         if os.environ.get("RS_TEST_ONLY") == "hevc_rtc.cjs":
             shutil.copy2(ROOT/("target/hevc-level93.packet" if os.environ.get("RS_TEST_HEVC_LEVEL93") == "1" else "target/hevc-hardware.packet"),base/"synthetic-hevc.packet")
             if os.environ.get("RS_TEST_HEVC_REJECT") == "1": (base/"reject-hevc").touch()
@@ -40,12 +41,19 @@ alt_path=root/"synthetic-motion.packet"
 alt=bytearray(alt_path.read_bytes()) if alt_path.exists() else frame
 long_mode=(root/"long-mode").exists()
 latency_mode=(root/"latency-mode").exists()
+field_mode=(root/"field-mode").exists()
 tap=threading.Event()
 color=0
 hevc_frame=bytearray((root/"synthetic-hevc.packet").read_bytes()) if (root/"synthetic-hevc.packet").exists() else None
 hevc_enabled=False
 idle_fps=4
 print('event:{"permissionPending":true}',file=sys.stderr,flush=True)
+if field_mode:
+    def maps():
+        while True:
+            print('event:'+json.dumps({"fields":[[0.1,0.1,0.8,0.7,1],[0.1,0.1,0.8,0.1,0]]}),file=sys.stderr,flush=True)
+            time.sleep(.25)
+    threading.Thread(target=maps,daemon=True).start()
 def control():
     global hevc_enabled,idle_fps
     for line in sys.stdin:
@@ -61,6 +69,19 @@ def control():
         elif line.startswith("{"):
             v=json.loads(line)
             if latency_mode and v.get("kind")=="tap":tap.set()
+            if field_mode and v.get("kind") in ("tap","fieldProbe"):
+                x,y=v.get("x",0),v.get("y",0)
+                kind=1 if (0.1<=x<=0.9 and 0.2<y<=0.8) or y>=0.87 else 0
+                # The bottom target is not in the map: a delayed reply must never leave fake active UI.
+                if v.get("kind")=="fieldProbe" and y>=.87: continue
+                if v.get("kind")=="tap" and y>=.87: time.sleep(.12)
+                # Safari viewport can confirm before a late, incorrect Mac rejection.
+                if v.get("kind")=="tap" and .65<=y<=.80:
+                    time.sleep(.25)
+                    kind=0
+                event={"fieldType":kind, "fieldRect":[0.1,0.2,0.8,0.6,1] if y<.87 else [0.1,.87,.8,.12,1]}
+                event["fieldTap" if v.get("kind")=="tap" else "fieldProbe"]=v.get("tapID" if v.get("kind")=="tap" else "probeID")
+                print('event:'+json.dumps(event),file=sys.stderr,flush=True)
             if v.get("text")=="fixture-permission-loss":
                 os._exit(2)
             if v.get("text")=="fixture-reject":
@@ -135,13 +156,13 @@ while True:
                         break
                     except OSError: time.sleep(.1)
                 else: raise RuntimeError("isolated server did not start")
-                scenarios=[("transport.cjs","chromium"),("desktop.cjs","webkit"),("desktop.cjs","chromium"),("microphone.cjs","webkit"),("speaker.cjs","chromium"),("speaker.cjs","webkit"),
+                scenarios=[("field_keyboard.cjs","webkit"),("field_keyboard.cjs","chromium"),("transport.cjs","chromium"),("desktop.cjs","webkit"),("desktop.cjs","chromium"),("microphone.cjs","webkit"),("speaker.cjs","chromium"),("speaker.cjs","webkit"),
                     ("network.cjs","chromium"),("network.cjs","webkit"),
                     ("latency.cjs","chromium"),("rtc-long.cjs","chromium"),("hevc_rtc.cjs","chromium")]
                 only=os.environ.get("RS_TEST_ONLY")
                 for name,engine in scenarios:
                     if only and name!=only:continue
-                    if name=="hevc_rtc.cjs" and not only:continue
+                    if name in ("hevc_rtc.cjs","field_keyboard.cjs") and not only:continue
                     if name=="rtc-long.cjs" and not only and os.environ.get("RS_TEST_LONG")!="1":continue
                     if os.environ.get("RS_TEST_ENGINE") not in (None,engine):continue
                     env["ENGINE"]=engine

@@ -1,4 +1,5 @@
 import { desktopKey, desktopMotion } from "./desktop.js";
+import { AutoKeyboardState, fieldContains, targetForTouch, validFieldRect } from "./fieldKeyboard.js";
 import { AdaptiveQuality, RelativeDelay, positiveDelta } from "./adaptive.js";
 import { DecoderPolicy } from "./decoderPolicy.js";
 import { RtcRetryPolicy } from "./rtcPolicy.js";
@@ -46,15 +47,56 @@ export function bindSurface() {
     tapID = 0,
     tappedAt = 0,
     trustedTap = -Infinity;
-  function underTapPoint([x, y, w, h], p) {
-    return p.x >= x && p.x <= x + w && p.y >= y && p.y <= y + h;
+  const autoKeyboard = new AutoKeyboardState();
+  let autoKeyboardTimer, autoDismissTimer, fieldProbeSupported=false, fieldProbeID=0, confirmedField=null;
+  function underTapPoint(r,p) { return fieldContains(r,p); }
+  const traceKeyboard=event=>live?.traceKeyboard?.(event);
+  function focusField(type, gesture=true, id=tapID) {
+    if (![1,2].includes(type)) return;
+    if (type===2 && !privateMode) $("privacy").onclick();
+    if (!mobileKeyboard()) { if (!keyboardOpen()) toggleTyping(true); return; }
+    if (keyboardOpen()) { if (gesture) refocus(); return; }
+    if (autoKeyboard.state==="pending" && autoKeyboard.tap===id) return;
+    cancelKeyboardClosing();
+    clearTimeout(autoKeyboardTimer);
+    autoKeyboard.begin(id);
+    traceKeyboard(gesture?"pending_mapped":"pending_late");
+    $("typing").hidden=false;
+    document.body.classList.toggle("keyboard-pending",true);
+    $("keyboard").classList.toggle("active",false);
+    $("keyboard").setAttribute?.("aria-pressed","false");
+    resetTextBuffer();
+    editor.focus({preventScroll:true});
+    if (softwareKeyboardVisible()) confirmAutoKeyboard();
+    else autoKeyboardTimer=setTimeout(()=>expireAutoKeyboard(id),900);
   }
-  function focusField(type, gesture = true) {
-    if (type === 2 && !privateMode) $("privacy").onclick();
-    if (!keyboardOpen()) toggleTyping(true);
-    else if (gesture && mobileKeyboard() && !softwareKeyboardVisible() && performance.now()-keyboardFocusAt>350) {
-      editor.blur(); refocus(); keyboardFocusAt=performance.now();
+  function confirmAutoKeyboard() {
+    if (document.activeElement!==editor || !softwareKeyboardVisible() || !autoKeyboard.visible()) return;
+    traceKeyboard("visible");
+    clearTimeout(autoKeyboardTimer);
+    document.body.classList.toggle("keyboard-pending",false);
+    document.body.classList.toggle("typing-open",true);
+    $("keyboard").classList.toggle("active",true);
+    $("keyboard").setAttribute?.("aria-pressed","true");
+  }
+  function expireAutoKeyboard(id) {
+    if (autoKeyboard.expire(id)) {traceKeyboard("timeout");toggleTyping(false);}
+  }
+  function receiveFieldProbe(m) {
+    if (gesture?.fieldProbeID!==m.fieldProbe || ![0,1,2].includes(m.fieldType)) return;
+    if (m.fieldType===0) gesture.probedFieldType=0;
+    else if (validFieldRect(m.fieldRect) && underTapPoint(m.fieldRect,gesture.point)) gesture.probedFieldType=m.fieldType;
+  }
+  function receiveFieldTap(m) {
+    if (m.fieldType===0) {
+      confirmedField=null;
+      if (autoKeyboard.reject(m.fieldTap)) {traceKeyboard("blocked_pending");toggleTyping(false);}
+      else if(autoKeyboard.tap===m.fieldTap && autoKeyboard.state==="open") traceKeyboard("ignored_late_block");
+      return;
     }
+    if (![1,2].includes(m.fieldType)) return;
+    if (validFieldRect(m.fieldRect)) confirmedField={rect:m.fieldRect,at:performance.now()};
+    focusField(m.fieldType,false,m.fieldTap);
   }
   const player = $("player"),
     canvas = $("canvas"),
@@ -262,6 +304,9 @@ export function bindSurface() {
     touchPairState = null;
     blockSingle = false;
     fields = [];
+    confirmedField=null;fieldProbeSupported=false;
+    clearTimeout(autoKeyboardTimer);clearTimeout(autoDismissTimer);autoKeyboard.clear();
+    document.body.classList.toggle("keyboard-pending",false);
     trustedTap = -Infinity;
     cancelKeyboardClosing();
     tapID++;
@@ -881,8 +926,12 @@ export function bindSurface() {
           );
         return;
       }
-      if (m.fields) {
-        fields = m.fields;
+      if (Number.isSafeInteger(m.fieldProbe)) {
+        if (!document.hidden&&!suspended) receiveFieldProbe(m);
+        return;
+      }
+      if (Array.isArray(m.fields)) {
+        fields = m.fields.filter(validFieldRect);
         fieldsAt = performance.now();
         return;
       }
@@ -892,12 +941,13 @@ export function bindSurface() {
         !document.hidden &&
         !suspended
       ) {
-        focusField(m.fieldType,false);
+        receiveFieldTap(m);
         return;
       }
       if ([4,6,8,10].includes(m.idleFps)) idleFpsApplied = m.idleFps;
       if (m.ice) {
         idleFpsSupported = m.idleFpsSupported === true;
+        fieldProbeSupported = m.fieldProbeSupported === true;
         sendIdleFps();
         try {
           await start(m.ice);
@@ -1089,7 +1139,7 @@ export function bindSurface() {
       frameWait.hidden = false;
       fields = [];
       tapID++;
-      if (keyboardOpen()) toggleTyping(false);
+      if (keyboardOpen() || autoKeyboard.state==="pending") toggleTyping(false);
       if (player.srcObject) player.pause();
       signal({ suspend: true });
       return true;
@@ -1116,7 +1166,12 @@ export function bindSurface() {
       );
       return true;
     }
-    return { close, input, suspend, wake };
+    function traceKeyboard(event) {
+      if (control.readyState===1 && !closed && !suspended && control.bufferedAmount<4096) {
+        try {control.send(JSON.stringify({keyboardDiag:event}));} catch { /* Teşhis ağ kesintisinde girdi akışına dokunmaz. */ }
+      }
+    }
+    return { close, input, suspend, wake, traceKeyboard };
   }
   function imageGeometry() {
     const img = $("screen"),
@@ -1574,6 +1629,11 @@ export function bindSurface() {
       sentY: e.clientY,
       sentAt: -Infinity,
     };
+    if (fieldProbeSupported && mobileKeyboard() && !mouse && mode==="tap" && e.isTrusted && !keyboardOpen()) {
+      fieldProbeID = fieldProbeID % 2147483647 + 1;
+      gesture.fieldProbeID=fieldProbeID;
+      send({kind:"fieldProbe",probeID:fieldProbeID,...point});
+    }
     armHold(gesture);
   });
   $("screen").addEventListener("pointermove", (e) => {
@@ -1835,24 +1895,14 @@ export function bindSurface() {
           : null;
       trustedTap = tap && sent && e.isTrusted ? tappedAt : -Infinity;
       fieldChanged();
-      if (tap && sent && tappedAt - fieldsAt < 1800) {
-        const underTap = (f) => underTapPoint(f, end);
-        const button = fields.find((f) => f[4] >= 3 && underTap(f));
-        if (button) {
-          if (
-            e.isTrusted &&
-            !document.hidden &&
-            tappedAt - fieldsAt < 1100 &&
-            underTapPoint(button, norm(e, true, g.geometry))
-          )
-            window.dispatchEvent(
-              new CustomEvent(prefs.autoMic ? "mic-tap" : "mic-request", {
-                detail: button[4],
-              }),
-            );
-        } else {
-          const match = fields.find(underTap);
-          if (match) focusField(match[4]);
+      if (tap && sent && e.isTrusted!==false) {
+        const mapTarget=targetForTouch(fields,end,tappedAt-fieldsAt);
+        if (mapTarget?.[4]>=3 && e.isTrusted && !document.hidden && underTapPoint(mapTarget,norm(e,true,g.geometry))) {
+          window.dispatchEvent(new CustomEvent(prefs.autoMic?"mic-tap":"mic-request",{detail:mapTarget[4]}));
+        } else if (g.probedFieldType!==0) {
+          const cached=confirmedField && tappedAt-confirmedField.at<1800 && underTapPoint(confirmedField.rect,end) && !fields.some(f=>f[4]===0&&underTapPoint(f,end)) ? confirmedField.rect[4] : null;
+          const type=g.probedFieldType??mapTarget?.[4]??cached;
+          if ([1,2].includes(type)) focusField(type,true,tapID);
         }
       }
     }
@@ -1904,11 +1954,11 @@ export function bindSurface() {
       Math.max(1, Math.min(available, ideal)) + "px",
     );
   }
-  let keyboardClosing = null, keyboardFocusAt = -Infinity, closedHeight=0, closedWidth=0;
+  let keyboardClosing = null, closedHeight=0, closedWidth=0;
   function mobileKeyboard() { return Boolean(globalThis.visualViewport && (globalThis.navigator?.maxTouchPoints ?? 0)>0); }
   function softwareKeyboardVisible() {
     const v=globalThis.visualViewport;
-    return !!v && (Math.max(closedHeight,globalThis.innerHeight||0)-v.height>115 || v.offsetTop>115);
+    return !!v && (Math.max(closedWidth===v.width?closedHeight:0,globalThis.innerHeight||0)-v.height>115);
   }
   let keyboardCloseAnimation = null;
   function cancelKeyboardClosing() {
@@ -1932,6 +1982,13 @@ export function bindSurface() {
   }
   function syncVisualViewport() {
     const v = globalThis.visualViewport;
+    if(autoKeyboard.state==="pending" && softwareKeyboardVisible()) confirmAutoKeyboard();
+    if(autoKeyboard.state==="open") {
+      clearTimeout(autoDismissTimer);
+      if(!softwareKeyboardVisible()) autoDismissTimer=setTimeout(()=>{
+        if(autoKeyboard.state==="open"&&!softwareKeyboardVisible()) {traceKeyboard("viewport_dismissed");toggleTyping(false);}
+      },450);
+    }
     const fallback = Math.floor(globalThis.innerHeight || 0);
     const measured = Math.floor(v?.height || 0);
     let closing=keyboardClosing;
@@ -2064,7 +2121,7 @@ export function bindSurface() {
     syncCorrection();
   }
   function keyboardOpen() {
-    return !$("typing").hidden;
+    return !$("typing").hidden && autoKeyboard.state!=="pending";
   }
   function refocus() {
     if (!keyboardOpen()) return;
@@ -2073,10 +2130,12 @@ export function bindSurface() {
       editor.focus({ preventScroll: true });
   }
   function toggleTyping(visible) {
-    if (visible) {cancelKeyboardClosing();keyboardFocusAt=performance.now();}
+    if (visible) cancelKeyboardClosing();
     else tapID++;
     clearTimeout(blurTimer);
     const smoothClose = !visible && keyboardOpen() && mobileKeyboard() && softwareKeyboardVisible() && !document.hidden;
+    clearTimeout(autoKeyboardTimer);clearTimeout(autoDismissTimer);autoKeyboard.clear();
+    document.body.classList.toggle("keyboard-pending",false);
     if (smoothClose) beginKeyboardClosing();
     $("typing").hidden = !visible;
     document.body.classList.toggle("typing-open", visible);
@@ -2101,7 +2160,11 @@ export function bindSurface() {
   $("screen").addEventListener(
     "touchend",
     (e) => {
-      if (keyboardOpen() && e.cancelable) e.preventDefault();
+      if (autoKeyboard.state==="pending" && e.isTrusted && performance.now()-tappedAt<220 && !softwareKeyboardVisible() && document.activeElement!==editor) {
+        // Başlamış iOS klavye animasyonunu blur ile iptal etme; sadece eksik odağı tamamla.
+        editor.focus({preventScroll:true});
+      }
+      if ((keyboardOpen()||autoKeyboard.state==="pending") && e.cancelable) e.preventDefault();
     },
     { passive: false },
   );
@@ -2112,8 +2175,9 @@ export function bindSurface() {
   editor.addEventListener("blur", () => {
     clearTimeout(blurTimer);
     blurTimer = setTimeout(() => {
-      if (keyboardOpen() && document.activeElement !== editor && !pointers.size)
-        toggleTyping(false);
+      if (keyboardOpen() && document.activeElement !== editor && !pointers.size) {
+        traceKeyboard("blur_closed");toggleTyping(false);
+      }
     }, 160);
   });
   editor.addEventListener("focus", () => {

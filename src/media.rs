@@ -452,6 +452,10 @@ impl Drop for Helper {
         }
     }
 }
+fn keyboard_diag_allowed(event: &str) -> bool {
+    matches!(event, "pending_mapped" | "pending_late" | "visible" | "timeout" | "blocked_pending" |
+        "ignored_late_block" | "viewport_dismissed" | "blur_closed")
+}
 fn valid_input(v: &Value) -> bool {
     let point = || {
         ["x", "y"].iter().all(|key| {
@@ -468,12 +472,14 @@ fn valid_input(v: &Value) -> bool {
             .is_some_and(|s| s.encode_utf16().count() <= 512)
     };
     match v["kind"].as_str() {
-        Some("move" | "tap" | "right" | "dragStart" | "dragMove" | "dragEnd") => point(),
+        Some("move" | "right" | "dragStart" | "dragMove" | "dragEnd") => point(),
+        Some("tap") => point() && (v.get("tapID").is_none() || bounded("tapID", 1, 2_147_483_647)),
         Some("scroll") => {
             point()
                 && bounded("dy", -720, 720)
                 && (v.get("dx").is_none() || bounded("dx", -720, 720))
         }
+        Some("fieldProbe") => point() && bounded("probeID", 1, 2_147_483_647),
         Some("dragHold") => true,
         Some("text") => text(),
         Some("edit") => text() && bounded("move", -512, 512) && bounded("erase", 0, 512),
@@ -564,10 +570,15 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
     let mut websocket_only = false;
     let mut hevc_requested = false;
     let mut rtc_hevc_active = false;
-    send(&mut ws, json!({"ice":ice,"idleFpsSupported":cfg!(target_os = "macos")})).await?;
+    send(&mut ws, json!({"ice":ice,"idleFpsSupported":cfg!(target_os = "macos"),"fieldProbeSupported":cfg!(target_os = "macos")})).await?;
     let mut window = Instant::now();
     let mut count = 0;
     let mut last_level = Instant::now() - Duration::from_secs(5);
+    let mut last_field_probe = Instant::now() - Duration::from_secs(1);
+    let mut field_log_at = Instant::now() - Duration::from_secs(5);
+    let mut field_taps = [0_u32; 3];
+    let mut keyboard_diag_start = Instant::now();
+    let mut keyboard_diag_count = 0_u8;
     let mut heartbeat = Instant::now();
     let mut timer = tokio::time::interval(Duration::from_millis(250));
     loop {
@@ -594,7 +605,30 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
                     } else if value["inputRejected"] == true {
                         reject_input(&mut ws).await?;
                     } else if !paused.load(std::sync::atomic::Ordering::Relaxed)
-                        && (value["fields"].is_array() || value["fieldTap"].is_number() || value["clipboard"].is_i64() || value["dictation"].is_boolean()) {
+                        && (value["fields"].is_array() || value["fieldTap"].is_number() || value["fieldProbe"].is_number() || value["clipboard"].is_i64() || value["dictation"].is_boolean()) {
+                        // Yalnız toplu sayımlar: koordinat, alan içeriği veya uygulama adı yok.
+                        if value["fieldTap"].is_number() {
+                            let bucket = match value["fieldType"].as_i64() {
+                                Some(1 | 2) => 0, Some(0) => 1, _ => 2
+                            };
+                            field_taps[bucket] = field_taps[bucket].saturating_add(1);
+                        }
+                        if field_log_at.elapsed() >= Duration::from_secs(5)
+                            && field_taps.iter().any(|n| *n != 0)
+                            && let Some(rows) = value["fields"].as_array() {
+                            let mut counts = [0_u32; 3];
+                            for row in rows.iter().take(128) {
+                                match row.get(4).and_then(Value::as_i64)
+                                    .or_else(||row.get(4).and_then(Value::as_f64).map(|n|n as i64)) {
+                                    Some(1 | 2) => counts[0] += 1, Some(0) => counts[1] += 1,
+                                    Some(3 | 4) => counts[2] += 1, _ => {}
+                                }
+                            }
+                            eprintln!("[keyboard] mapped_text={} blocked={} mic={} taps_text={} blocked={} unknown={}",
+                                counts[0],counts[1],counts[2],field_taps[0],field_taps[1],field_taps[2]);
+                            field_log_at = Instant::now();
+                            field_taps = [0; 3];
+                        }
                         send(&mut ws,value).await?;
                     }
                 }
@@ -654,6 +688,17 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
                 let Some(Ok(Message::Text(text))) = message else {break};
                 ensure!(s.valid());
                 let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+                if v.get("keyboardDiag").is_some() {
+                    if keyboard_diag_start.elapsed() >= Duration::from_secs(1) {
+                        keyboard_diag_start = Instant::now();
+                        keyboard_diag_count = 0;
+                    }
+                    if keyboard_diag_count < 8 && let Some(event) = v["keyboardDiag"].as_str().filter(|e| keyboard_diag_allowed(e)) {
+                        eprintln!("[keyboard-ui] {event}");
+                        keyboard_diag_count += 1;
+                    }
+                    continue;
+                }
                 if v["offer"].is_object() {
                     if !offered && !websocket_only {
                         offered=true;
@@ -743,6 +788,10 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
                 continue;
             }
             match v["kind"].as_str() {
+                Some("fieldProbe") => {
+                    if !cfg!(target_os = "macos") || paused.load(std::sync::atomic::Ordering::Relaxed) || last_field_probe.elapsed().as_millis() < 80 { continue; }
+                    last_field_probe = Instant::now();
+                }
                 // Refresh a held press without sending fake motion to macOS.
                 // An expired or suspended drag can never be revived this way.
                 Some("dragHold") => {
@@ -1037,11 +1086,26 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn keyboard_diagnostics_are_fixed_enums() {
+        for event in ["pending_mapped","pending_late","visible","timeout","blocked_pending","ignored_late_block","viewport_dismissed","blur_closed"] {
+            assert!(keyboard_diag_allowed(event));
+        }
+        for event in ["text", "pending_mapped\nsecret", "", "VISIBLE", "42"] {
+            assert!(!keyboard_diag_allowed(event));
+        }
+    }
+
+    #[test]
     fn rejects_invalid_actions_without_touching_drag_state() {
         for v in [
             Value::Null,
             json!({}),
             json!({"kind":"tap","x":2,"y":0}),
+            json!({"kind":"fieldProbe","x":0.5,"y":0.5,"probeID":0}),
+            json!({"kind":"fieldProbe","x":-0.1,"y":0.5,"probeID":4}),
+            json!({"kind":"fieldProbe","x":1,"y":1,"probeID":2147483648_i64}),
+            json!({"kind":"fieldProbe","x":0,"y":0,"probeID":true}),
+            json!({"kind":"tap","x":0,"y":0,"tapID":-9}),
             json!({"kind":"dragEnd","x":0.5}),
             json!({"kind":"scroll","x":0.5,"y":0.5,"dy":721}),
             json!({"kind":"key","key":"unknown"}),
@@ -1052,6 +1116,7 @@ mod tests {
         }
         for v in [
             json!({"kind":"dragStart","x":0.5,"y":0.5}),
+            json!({"kind":"fieldProbe","x":0.5,"y":0.5,"probeID":7}),
             json!({"kind":"dragEnd","x":0.5,"y":0.5}),
             json!({"kind":"move","x":0,"y":1}),
             json!({"kind":"key","key":"Home","shift":true}),

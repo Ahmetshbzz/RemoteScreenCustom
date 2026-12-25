@@ -341,11 +341,13 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
     defer { input.release() }
     while let line = await Task.detached(operation: { readLine() }).value {
       if line == "suspend" {
+        setFieldScanningPaused(true)
         input.release()
         capture.queue.async { capture.cadence.suspend() }
         continue
       }
       if line == "resume" {
+        setFieldScanningPaused(false)
         capture.queue.async {
           capture.cadence.resume(at: now())
           capture.refresh()

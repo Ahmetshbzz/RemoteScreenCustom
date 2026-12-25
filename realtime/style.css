@@ -947,3 +947,6 @@ div.micError button:last-child {
 .transferToast button { pointer-events: auto; color: var(--muted); min-width: 32px; }
 @keyframes transferToastIn { from { opacity: 0; transform: translate(-50%,-6px); } to { opacity: 1; transform: translate(-50%,0); } }
 @media (prefers-reduced-motion: reduce) { .transferNotice.transferToast { animation: none; } }
+
+/* Otomatik odak isteği klavye gerçekten görünene kadar düzeni değiştirmez. */
+.keyboard-pending #typing { position: absolute; left: 0; right: 0; bottom: 0; opacity: 0.01; pointer-events: none; z-index: 0; }

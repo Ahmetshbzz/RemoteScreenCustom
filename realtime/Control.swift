@@ -8,7 +8,10 @@ enum InputResult: Equatable { case accepted, rejected, permissionLost }
 @MainActor
 final class Input {
   private let permissions: () -> Bool
-  init(permissions: @escaping () -> Bool = { CGPreflightScreenCaptureAccess() && AXIsProcessTrusted() }) {
+  private let readField: (Int, CGPoint) -> Void
+  init(permissions: @escaping () -> Bool = { CGPreflightScreenCaptureAccess() && AXIsProcessTrusted() },
+       readField: @escaping (Int, CGPoint) -> Void = { probeField($0, at: $1) }) {
+    self.readField = readField
     self.permissions = permissions
   }
   func receive(_ line: String) -> InputResult {
@@ -78,6 +81,7 @@ final class Input {
       guard let key = req["key"] as? String, let code = codes[key] else {
         return ["ok": false, "error": "bad key"]
       }
+      if ["Tab","Enter","Escape"].contains(key) { invalidateFieldMap() }
       let shifted = req["shift"] as? Bool == true
       func keyEvent(_ code: CGKeyCode, down: Bool, flags: CGEventFlags) {
         let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)
@@ -97,14 +101,21 @@ final class Input {
       let point = CGPoint(
         x: bounds.minX + x * max(0, bounds.width - 1),
         y: bounds.minY + y * max(0, bounds.height - 1))
-      if kind == "move" {
+      if kind == "fieldProbe" {
+        guard let id = req["probeID"] as? Int, (1...2_147_483_647).contains(id) else { return ["ok": false] }
+        readField(id, point)
+      } else if kind == "move" {
         if dragging == nil { postMouse(.mouseMoved, at: point, button: .left) }
       } else if kind == "tap" {
+        if req["tapID"] != nil {
+          guard let id = req["tapID"] as? Int, (1...2_147_483_647).contains(id) else { return ["ok": false] }
+        }
         releaseStuckModifiers()
         for type in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
           postMouse(type, at: point, button: .left, clicks: req["clicks"] as? Int == 2 ? 2 : 1)
         }
         if let id = req["tapID"] as? Int { checkFocus(id, at: point) }
+        else { invalidateFieldMap() }
       } else if kind == "right" {
         releaseStuckModifiers()
         postMouse(.mouseMoved, at: point, button: .left)
@@ -117,6 +128,7 @@ final class Input {
         else {
           return ["ok": false, "error": "bad scroll"]
         }
+        invalidateFieldMap()
         let source = CGEventSource(stateID: .hidSystemState)
         postMouse(.mouseMoved, at: point, button: .left)
         if let scroll = CGEvent(
@@ -135,7 +147,7 @@ final class Input {
         if dragging != nil {
           dragging = point
           postMouse(.leftMouseDragged, at: point, button: .left)
-          if kind == "dragEnd" { release() }
+          if kind == "dragEnd" { invalidateFieldMap(); release() }
         }
       } else {
         return ["ok": false, "error": "bad input"]

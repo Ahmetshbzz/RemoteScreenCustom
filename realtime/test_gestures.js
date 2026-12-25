@@ -92,6 +92,7 @@ const sandbox = {
 };
 vm.createContext(sandbox);
 vm.runInContext(fs.readFileSync("desktop.js", "utf8").replaceAll("export function", "function"), sandbox);
+vm.runInContext(fs.readFileSync("fieldKeyboard.js", "utf8").replaceAll("export ", ""), sandbox);
 vm.runInContext(
   fs
     .readFileSync("app.js", "utf8")
@@ -665,20 +666,32 @@ sandbox.capture = captureSuccess;
 vm.runInContext("toggleTyping(false)", sandbox);
 console.log("PASS: Enter closes keyboard only after successful delivery (native, software, panel, IME, failure)");
 
-// Eski canlı sürüm davranışı: geç gelen doğrulanmış alan otomatik olarak açılır.
+// iOS: geç odak yanıtı paneli sahte açık göstermemeli; gerçek viewport açılınca aktif olur.
 sandbox.navigator = {maxTouchPoints: 5};
 sandbox.innerHeight = 844;
 sandbox.visualViewport = {width:390,height:844,offsetTop:0};
 body.classList.add = key => body.classList.toggle(key,true);
 body.classList.remove = key => body.classList.toggle(key,false);
-vm.runInContext("syncVisualViewport();focusField(1,false)",sandbox);
-assert.equal(elem("typing").hidden,false);
-assert.equal(sandbox.document.activeElement,text);
-let focusCount = 0;
-text.focus = () => {focusCount++; sandbox.document.activeElement=text;};
-vm.runInContext("keyboardFocusAt=performance.now()-500;focusField(1,true)",sandbox);
-assert.equal(focusCount,1);
-console.log("PASS: late confirmed field retains original automatic focus behavior");
+vm.runInContext("syncVisualViewport();focusField(1,false,77)",sandbox);
+assert.equal(vm.runInContext("autoKeyboard.state",sandbox),"pending");
+assert.equal(elem("keyboard").classList.contains("active"),false);
+assert.equal(body.classList.contains("typing-open"),false);
+vm.runInContext("expireAutoKeyboard(77)",sandbox);
+assert.equal(elem("typing").hidden,true);
+vm.runInContext("focusField(1,true,78);receiveFieldTap({fieldTap:78,fieldType:0})",sandbox);
+assert.equal(elem("typing").hidden,true);
+vm.runInContext("focusField(1,true,79)",sandbox);
+vm.runInContext("receiveFieldTap({fieldTap:79,fieldType:-1})",sandbox);
+assert.equal(vm.runInContext("autoKeyboard.state",sandbox),"pending");
+sandbox.visualViewport.height=450;
+sandbox.visualViewport.offsetTop=200;
+vm.runInContext("syncVisualViewport()",sandbox);
+assert.equal(elem("keyboard").classList.contains("active"),true);
+assert.equal(vm.runInContext("autoKeyboard.state",sandbox),"open");
+vm.runInContext("receiveFieldTap({fieldTap:79,fieldType:0})",sandbox);
+assert.equal(elem("keyboard").classList.contains("active"),true);
+assert.equal(vm.runInContext("autoKeyboard.state",sandbox),"open");
+console.log("PASS: auto focus pending, negative response, timeout and actual software keyboard confirmation");
 // Klavye kapanışında sonraki Safari olayı beklenmeden son düzen ve animasyon başlar.
 sandbox.visualViewport.height=450;
 sandbox.visualViewport.offsetTop=200;
