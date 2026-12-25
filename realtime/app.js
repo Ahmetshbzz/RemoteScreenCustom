@@ -1,6 +1,7 @@
 import { desktopKey, desktopMotion } from "./desktop.js";
 import { AdaptiveQuality, RelativeDelay, positiveDelta } from "./adaptive.js";
 import { DecoderPolicy } from "./decoderPolicy.js";
+import { RtcRetryPolicy } from "./rtcPolicy.js";
 export async function post(path, data, signal) {
   const res = await fetch("/api/" + path, {
     method: "POST",
@@ -108,7 +109,7 @@ export function bindSurface() {
   // Retain only geometry, never pixels or typed text, across a mobile reload.
   const MAX_ZOOM = 10;
   let priorTap = null;
-  let hevcFailed = false;
+  let hevcFailed = false, rtcPolicy;
   const hevcCodec = "hev1.1.6.L153.B0";
   const viewKey = "rs-resume-view";
   // Keep the user's chosen center separate from transient Safari layout.
@@ -295,6 +296,8 @@ export function bindSurface() {
     return dispose;
   }
   function connect(report, onError, hideMetrics) {
+    rtcPolicy ??= new RtcRetryPolicy();
+    rtcPolicy.start();
     const url =
       (location.protocol === "https:" ? "wss://" : "ws://") + location.host;
     const control = new WebSocket(url + "/control");
@@ -340,6 +343,8 @@ export function bindSurface() {
     let wsHardwarePreference;
     let queueLag, lastArrival, lastWsIdle, jitterMs, decoderInfo, trackId, pairId;
     let hevcActive = false, hevcTimer;
+    let rtcHevcAttempted = false, rtcFallbackPending = false, rtcAvailable = false;
+    let rtcCodec, inboundRtcCodec;
     let previous = { time: performance.now(), frames, bytes, drops };
     let sentLevel=5, sentBudget=100;
     function applyQuality(change) {
@@ -360,7 +365,7 @@ export function bindSurface() {
       checkedSequence=stats?.seq;
       adaptive.resetEvidence();
       relativeDelay.reset();
-      queueLag=lastArrival=lastWsIdle=jitterMs=mediaRTT=decoderInfo=trackId=pairId=undefined;
+      queueLag=lastArrival=lastWsIdle=jitterMs=mediaRTT=decoderInfo=trackId=pairId=inboundRtcCodec=undefined;
       previous={time:performance.now(),frames,bytes,drops};
       stalls=0;
     }
@@ -505,6 +510,7 @@ export function bindSurface() {
         if(frameWait.hidden)report({status:"RTC · Bağlı"});
       }
       dimensions(player.videoWidth, player.videoHeight);
+      if (!suspended && !document.hidden) rtcPolicy.present(now);
       presented(meta.expectedDisplayTime ?? now);
       callback = player.requestVideoFrameCallback(frame);
     }
@@ -519,12 +525,21 @@ export function bindSurface() {
         }
       };
       const tr = pc.addTransceiver("video", { direction: "recvonly" });
-      const codecs = RTCRtpReceiver.getCapabilities?.("video")?.codecs.filter(
-        (c) =>
-          c.mimeType.toLowerCase() === "video/h264" &&
-          c.sdpFmtpLine?.includes("packetization-mode=1"),
-      );
-      if (codecs?.length) tr.setCodecPreferences?.(codecs);
+      // Gerçek tarayıcı yetenekleri dışında codec ilan edilmez. Sunucu
+      // gelen SDP'deki Main/SRST profilini ve seviye tavanını ayrıca denetler.
+      const supported = RTCRtpReceiver.getCapabilities?.("video")?.codecs ?? [];
+      const avc = supported.filter(c => c.mimeType.toLowerCase() === "video/h264"
+        && c.sdpFmtpLine?.includes("packetization-mode=1"));
+      const hevc = rtcPolicy.hevcBlocked ? [] : supported.filter(c => c.mimeType.toLowerCase() === "video/h265");
+      if (typeof tr.setCodecPreferences === "function") {
+        try {
+          if (hevc.length || avc.length) tr.setCodecPreferences([...hevc, ...avc]);
+          rtcHevcAttempted = hevc.length > 0;
+        } catch {
+          if (avc.length) tr.setCodecPreferences(avc);
+        }
+      }
+      rtcAvailable = true;
       pc.ontrack = (e) => {
         if (wsOnly || closed) return;
         try {
@@ -557,7 +572,10 @@ export function bindSurface() {
           timer=setTimeout(finish,3500);
           if(peer.iceGatheringState==="complete")finish();
         });
-      if (!wsOnly && !closed && pc===peer) signal({ offer: peer.localDescription });
+      if (!wsOnly && !closed && pc===peer) signal({
+        offer: peer.localDescription,
+        preferHevc: rtcHevcAttempted,
+      });
     }
     async function tryHEVC() {
       if (hevcFailed || !globalThis.VideoDecoder?.isConfigSupported) return;
@@ -575,9 +593,19 @@ export function bindSurface() {
       }
     }
     function fallback() {
-      if (wsOnly || closed) return;
+      if (wsOnly || closed || rtcFallbackPending) return;
       clearTimeout(timeout);
       cancelGather();
+      // Codec değişimi ve geçici RTC hatası ayrı, sınırlı yeniden denemelerdir.
+      const recovery = rtcPolicy.failure({
+        available: rtcAvailable, attemptedHevc: rtcHevcAttempted, codec: rtcCodec,
+      });
+      if (recovery !== "websocket") {
+        rtcFallbackPending = true;
+        return fail(recovery === "avc-retry"
+          ? "H.265 bağlantısı kurulamadı, H.264 ile yeniden bağlanılıyor."
+          : "WebRTC yeniden bağlanıyor.", true);
+      }
       wsOnly = true;
       route = control;
       resetEvidence();
@@ -855,9 +883,10 @@ export function bindSurface() {
           fallback();
         }
       }
-      if (m.answer && !wsOnly) {
+      if (m.answer && !wsOnly && !rtcFallbackPending) {
         try {
           await pc.setRemoteDescription(m.answer);
+          if (!closed && !wsOnly) rtcCodec = m.rtcCodec === "h265" ? "h265" : "h264";
         } catch {
           fallback();
         }
@@ -893,6 +922,9 @@ export function bindSurface() {
         if (inbound) {
           if (trackId!==undefined && trackId!==inbound.id) resetEvidence();
           trackId=inbound.id;
+          const mime = report.get(inbound.codecId)?.mimeType?.toLowerCase();
+          if (mime === "video/h265") inboundRtcCodec = "h265";
+          else if (mime === "video/h264") inboundRtcCodec = "h264";
           bytes=inbound.bytesReceived??0;
           drops=inbound.framesDropped??0;
           total=inbound.totalDecodeTime;
@@ -948,9 +980,11 @@ export function bindSurface() {
             ? (video ? "WS" : "RTC") + " · " + Math.round(fps) + " fps"
             : permissionPending ? "Mac izinleri kontrol ediliyor…" : "Bağlanıyor…",
           history: [...history],
-          codec:
-            (video ? "WebSocket" : "WebRTC") +
-            (video && hevcActive ? " · HEVC / H.265" : " · H.264"),
+          codec: video
+            ? "WebSocket" + (hevcActive ? " · HEVC / H.265" : " · H.264")
+            : "WebRTC" + ((inboundRtcCodec ?? rtcCodec) === "h265"
+              ? " · HEVC / H.265" : (inboundRtcCodec ?? rtcCodec) === "h264"
+                ? " · H.264" : " · Codec bekleniyor"),
           resolution:
             (screenBox.naturalWidth || 0) +
             "×" +
@@ -1018,6 +1052,7 @@ export function bindSurface() {
       // Pausing or suspending here would freeze that window.
       if (pictureInPictureOpen()) return true;
       suspended = true;
+      rtcPolicy.start();
       resetEvidence();
       trustedTap = -Infinity;
       clearTimeout(refreshTimer);

@@ -6,8 +6,16 @@ import VideoToolbox
 // Only synthetic pixels. Never starts ScreenCaptureKit or posts input.
 @main struct SyntheticFrame {
   static func main() throws {
-    let width = 1280, height = 800
-    let encoder = try Capture.encoder(width, height, 60, 2_000_000, false)
+    let hevc = CommandLine.arguments.contains("--hevc")
+    let hardware = CommandLine.arguments.contains("--hardware")
+    let width = hevc ? 1920 : 1280, height = hevc ? 1200 : 800
+    let encoder: VTCompressionSession
+    do {
+      encoder = try Capture.encoder(width, height, 60, hevc ? 9_750_000 : 2_000_000, hardware, hevc: hevc)
+    } catch {
+      FileHandle.standardError.write(Data("Requested synthetic encoder unavailable\n".utf8))
+      exit(77)
+    }
     defer { VTCompressionSessionInvalidate(encoder) }
     var pixel: CVPixelBuffer?
     try check(CVPixelBufferCreate(nil, width, height,
@@ -17,7 +25,7 @@ import VideoToolbox
     for plane in 0..<2 {
       let count = CVPixelBufferGetBytesPerRowOfPlane(pixel, plane)
         * CVPixelBufferGetHeightOfPlane(pixel, plane)
-      let luminance=UInt8(CommandLine.arguments.dropFirst().first ?? "70") ?? 70
+      let luminance=UInt8(CommandLine.arguments.dropFirst().first(where: { !$0.hasPrefix("--") }) ?? "70") ?? 70
       memset(CVPixelBufferGetBaseAddressOfPlane(pixel, plane), plane == 0 ? Int32(luminance) : 128, count)
     }
     CVPixelBufferUnlockBaseAddress(pixel, [])
@@ -27,7 +35,7 @@ import VideoToolbox
       duration: .invalid, frameProperties: flags, infoFlagsOut: nil
     ) { code, _, sample in
       if code == noErr, let sample,
-         let data = packet(sample, now(), false, 0, 0, idle: true) {
+         let data = packet(sample, now(), hardware, 0, 0, idle: true) {
         FileHandle.standardOutput.write(data)
       }
     })

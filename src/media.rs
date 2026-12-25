@@ -14,7 +14,7 @@ use webrtc::{
     api::{
         APIBuilder,
         interceptor_registry::register_default_interceptors,
-        media_engine::{MIME_TYPE_H264, MediaEngine},
+        media_engine::{MIME_TYPE_H264, MIME_TYPE_HEVC, MediaEngine},
     },
     interceptor::registry::Registry,
     peer_connection::{
@@ -150,29 +150,124 @@ impl RtpClock {
         self.ticks
     }
 }
+// RFC 7798: yalnız Main, Main tier, SRST ve donanım kodlayıcımızın
+// 1920×1200/60 tavanını karşılayan seviye. İstemcinin SDP değeri korunur.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum RtcVideoCodec {
+    Avc,
+    Hevc { payload: u8, level: u8 },
+}
+impl RtcVideoCodec {
+    fn is_hevc(self) -> bool { matches!(self, Self::Hevc { .. }) }
+    fn name(self) -> &'static str { if self.is_hevc() { "h265" } else { "h264" } }
+    fn matches_frame(self, frame: &Frame) -> bool {
+        frame.data.len() > 20 && (word(&frame.data, 8) & 2 != 0) == self.is_hevc()
+    }
+    fn parameters(self) -> RTCRtpCodecParameters {
+        let (mime, payload_type, sdp_fmtp_line) = match self {
+            Self::Avc => (MIME_TYPE_H264, 102,
+                "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f".to_owned()),
+            Self::Hevc { payload, level } => (MIME_TYPE_HEVC, payload,
+                format!("profile-id=1;tier-flag=0;level-id={level};tx-mode=SRST")),
+        };
+        RTCRtpCodecParameters {
+            capability: RTCRtpCodecCapability {
+                mime_type: mime.into(), clock_rate: 90000, sdp_fmtp_line,
+                ..Default::default()
+            },
+            payload_type, ..Default::default()
+        }
+    }
+}
+fn select_rtc_codec(remote: &RTCSessionDescription, prefer_hevc: bool) -> RtcVideoCodec {
+    if !prefer_hevc { return RtcVideoCodec::Avc; }
+    let Ok(sdp) = remote.unmarshal() else { return RtcVideoCodec::Avc; };
+    let Some(video) = sdp.media_descriptions.iter().find(|m| m.media_name.media == "video"
+        && m.media_name.port.value != 0 && !m.has_attribute("inactive") && !m.has_attribute("sendonly"))
+    else { return RtcVideoCodec::Avc; };
+    // Yalnız etkin m=video satırındaki payload kimlikleri kabul edilir.
+    for pt in &video.media_name.formats {
+        let Ok(payload) = pt.parse::<u8>() else { continue; };
+        if payload > 127 { continue; }
+        let attributes = |name: &'static str| video.attributes.iter().filter_map(move |a|
+            (a.key == name).then_some(a.value.as_deref()?))
+            .filter_map(|v| {
+                let (id, value) = v.split_once(' ')?;
+                (id == pt).then_some(value.trim())
+            });
+        let mut maps = attributes("rtpmap");
+        if !maps.next().is_some_and(|x| x.eq_ignore_ascii_case("H265/90000")) || maps.next().is_some() { continue; }
+        let mut lines = attributes("fmtp");
+        let Some(fmtp) = lines.next() else { continue; };
+        if lines.next().is_some() { continue; }
+        let mut params = std::collections::HashMap::new();
+        let mut valid = true;
+        for param in fmtp.split(';').map(str::trim).filter(|x| !x.is_empty()) {
+            let Some((key, value)) = param.split_once('=') else { valid = false; break; };
+            if params.insert(key.trim().to_ascii_lowercase(), value.trim()).is_some() {
+                valid = false; break;
+            }
+        }
+        let Some(level) = params.get("level-id").and_then(|v| v.parse::<u8>().ok()) else { continue; };
+        if valid && matches!(level, 150 | 153 | 156 | 180 | 183 | 186)
+            && params.get("profile-id").is_none_or(|v| *v == "1")
+            && params.get("tier-flag").is_none_or(|v| *v == "0")
+            && params.get("tx-mode").is_none_or(|v| v.eq_ignore_ascii_case("SRST"))
+            && params.get("sprop-max-don-diff").is_none_or(|v| *v == "0")
+        {
+            return RtcVideoCodec::Hevc { payload, level };
+        }
+    }
+    RtcVideoCodec::Avc
+}
+// Swift yardımcı süreci dört baytlı Annex B başlangıç kodları üretir.
+// RFC 7798 tek NAL ve FU: VPS/SPS/PPS dahil her NAL tipi korunur;
+// tam MTU katında bile son parçanın E biti doğru ayarlanır.
+fn hevc_payloads(data: &Bytes, mtu: usize) -> Result<Vec<Bytes>> {
+    ensure!(mtu > 3 && data.starts_with(&[0, 0, 0, 1]), "Invalid HEVC access unit");
+    let mut fragments = Vec::new();
+    let mut start = 4;
+    loop {
+        let end = data[start..].windows(4).position(|w| w == [0,0,0,1])
+            .map_or(data.len(), |i| start + i);
+        let nal = &data[start..end];
+        ensure!(nal.len() >= 3 && nal[0] & 0x80 == 0 && nal[1] & 7 != 0, "Invalid HEVC NAL");
+        let kind = (nal[0] >> 1) & 0x3f;
+        ensure!(kind < 48, "Unexpected HEVC RTP packet in Annex B");
+        if nal.len() <= mtu {
+            fragments.push(data.slice(start..end));
+        } else {
+            let limit = mtu - 3;
+            let source = &nal[2..];
+            let chunks = source.chunks(limit);
+            let count = chunks.len();
+            for (i, chunk) in chunks.enumerate() {
+                let mut packet = Vec::with_capacity(chunk.len() + 3);
+                packet.extend_from_slice(&[(nal[0] & 0x81) | (49 << 1), nal[1],
+                    kind | if i == 0 { 0x80 } else { 0 } | if i + 1 == count { 0x40 } else { 0 }]);
+                packet.extend_from_slice(chunk);
+                fragments.push(Bytes::from(packet));
+            }
+        }
+        if end == data.len() { break; }
+        start = end + 4;
+    }
+    Ok(fragments)
+}
 async fn rtc(
     offer: Value,
+    prefer_hevc: bool,
     ice: Vec<RTCIceServer>,
     mut frames: watch::Receiver<Option<Frame>>,
     tx: mpsc::Sender<Value>,
     commands: mpsc::Sender<Bytes>,
 ) -> Result<()> {
+    let remote: RTCSessionDescription = serde_json::from_value(offer)?;
+    let codec = select_rtc_codec(&remote, prefer_hevc && cfg!(target_os = "macos"));
     let mut engine = MediaEngine::default();
-    let cap = RTCRtpCodecCapability {
-        mime_type: MIME_TYPE_H264.into(),
-        clock_rate: 90000,
-        sdp_fmtp_line: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f"
-            .into(),
-        ..Default::default()
-    };
-    engine.register_codec(
-        RTCRtpCodecParameters {
-            capability: cap.clone(),
-            payload_type: 102,
-            ..Default::default()
-        },
-        RTPCodecType::Video,
-    )?;
+    let parameters = codec.parameters();
+    let cap = parameters.capability.clone();
+    engine.register_codec(parameters, RTPCodecType::Video)?;
     let registry = register_default_interceptors(Registry::new(), &mut engine)?;
     let api = APIBuilder::new()
         .with_media_engine(engine)
@@ -205,13 +300,12 @@ async fn rtc(
     }));
     let track = Arc::new(TrackLocalStaticRTP::new(cap, "screen".into(), "mac".into()));
     let sender = pc.add_track(track.clone()).await?;
-    let remote: RTCSessionDescription = serde_json::from_value(offer)?;
     pc.set_remote_description(remote).await?;
     let answer = pc.create_answer(None).await?;
     let mut gathered = pc.gathering_complete_promise().await;
     pc.set_local_description(answer).await?;
     let _ = timeout(Duration::from_secs(5), gathered.recv()).await;
-    tx.send(json!({"answer":pc.local_description().await}))
+    tx.send(json!({"answer":pc.local_description().await,"rtcCodec":codec.name()}))
         .await?;
     let mut c = Continuity::default();
     let mut clock = RtpClock {
@@ -222,6 +316,7 @@ async fn rtc(
     let mut sequence: u16 = rand::random();
     let mut payloader = H264Payloader::default();
     let mut connected = false;
+    let mut mismatch_since = None;
     let mut interval = tokio::time::interval(Duration::from_millis(100));
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
@@ -240,9 +335,19 @@ async fn rtc(
             }
             _ = frames.changed(), if connected => {
                 let Some(f) = frames.borrow_and_update().clone() else {break};
+                // Kodlayıcı geçişindeki eski kareler yanlış RTP codec etiketiyle asla gönderilmez.
+                if !codec.matches_frame(&f) {
+                    c.waiting = true;
+                    let since = mismatch_since.get_or_insert_with(Instant::now);
+                    ensure!(since.elapsed() < Duration::from_secs(3), "Negotiated RTC encoder unavailable");
+                    continue;
+                }
+                mismatch_since = None;
                 if c.accept(&f) {
                     let timestamp = clock.stamp(f.pts);
-                    let fragments = payloader.payload(1180, &f.data.slice(20..))?;
+                    let annex_b = f.data.slice(20..);
+                    let fragments = if codec.is_hevc() { hevc_payloads(&annex_b, 1180)? }
+                        else { payloader.payload(1180, &annex_b)? };
                     let count = fragments.len();
                     // A saturated/failed RTC write must not hold an old frame
                     // indefinitely. Abort this peer and let the existing WS
@@ -387,13 +492,14 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
     let (commands, mut direct) = mpsc::channel::<Bytes>(16);
     let mut drag: Option<Instant> = None;
     tokio::pin!(reader);
-    let (tx, mut rx) = mpsc::channel(8);
+    let (tx, mut rx) = mpsc::channel::<Value>(8);
     // Poll packetization and ICE separately from the input loop. Dropping
     // the JoinSet on logout also cancels a pending offer or RTP write.
     let mut stream = tokio::task::JoinSet::new();
     let mut offered = false;
     let mut websocket_only = false;
     let mut hevc_requested = false;
+    let mut rtc_hevc_active = false;
     send(&mut ws, json!({"ice":ice})).await?;
     let mut window = Instant::now();
     let mut count = 0;
@@ -410,7 +516,13 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
                         send(&mut ws, json!({"error":PERMISSION_ERROR})).await?;
                         break;
                     }
-                    if value["permissionPending"] == true {
+                    if value["codecUnavailable"] == "h265" && rtc_hevc_active && !websocket_only {
+                        stream.shutdown().await;
+                        input.write_all(b"release\n").await?;
+                        drag = None;
+                        rtc_hevc_active = false;
+                        send(&mut ws, json!({"fallback":true})).await?;
+                    } else if value["permissionPending"] == true {
                         send(&mut ws, json!({"permissionPending":true})).await?;
                     } else if value["inputRejected"] == true {
                         reject_input(&mut ws).await?;
@@ -450,7 +562,16 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
             }
             Some(v) = rx.recv() => {
                 if v == "idr" {json!({"idr":true})}
-                else {send(&mut ws,v).await?; continue}
+                else {
+                    if v["answer"].is_object() {
+                        if websocket_only || stream.is_empty() { continue; }
+                        if v["rtcCodec"] == "h265" {
+                            timeout(Duration::from_millis(250), input.write_all(b"hevc\n")).await??;
+                            rtc_hevc_active = true;
+                        }
+                    }
+                    send(&mut ws,v).await?; continue
+                }
             }
             Some(message) = direct.recv() => {
                 if stream.is_empty(){continue}
@@ -466,7 +587,7 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
                 if v["offer"].is_object() {
                     if !offered && !websocket_only {
                         offered=true;
-                        stream.spawn(rtc(v["offer"].clone(),ice.to_vec(),s.frames.subscribe(),tx.clone(),commands.clone()));
+                        stream.spawn(rtc(v["offer"].clone(),v["preferHevc"] == true,ice.to_vec(),s.frames.subscribe(),tx.clone(),commands.clone()));
                     }
                     continue
                 }
@@ -475,6 +596,10 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
                     drag=None;
                     websocket_only = true;
                     stream.shutdown().await;
+                    if rtc_hevc_active {
+                        timeout(Duration::from_millis(250), input.write_all(b"avc\n")).await??;
+                        rtc_hevc_active = false;
+                    }
                     continue
                 }
                 if let Some(hidden)=v["suspend"].as_bool(){
@@ -514,8 +639,8 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
             }
             "idr".into()
         } else if let Some(hevc) = v["hevc"].as_bool() {
-            // H.264 is the negotiated RTP payload. Only change the encoder
-            // after RTC has been shut down, once per connection plus rollback.
+            // WebSocket codec isteği yalnız RTC kapandıktan sonra geçerlidir.
+            // RTC kodlayıcısı, sadece doğrulanmış SDP seçimine göre değişir.
             if !websocket_only || (hevc && hevc_requested) {
                 continue;
             }
@@ -688,6 +813,132 @@ pub async fn microphone(mut ws: WebSocket, s: &Session) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn offer_for_hevc(fmtp: &str, payload: u8) -> RTCSessionDescription {
+        RTCSessionDescription::offer(format!(
+            "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\nm=video 9 UDP/TLS/RTP/SAVPF {payload} 102\r\nc=IN IP4 0.0.0.0\r\na=recvonly\r\na=rtpmap:{payload} H265/90000\r\na=fmtp:{payload} {fmtp}\r\na=rtpmap:102 H264/90000\r\na=fmtp:102 packetization-mode=1;profile-level-id=42e01f\r\n"
+        )).unwrap()
+    }
+    #[test]
+    fn hevc_offer_requires_compatible_profile_and_level() {
+        let good = "level-id=153;profile-id=1;tier-flag=0;tx-mode=SRST";
+        assert_eq!(select_rtc_codec(&offer_for_hevc(good, 45), true),
+            RtcVideoCodec::Hevc {payload:45, level:153});
+        assert_eq!(select_rtc_codec(&offer_for_hevc(good, 45), false), RtcVideoCodec::Avc);
+        for bad in [
+            "level-id=93;profile-id=1;tier-flag=0;tx-mode=SRST",
+            "level-id=123;profile-id=1;tier-flag=0;tx-mode=SRST",
+            "level-id=153;profile-id=2;tier-flag=0;tx-mode=SRST",
+            "level-id=153;profile-id=1;tier-flag=1;tx-mode=SRST",
+            "level-id=153;profile-id=1;tx-mode=MRST",
+            "level-id=153;profile-id=1;sprop-max-don-diff=1",
+            "level-id=153;level-id=90",
+            "profile-id=1",
+        ] {
+            assert_eq!(select_rtc_codec(&offer_for_hevc(bad, 45), true), RtcVideoCodec::Avc, "{bad}");
+        }
+    }
+    #[test]
+    fn hevc_packetization_preserves_parameter_sets_and_exact_mtu_tail() {
+        let mut raw = vec![0,0,0,1, 0x40,1,0x55, 0,0,0,1,0x42,1,0x55, 0,0,0,1,0x44,1,0x55];
+        // NAL type 20 (IDR_N_LP) and non-zero layer id; three exact 9-byte chunks.
+        let nal = [vec![(20<<1)|1,0x29], vec![0x88; 27]].concat();
+        raw.extend_from_slice(&[0,0,0,1]); raw.extend_from_slice(&nal);
+        let packets = hevc_payloads(&Bytes::from(raw),12).unwrap();
+        assert_eq!(packets.len(),6);
+        for (i,p) in packets[..3].iter().enumerate() {
+            assert_eq!(p[0], (32+i as u8)<<1);
+        }
+        let mut recovered = vec![nal[0],nal[1]];
+        for (i,p) in packets[3..].iter().enumerate() {
+            assert_eq!(p.len(),12);
+            assert_eq!(p[0],(49<<1)|1); assert_eq!(p[1],0x29);
+            assert_eq!(p[2]&0x3f,20);
+            assert_eq!(p[2]&0x80!=0,i==0);
+            assert_eq!(p[2]&0x40!=0,i==2);
+            recovered.extend_from_slice(&p[3..]);
+        }
+        assert_eq!(recovered,nal);
+        for bad in [vec![0,0,0,1], vec![0,0,0,1, 0x40], vec![0,0,0,1,0x40,0,1],
+                    vec![0,0,0,1,0x62,1,1], vec![1,2,3], vec![0,0,0,1,0x40,1,1,0,0,0,1]] {
+            assert!(hevc_payloads(&Bytes::from(bad),12).is_err());
+        }
+    }
+    fn fixture_frame(seq: u64, hevc: bool, nal: &[u8]) -> Frame {
+        let mut data = vec![0;20];
+        data[8..12].copy_from_slice(&(if hevc { 6u32 } else { 4u32 }).to_be_bytes());
+        data.extend_from_slice(&[0,0,0,1]); data.extend_from_slice(nal);
+        Frame { seq, data: Bytes::from(data), key: true, pts: seq as u32 * 16667 }
+    }
+    #[test]
+    fn hevc_and_avc_frames_cannot_cross_negotiated_codec() {
+        let hevc = fixture_frame(1,true,&[0x26,1,0x55]);
+        let avc = fixture_frame(1,false,&[0x65,0x55]);
+        let codec = RtcVideoCodec::Hevc{payload:45, level:153};
+        assert!(codec.matches_frame(&hevc));
+        assert!(!codec.matches_frame(&avc));
+        assert!(RtcVideoCodec::Avc.matches_frame(&avc));
+        assert!(!RtcVideoCodec::Avc.matches_frame(&hevc));
+    }
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn real_webrtc_negotiates_and_delivers_hevc_and_avc() -> Result<()> {
+        // Gerçek iki ICE/DTLS/SRTP eş, yalnız sentetik NAL; ekran ya da giriş yok.
+        use webrtc::rtp_transceiver::{RTCRtpTransceiverInit,
+            rtp_transceiver_direction::RTCRtpTransceiverDirection};
+        for prefer_hevc in [true,false] {
+            let codec = if prefer_hevc { RtcVideoCodec::Hevc{payload:110,level:153} } else {RtcVideoCodec::Avc};
+            let mut engine = MediaEngine::default();
+            engine.register_codec(RtcVideoCodec::Hevc{payload:110,level:153}.parameters(), RTPCodecType::Video)?;
+            engine.register_codec(RtcVideoCodec::Avc.parameters(), RTPCodecType::Video)?;
+            let registry = register_default_interceptors(Registry::new(), &mut engine)?;
+            let api = APIBuilder::new().with_media_engine(engine).with_interceptor_registry(registry).build();
+            let client = Arc::new(api.new_peer_connection(RTCConfiguration::default()).await?);
+            client.add_transceiver_from_kind(RTPCodecType::Video, Some(RTCRtpTransceiverInit{
+                direction: RTCRtpTransceiverDirection::Recvonly, send_encodings: vec![]
+            })).await?;
+            let (received_tx,mut received_rx)=mpsc::channel(16);
+            client.on_track(Box::new(move |track,_,_| {
+                let received_tx=received_tx.clone();
+                Box::pin(async move {
+                    if let Ok((packet,_))=track.read_rtp().await {
+                        let _ = received_tx.send((track.codec().capability.mime_type,packet)).await;
+                    }
+                })
+            }));
+            let offer=client.create_offer(None).await?;
+            let mut gather=client.gathering_complete_promise().await;
+            client.set_local_description(offer).await?;
+            let _=timeout(Duration::from_secs(5),gather.recv()).await;
+            let offer=serde_json::to_value(client.local_description().await.unwrap())?;
+            let (frames_tx,frames_rx)=watch::channel(None);
+            let (answer_tx,mut answer_rx)=mpsc::channel(16);
+            let (commands_tx,_commands_rx)=mpsc::channel(16);
+            let task=tokio::spawn(rtc(offer,prefer_hevc,vec![],frames_rx,answer_tx,commands_tx));
+            let message=timeout(Duration::from_secs(8),answer_rx.recv()).await?.unwrap();
+            assert_eq!(message["rtcCodec"],codec.name());
+            let answer:RTCSessionDescription=serde_json::from_value(message["answer"].clone())?;
+            assert!(answer.sdp.contains(if prefer_hevc {"H265/90000"} else {"H264/90000"}));
+            client.set_remote_description(answer).await?;
+            let source = if prefer_hevc { vec![0x26,1,0x55] } else {vec![0x65,0x55]};
+            let wrong = if prefer_hevc { vec![0x65,0xaa] } else {vec![0x26,1,0xaa]};
+            let mut seen=None;
+            for seq in 1..=80 {
+                frames_tx.send_replace(Some(fixture_frame(seq,!prefer_hevc,&wrong)));
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                frames_tx.send_replace(Some(fixture_frame(seq,prefer_hevc,&source)));
+                if let Ok(Some(value))=timeout(Duration::from_millis(80),received_rx.recv()).await {
+                    seen=Some(value);break;
+                }
+            }
+            client.close().await?;
+            task.abort(); let _=task.await;
+            let (mime,packet)=seen.expect("No negotiated RTP frame received");
+            assert_eq!(mime,codec.parameters().capability.mime_type);
+            assert_eq!(&packet.payload[..],&source[..]);
+            assert!(packet.header.marker);
+        }
+        Ok(())
+    }
     #[test]
     fn rejects_invalid_actions_without_touching_drag_state() {
         for v in [

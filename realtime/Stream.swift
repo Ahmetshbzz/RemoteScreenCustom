@@ -352,6 +352,9 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
           capture.wantsHEVC = line == "hevc"
           try await capture.configure(capture.quality)
         }
+        if line == "hevc" && !capture.wantsHEVC {
+          reportEvent(["codecUnavailable": "h265"])
+        }
         continue
       }
       if line.hasPrefix("budget:"), let value = Int(line.dropFirst(7)) {
