@@ -52,12 +52,18 @@ const enterButton = elem("enter");
 enterButton.dataset = { key: "Enter" };
 let timer, repeat;
 const storedView = new Map();
+const persistentView = new Map();
 const windowEvents = {};
 const sandbox = {
   sessionStorage: {
     getItem: key => storedView.get(key) ?? null,
     setItem: (key, value) => storedView.set(key, String(value)),
     removeItem: key => storedView.delete(key),
+  },
+  localStorage: {
+    getItem: key => persistentView.get(key) ?? null,
+    setItem: (key, value) => persistentView.set(key, String(value)),
+    removeItem: key => persistentView.delete(key),
   },
   addEventListener: (name, fn) => { (windowEvents[name] ??= []).push(fn); },
   document: {
@@ -763,8 +769,17 @@ for (let i=0;i<2;i++) {
   assert.ok(Math.abs(actual.x-savedView.anchor.x)<1e-6 && Math.abs(actual.y-savedView.anchor.y)<1e-6);
   assert.equal(JSON.parse(storedView.get("rs-resume-view")).scale,4);
 }
+// Safari tamamen kapanınca yeni sekmenin sessionStorage alanı boş olur.
+storedView.clear();
+reloadFrame();
+assert.equal(vm.runInContext("zoomScale",sandbox),4);
+const reopened = vm.runInContext("norm({clientX:220,clientY:175},true)",sandbox);
+assert.ok(Math.abs(reopened.x-savedView.anchor.x)<1e-6 && Math.abs(reopened.y-savedView.anchor.y)<1e-6);
+assert.deepEqual(Object.keys(JSON.parse(persistentView.get("rs-resume-view"))).sort(), ["anchor","scale"]);
 vm.runInContext("applyZoom(1);recordCenter()",sandbox);
 assert.equal(storedView.has("rs-resume-view"),false);
+assert.equal(persistentView.has("rs-resume-view"),false);
 vm.runInContext("applyZoom(3);recordCenter();forgetView();rememberView()",sandbox);
 assert.equal(storedView.has("rs-resume-view"),false);
-console.log("PASS: zoom scale, screen position, repeated reload, fit reset and logout");
+assert.equal(persistentView.has("rs-resume-view"),false);
+console.log("PASS: zoom scale, screen position, repeated reload, browser reopen, fit reset and logout");

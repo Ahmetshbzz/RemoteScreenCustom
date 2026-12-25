@@ -137,19 +137,39 @@ export function bindSurface() {
     viewCenter = center;
     rememberView(false);
   }
+  function clearStoredView() {
+    for (const name of ["sessionStorage", "localStorage"]) {
+      try { globalThis[name]?.removeItem(viewKey); } catch {}
+    }
+  }
+  function readStoredView() {
+    // Aynı sekmenin konumu öncelikli; yeni sekme cihazdaki son konumu alır.
+    for (const name of ["sessionStorage", "localStorage"]) {
+      try {
+        const storage = globalThis[name];
+        const view = JSON.parse(storage?.getItem(viewKey) ?? "null");
+        if (view && Number.isFinite(view.scale) && view.scale > 1 && view.scale <= MAX_ZOOM &&
+          [view.anchor?.x, view.anchor?.y].every(n => Number.isFinite(n) && n >= 0 && n <= 1)) return view;
+        if (view) storage?.removeItem(viewKey);
+      } catch {}
+    }
+    return null;
+  }
   function rememberView(force = true) {
     if (!viewEnabled || !screenBox.naturalWidth || !screenBox.naturalHeight) return;
-    try {
-      const anchor = viewCenter;
-      const scale = restoreZoom ?? zoomScale;
-      if (scale <= 1) {
-        sessionStorage.removeItem(viewKey);
-        lastViewWrite = -Infinity;
-      } else if (anchor && (force || performance.now() - lastViewWrite >= 120)) {
-        sessionStorage.setItem(viewKey, JSON.stringify({ anchor, scale }));
-        lastViewWrite = performance.now();
+    const anchor = viewCenter;
+    const scale = restoreZoom ?? zoomScale;
+    if (scale <= 1) {
+      clearStoredView();
+      lastViewWrite = -Infinity;
+    } else if (anchor && (force || performance.now() - lastViewWrite >= 120)) {
+      const value = JSON.stringify({ anchor, scale });
+      // Görüntü veya oturum sırrı saklanmaz; yalnızca oran ve konum.
+      for (const name of ["sessionStorage", "localStorage"]) {
+        try { globalThis[name]?.setItem(viewKey, value); } catch {}
       }
-    } catch {}
+      lastViewWrite = performance.now();
+    }
   }
   function dimensions(w, h) {
     if (
@@ -165,18 +185,11 @@ export function bindSurface() {
     if (first) {
       viewEnabled = true;
       lastViewWrite = -Infinity;
-      try {
-        const view = JSON.parse(sessionStorage.getItem(viewKey));
-        if (
-          view &&
-          Number.isFinite(view.scale) && view.scale > 1 && view.scale <= MAX_ZOOM &&
-          [view.anchor?.x, view.anchor?.y].every(n => Number.isFinite(n) && n >= 0 && n <= 1)
-        ) {
-          viewCenter = view.anchor;
-          zoomScale = view.scale;
-          // Aynı sekmedeki sonraki yenilemeler için kaydı tüketme.
-        } else if (view) sessionStorage.removeItem(viewKey);
-      } catch {}
+      const view = readStoredView();
+      if (view) {
+        viewCenter = view.anchor;
+        zoomScale = view.scale;
+      }
     }
     if (zoomScale > 1) applyZoom(zoomScale, null, viewCenter);
   }
@@ -265,7 +278,7 @@ export function bindSurface() {
   function forgetView() {
     viewEnabled = false;
     viewCenter = null;
-    try { sessionStorage.removeItem(viewKey); } catch {}
+    clearStoredView();
   }
   function open(report, fail, hideMetrics) {
     const current=connect(report, fail, hideMetrics);
