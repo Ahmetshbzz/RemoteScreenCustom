@@ -28,6 +28,9 @@ def run():
         shutil.copy2(ROOT/"target/synthetic.packet",base/"synthetic.packet")
         alternate=ROOT/"target/synthetic-motion.packet"
         if alternate.exists():shutil.copy2(alternate,base/"synthetic-motion.packet")
+        if os.environ.get("RS_TEST_ONLY") == "hevc_rtc.cjs":
+            shutil.copy2(ROOT/"target/hevc-hardware.packet",base/"synthetic-hevc.packet")
+            if os.environ.get("RS_TEST_HEVC_REJECT") == "1": (base/"reject-hevc").touch()
         helper(base/"capture", """
 import json, os, struct, sys, threading, time
 from pathlib import Path
@@ -39,10 +42,17 @@ long_mode=(root/"long-mode").exists()
 latency_mode=(root/"latency-mode").exists()
 tap=threading.Event()
 color=0
+hevc_frame=bytearray((root/"synthetic-hevc.packet").read_bytes()) if (root/"synthetic-hevc.packet").exists() else None
+hevc_enabled=False
 print('event:{"permissionPending":true}',file=sys.stderr,flush=True)
 def control():
+    global hevc_enabled
     for line in sys.stdin:
-        if line.startswith("{"):
+        if line.strip()=="hevc":
+            hevc_enabled=hevc_frame is not None and not (root/"reject-hevc").exists()
+            if not hevc_enabled: print('event:{"codecUnavailable":"h265"}',file=sys.stderr,flush=True)
+        elif line.strip()=="avc": hevc_enabled=False
+        elif line.startswith("{"):
             v=json.loads(line)
             if latency_mode and v.get("kind")=="tap":tap.set()
             if v.get("text")=="fixture-permission-loss":
@@ -59,7 +69,7 @@ for i in range(15000 if long_mode else 1000):
     if tap.is_set():
         tap.clear()
         color=1-color
-    current=alt if (moving and i%2) or (latency_mode and color) else frame
+    current=hevc_frame if hevc_enabled else (alt if (moving and i%2) or (latency_mode and color) else frame)
     struct.pack_into(">I",current,16,int(elapsed*1000000))
     flags=struct.unpack_from(">I",current,12)[0]
     struct.pack_into(">I",current,12,(flags&~8) if moving else (flags|8))
@@ -115,10 +125,11 @@ while True:
                 else: raise RuntimeError("isolated server did not start")
                 scenarios=[("transport.cjs","chromium"),("desktop.cjs","webkit"),("desktop.cjs","chromium"),("microphone.cjs","webkit"),("speaker.cjs","chromium"),("speaker.cjs","webkit"),
                     ("network.cjs","chromium"),("network.cjs","webkit"),
-                    ("latency.cjs","chromium"),("rtc-long.cjs","chromium")]
+                    ("latency.cjs","chromium"),("rtc-long.cjs","chromium"),("hevc_rtc.cjs","chromium")]
                 only=os.environ.get("RS_TEST_ONLY")
                 for name,engine in scenarios:
                     if only and name!=only:continue
+                    if name=="hevc_rtc.cjs" and not only:continue
                     if name=="rtc-long.cjs" and not only and os.environ.get("RS_TEST_LONG")!="1":continue
                     if os.environ.get("RS_TEST_ENGINE") not in (None,engine):continue
                     env["ENGINE"]=engine

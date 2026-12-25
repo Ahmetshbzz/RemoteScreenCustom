@@ -1,0 +1,86 @@
+// Yalnız yalıtılmış loopback sunucu ve ayrı geçici Chrome profili.
+// Kişisel ekran, giriş ve mevcut tarayıcı oturumu kullanılmaz.
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const {spawn} = require("node:child_process");
+const assert = require("node:assert/strict");
+const port=Number(process.env.RS_TEST_PORT);
+assert(Number.isInteger(port)&&port>1024&&port<65536);
+const password=fs.readFileSync(0,"utf8").trim();
+assert(/^[a-f0-9]{40}$/.test(password));
+const reject=process.env.RS_TEST_HEVC_REJECT==="1";
+const profile=fs.mkdtempSync(path.join(os.tmpdir(),"rs-hevc-chrome-"));
+const chrome=spawn(process.env.CHROMIUM_PATH||"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",[
+  "--headless","--disable-background-networking","--no-first-run","--no-default-browser-check",
+  "--autoplay-policy=no-user-gesture-required","--remote-debugging-port=0","--user-data-dir="+profile,
+  "about:blank",
+],{stdio:"ignore"});
+const delay=t=>new Promise(r=>setTimeout(r,t));
+async function waitFor(fn,timeout=30000) {
+  const end=Date.now()+timeout;
+  do { try {const value=await fn();if(value)return value;}catch{} await delay(100); }while(Date.now()<end);
+  throw Error("Isolated browser condition timed out");
+}
+let ws;
+(async()=>{
+  try {
+    const debugPort=await waitFor(()=>Number(fs.readFileSync(path.join(profile,"DevToolsActivePort"),"utf8").split("\n")[0]),15000);
+    const target=await waitFor(async()=> (await (await fetch("http://127.0.0.1:"+debugPort+"/json/list")).json()).find(x=>x.type==="page"),10000);
+    ws=new WebSocket(target.webSocketDebuggerUrl);
+    await new Promise((resolve,reject)=>{ws.addEventListener("open",resolve,{once:true});ws.addEventListener("error",reject,{once:true});});
+    let id=0;
+    const pending=new Map();
+    ws.addEventListener("message",e=>{
+      const message=JSON.parse(e.data);
+      const item=pending.get(message.id); if(!item)return;
+      pending.delete(message.id); message.error?item.reject(Error(message.error.message)):item.resolve(message.result);
+    });
+    const call=(method,params={})=>new Promise((resolve,reject)=>{
+      const next=++id; pending.set(next,{resolve,reject});ws.send(JSON.stringify({id:next,method,params}));
+    });
+    const evaluate=async(expression)=>{
+      const result=await call("Runtime.evaluate",{expression,awaitPromise:true,returnByValue:true});
+      if(result.exceptionDetails)throw Error("Browser evaluation failed");
+      return result.result?.value;
+    };
+    await call("Page.enable");
+    await call("Page.addScriptToEvaluateOnNewDocument",{source:`
+      window.fixturePeers=[];
+      const Native=window.RTCPeerConnection;
+      window.RTCPeerConnection=class extends Native {constructor(...args){super(...args);window.fixturePeers.push(this);}};
+      localStorage.setItem("rs-audio-speaker","off");
+    `});
+    await call("Page.navigate",{url:"http://127.0.0.1:"+port+"/"});
+    await waitFor(()=>evaluate("Boolean(document.querySelector('#password'))"),10000);
+    await evaluate(`document.querySelector("#password").value=${JSON.stringify(password)};document.querySelector("form").requestSubmit();true`);
+    const status=async()=>evaluate(`(async()=>{
+      const player=document.querySelector("#player");
+      const peer=window.fixturePeers.at(-1);
+      const report=peer&&await peer.getStats();
+      const inbound=report&&Array.from(report.values()).find(s=>s.type==="inbound-rtp"&&(s.kind==="video"||s.mediaType==="video"));
+      return {connections:window.fixturePeers.length,status:document.querySelector("#status")?.textContent,
+        label:document.querySelector("#metrics .subtitle")?.textContent,width:player?.videoWidth,height:player?.videoHeight,
+        mime:inbound&&report.get(inbound.codecId)?.mimeType,decoded:inbound?.framesDecoded??0};
+    })()`);
+    const wanted=reject?"video/h264":"video/h265";
+    let last;
+    let seen;
+    try {
+      seen=await waitFor(async()=>{
+        last=await status();
+        return last?.mime?.toLowerCase()===wanted&&last.decoded>0&&last.width>0&&last.status?.startsWith("RTC")&&
+          last.label?.includes(reject?"H.264":"H.265")&&last;
+      },40000);
+    } catch (e) { console.error("Last isolated state",last); throw e; }
+    assert.equal(seen.connections,reject?2:1,JSON.stringify(seen));
+    assert.equal(seen.width,reject?1280:1920);
+    assert.equal(seen.height,reject?800:1200);
+    console.log("PASS actual Chrome codec and decode",JSON.stringify(seen));
+  } finally {
+    ws?.close();
+    if(chrome.exitCode===null){chrome.kill("SIGTERM");await Promise.race([new Promise(r=>chrome.once("exit",r)),delay(1500)]);}
+    // Yalnız bu testin oluşturduğu profil kaldırılır.
+    fs.rmSync(profile,{recursive:true,force:true,maxRetries:3});
+  }
+})().catch(err=>{console.error(err.message);process.exitCode=1;});
