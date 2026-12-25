@@ -1,0 +1,58 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { AdaptiveQuality, RelativeDelay, nominalMbps, positiveDelta } from "../adaptive.js";
+const good={fresh:true,rtt:65,fps:60,sourceFps:60,idle:false,lossRatio:0,lost:0,drops:0};
+function feed(q,s,n,start=0) {
+  const commands=[];
+  for(let i=1;i<=n;i++){const c=q.observe(s,start+i*1000);if(c)commands.push(c);}
+  return commands;
+}
+test("stable high-latency cellular link does not continuously reduce quality",()=>{
+  const q=new AdaptiveQuality();
+  assert.deepEqual(feed(q,{...good,rtt:260},40),[]);
+  assert.equal(q.level,5);assert.equal(q.budget,100);
+});
+test("queue growth, actual losses and relative RTT reduce bandwidth before resolution",()=>{
+  const q=new AdaptiveQuality();q.observe(good,0);
+  const c=feed(q,{...good,rtt:320,queueMs:340,lost:20,lossRatio:.08},18);
+  assert.equal(c[0].budget,85);
+  assert(c.some(x=>x.level===4));
+  let level=5,budget=100;
+  for(const cmd of c){
+    const old=nominalMbps[level]*budget;
+    level=cmd.level??level;budget=cmd.budget??budget;
+    assert(nominalMbps[level]*budget<=old+1e-8);
+  }
+});
+test("healthy 4 FPS screen slowly restores budget/quality; paused or stale samples do not",()=>{
+  const q=new AdaptiveQuality();q.level=3;q.budget=55;
+  assert.deepEqual(feed(q,{...good,fresh:false},20),[]);
+  assert.deepEqual(feed(q,{...good,fps:0,idle:true},20,20000),[]);
+  const events=feed(q,{...good,idle:true,fps:4,sourceFps:4},100,40000);
+  assert(events.some(x=>x.budget===65));
+  assert(events.some(x=>x.level===4));
+  assert(q.level>=4);
+});
+test("relative arrival lag ignores clock offset, measures FIFO backlog and resets on resume",()=>{
+  const d=new RelativeDelay();
+  assert.equal(d.observe(200000,12345),0);
+  assert.equal(d.observe(200020,12365),0);
+  assert.equal(d.observe(200420,12465),300);
+  d.reset();
+  assert.equal(d.observe(400000,13000),0);
+  assert.equal(positiveDelta(1,100),undefined);
+  assert.equal(positiveDelta(105,100),5);
+});
+test("persistent high but stable changed route relearns its RTT floor",()=>{
+  const q=new AdaptiveQuality();q.observe(good,0);
+  feed(q,{...good,rtt:350},20);
+  assert.equal(q.bad,0);
+  feed(q,{...good,rtt:350},60,20000);
+  assert.equal(q.level,5);assert.equal(q.budget,100);
+});
+
+test("normal idle RTC frame dwell is not network congestion",()=>{
+  const q=new AdaptiveQuality();
+  assert.deepEqual(feed(q,{...good,idle:true,sourceFps:4,fps:4,jitterMs:250},15),[]);
+  assert(feed(q,{...good,idle:true,sourceFps:4,fps:4,jitterMs:600},6,15000).some(c=>c.budget<100));
+});

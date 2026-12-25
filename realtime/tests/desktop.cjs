@@ -16,6 +16,12 @@ const engine = process.env.ENGINE === "chromium" ? chromium : webkit;
     page.on("pageerror", (e) => errors.push(e.message));
     await page.addInitScript(() => {
       window.RTCPeerConnection = undefined;
+      window.decoderHints=[];
+      const configure=window.VideoDecoder.prototype.configure;
+      window.VideoDecoder.prototype.configure=function(config){
+        decoderHints.push(config.hardwareAcceleration??"default");
+        return configure.call(this,config);
+      };
       localStorage.setItem("rs-audio-speaker", "off");
       const send = WebSocket.prototype.send;
       window.commands = [];
@@ -30,12 +36,15 @@ const engine = process.env.ENGINE === "chromium" ? chromium : webkit;
         return send.call(this, data);
       };
     });
-    await page.goto("http://127.0.0.1:8896/");
+    await page.goto(`http://127.0.0.1:${process.env.RS_TEST_PORT || 8896}/`);
     await page.fill("#password", password);
     await page.locator("form").evaluate((el) => el.requestSubmit());
     await page.waitForFunction(
       () => document.querySelector("#frameWait")?.hidden,
     );
+    const hints=await page.evaluate(()=>decoderHints);
+    assert(hints.includes("prefer-hardware"),"actual Decoder.configure must request hardware preference");
+    console.log("DECODER",engine.name(),"real configure hints",hints.join(","));
     const screen = page.locator("#screen");
     const r = await screen.boundingBox();
     const x = r.x + r.width / 2,

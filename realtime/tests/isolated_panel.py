@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+"""Real Rust and browser integration against synthetic AVC / PCM and mock input."""
+import hashlib
+import os
+from pathlib import Path
+import secrets
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+
+ROOT = Path(__file__).resolve().parents[2]
+
+def helper(path, code):
+    path.write_text(f"#!{sys.executable}\n" + code)
+    path.chmod(0o700)
+
+def run():
+    with tempfile.TemporaryDirectory(prefix="remote-screen-isolated-") as tmp:
+        base=Path(tmp)
+        (base/"bin").mkdir()
+        binary=Path(os.environ.get("RS_TEST_BINARY",str(ROOT/"target/release/remote-screen")))
+        shutil.copy2(binary, base/"bin/remote-screen")
+        # No captured pixels: this file is built from SyntheticFrame.swift.
+        shutil.copy2(ROOT/"target/synthetic.packet",base/"synthetic.packet")
+        alternate=ROOT/"target/synthetic-motion.packet"
+        if alternate.exists():shutil.copy2(alternate,base/"synthetic-motion.packet")
+        helper(base/"capture", """
+import json, os, struct, sys, threading, time
+from pathlib import Path
+root=Path(__file__).parent
+frame=bytearray((root/"synthetic.packet").read_bytes())
+alt_path=root/"synthetic-motion.packet"
+alt=bytearray(alt_path.read_bytes()) if alt_path.exists() else frame
+long_mode=(root/"long-mode").exists()
+latency_mode=(root/"latency-mode").exists()
+tap=threading.Event()
+color=0
+print('event:{"permissionPending":true}',file=sys.stderr,flush=True)
+def control():
+    for line in sys.stdin:
+        if line.startswith("{"):
+            v=json.loads(line)
+            if latency_mode and v.get("kind")=="tap":tap.set()
+            if v.get("text")=="fixture-permission-loss":
+                os._exit(2)
+            if v.get("text")=="fixture-reject":
+                print('event:{"inputRejected":true}',file=sys.stderr,flush=True)
+    os._exit(0)
+threading.Thread(target=control,daemon=True).start()
+start=time.monotonic()
+next_at=start
+for i in range(15000 if long_mode else 1000):
+    elapsed=time.monotonic()-start
+    moving=long_mode and 20<=elapsed%30<25
+    if tap.is_set():
+        tap.clear()
+        color=1-color
+    current=alt if (moving and i%2) or (latency_mode and color) else frame
+    struct.pack_into(">I",current,16,int(elapsed*1000000))
+    flags=struct.unpack_from(">I",current,12)[0]
+    struct.pack_into(">I",current,12,(flags&~8) if moving else (flags|8))
+    try:
+        sys.stdout.buffer.write(current)
+        sys.stdout.buffer.flush()
+    except BrokenPipeError:
+        break
+    next_at+=1/60 if moving else .25
+    wait=max(0,next_at-time.monotonic())
+    if latency_mode:
+        if tap.wait(wait):next_at=time.monotonic()
+    else: time.sleep(wait)
+""")
+        helper(base/"speaker", """
+import sys,time
+try:
+    sys.stdout.buffer.write(b"\\x01");sys.stdout.buffer.flush()
+    for data,count in [(bytes([1])*1920,5),(bytes(1920),30),(bytes([2])*1920,5),(bytes(1920),30),(bytes([3])*1920,25),(bytes(1920),60),(bytes([4])*1920,25),
+                       (bytes(1920),60),(bytes([5])*1920,25),(bytes(1920),60),
+                       (bytes([6])*1920,25),(bytes(1920),300)]:
+        for i in range(count):
+            sys.stdout.buffer.write(data);sys.stdout.buffer.flush();time.sleep(.02)
+except BrokenPipeError:
+    pass
+""")
+        helper(base/"receiver", """
+import sys
+from pathlib import Path
+sys.stdout.buffer.write(b"\\x01");sys.stdout.buffer.flush()
+while True:
+    data=sys.stdin.buffer.read(960)
+    if not data:break
+    Path(__file__).with_name("mic-check").write_text(str(len(data))+":"+str(data[0]))
+""")
+        password=secrets.token_hex(20)
+        salt=secrets.token_bytes(32)
+        auth=base/"auth.secret"
+        auth.write_bytes(salt+hashlib.pbkdf2_hmac("sha256",password.encode(),salt,300000))
+        auth.chmod(0o600)
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1",0)); port=sock.getsockname()[1]
+        env={**os.environ,"RS_TEST_PORT":str(port)}
+        server_env={"PATH":os.environ["PATH"],"RS_PORT":str(port),"RS_AUTH_FILE":str(auth)}
+        with (base/"server.log").open("w") as log:
+            server=subprocess.Popen([str(base/"bin/remote-screen")],env=server_env,stdout=log,stderr=log)
+            try:
+                for _ in range(100):
+                    try:
+                        urllib.request.urlopen(f"http://127.0.0.1:{port}/",timeout=.5).close()
+                        break
+                    except OSError: time.sleep(.1)
+                else: raise RuntimeError("isolated server did not start")
+                scenarios=[("transport.cjs","chromium"),("desktop.cjs","webkit"),("desktop.cjs","chromium"),("microphone.cjs","webkit"),("speaker.cjs","chromium"),("speaker.cjs","webkit"),
+                    ("network.cjs","chromium"),("network.cjs","webkit"),
+                    ("latency.cjs","chromium"),("rtc-long.cjs","chromium")]
+                only=os.environ.get("RS_TEST_ONLY")
+                for name,engine in scenarios:
+                    if only and name!=only:continue
+                    if name=="rtc-long.cjs" and not only and os.environ.get("RS_TEST_LONG")!="1":continue
+                    if os.environ.get("RS_TEST_ENGINE") not in (None,engine):continue
+                    env["ENGINE"]=engine
+                    if name in ("rtc-long.cjs","latency.cjs"):
+                        if not (base/"synthetic-motion.packet").exists():
+                            raise RuntimeError("build the alternate synthetic frame first")
+                        (base/("latency-mode" if name=="rtc-long.cjs" else "long-mode")).unlink(missing_ok=True)
+                        (base/("long-mode" if name=="rtc-long.cjs" else "latency-mode")).touch()
+                    else:
+                        (base/"latency-mode").unlink(missing_ok=True)
+                        (base/"long-mode").unlink(missing_ok=True)
+                    subprocess.run(["node",str(ROOT/"realtime/tests"/name)],input=password+"\n",text=True,check=True,env=env,timeout=260 if name=="rtc-long.cjs" else 85)
+                    if name=="transport.cjs":
+                        assert (base/"mic-check").read_text()=="960:17"
+                print("PASS selected isolated panel scenarios")
+            finally:
+                server.terminate()
+                try:server.wait(5)
+                except subprocess.TimeoutExpired:server.kill();server.wait()
+
+if __name__=="__main__":
+    run()

@@ -333,6 +333,7 @@ function App() {
     return () => clearTimeout(retry);
   }, []);
   function end(error = "") {
+    surface.current?.forgetView?.();
     setConnected(false);
     setMetrics(false);
     report(null);

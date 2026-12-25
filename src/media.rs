@@ -244,14 +244,20 @@ async fn rtc(
                     let timestamp = clock.stamp(f.pts);
                     let fragments = payloader.payload(1180, &f.data.slice(20..))?;
                     let count = fragments.len();
-                    for (index, payload) in fragments.into_iter().enumerate() {
-                        let header = Header {
-                            version: 2, marker: index + 1 == count, sequence_number: sequence,
-                            timestamp, ..Default::default()
-                        };
-                        track.write_rtp(&Packet {header, payload}).await?;
-                        sequence = sequence.wrapping_add(1);
-                    }
+                    // A saturated/failed RTC write must not hold an old frame
+                    // indefinitely. Abort this peer and let the existing WS
+                    // fallback request a fresh sync frame.
+                    timeout(Duration::from_millis(350), async {
+                        for (index, payload) in fragments.into_iter().enumerate() {
+                            let header = Header {
+                                version: 2, marker: index + 1 == count, sequence_number: sequence,
+                                timestamp, ..Default::default()
+                            };
+                            track.write_rtp(&Packet {header, payload}).await?;
+                            sequence = sequence.wrapping_add(1);
+                        }
+                        Ok::<(), anyhow::Error>(())
+                    }).await??;
                 }
             }
         }
@@ -281,6 +287,83 @@ impl Drop for Helper {
         }
     }
 }
+fn valid_input(v: &Value) -> bool {
+    let point = || {
+        ["x", "y"].iter().all(|key| {
+            v[*key]
+                .as_f64()
+                .is_some_and(|n| n.is_finite() && (0.0..=1.0).contains(&n))
+        })
+    };
+    let bounded =
+        |key: &str, min: i64, max: i64| v[key].as_i64().is_some_and(|n| (min..=max).contains(&n));
+    let text = || {
+        v["text"]
+            .as_str()
+            .is_some_and(|s| s.encode_utf16().count() <= 512)
+    };
+    match v["kind"].as_str() {
+        Some("move" | "tap" | "right" | "dragStart" | "dragMove" | "dragEnd") => point(),
+        Some("scroll") => {
+            point()
+                && bounded("dy", -720, 720)
+                && (v.get("dx").is_none() || bounded("dx", -720, 720))
+        }
+        Some("dragHold") => true,
+        Some("text") => text(),
+        Some("edit") => text() && bounded("move", -512, 512) && bounded("erase", 0, 512),
+        Some("key") => {
+            matches!(
+                v["key"].as_str(),
+                Some(
+                    "Backspace"
+                        | "Enter"
+                        | "Escape"
+                        | "Tab"
+                        | "ArrowLeft"
+                        | "ArrowRight"
+                        | "ArrowDown"
+                        | "ArrowUp"
+                        | "Delete"
+                        | "Space"
+                        | "Home"
+                        | "End"
+                        | "PageUp"
+                        | "PageDown"
+                )
+            ) && v.get("shift").is_none_or(|value| value.is_boolean())
+        }
+        Some("shortcut") => matches!(
+            v["key"].as_str(),
+            Some(
+                "copy"
+                    | "paste"
+                    | "cut"
+                    | "redo"
+                    | "save"
+                    | "find"
+                    | "bold"
+                    | "italic"
+                    | "underline"
+                    | "selectAll"
+                    | "undo"
+                    | "back"
+                    | "forward"
+                    | "left"
+                    | "right"
+                    | "mission"
+                    | "windows"
+            )
+        ),
+        _ => false,
+    }
+}
+async fn reject_input(ws: &mut WebSocket) -> Result<()> {
+    send(ws, json!({"inputRejected":true})).await
+}
+const PERMISSION_ERROR: &str =
+    "Mac ekran kaydı veya erişilebilirlik izni eksik. İzinleri kontrol edip paneli yeniden aç.";
+
 pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Result<()> {
     use std::process::Stdio;
     let path = std::env::current_exe()?
@@ -300,7 +383,7 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
     let mut input = child.stdin.take().unwrap();
     let paused = std::sync::atomic::AtomicBool::new(false);
     let reader = read_frames(child.stdout.take().unwrap(), s, &paused);
-    let _helper = Helper(Some(child));
+    let mut helper_guard = Helper(Some(child));
     let (commands, mut direct) = mpsc::channel::<Bytes>(16);
     let mut drag: Option<Instant> = None;
     tokio::pin!(reader);
@@ -320,18 +403,34 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
     loop {
         let v = tokio::select! {
             Ok(Some(line)) = events.next_line() => {
-                if let Some(payload)=line.strip_prefix("event:")
-                    && !paused.load(std::sync::atomic::Ordering::Relaxed)
-                    && let Ok(value)=serde_json::from_str::<Value>(payload)
-                    && (value["fields"].is_array() || value["fieldTap"].is_number() || value["clipboard"].is_i64() || value["dictation"].is_boolean()) {
-                    send(&mut ws,value).await?;
+                if let Some(payload) = line.strip_prefix("event:")
+                    && let Ok(value) = serde_json::from_str::<Value>(payload)
+                {
+                    if value["permissionLost"] == true {
+                        send(&mut ws, json!({"error":PERMISSION_ERROR})).await?;
+                        break;
+                    }
+                    if value["permissionPending"] == true {
+                        send(&mut ws, json!({"permissionPending":true})).await?;
+                    } else if value["inputRejected"] == true {
+                        reject_input(&mut ws).await?;
+                    } else if !paused.load(std::sync::atomic::Ordering::Relaxed)
+                        && (value["fields"].is_array() || value["fieldTap"].is_number() || value["clipboard"].is_i64() || value["dictation"].is_boolean()) {
+                        send(&mut ws,value).await?;
+                    }
                 }
                 continue
             }
             _ = &mut reader => {
-                // A helper exit is recoverable: the phone reconnects and a new
-                // capture starts. Do not end the login session for a restart,
-                // a display that was not ready yet, or a one-off capture stop.
+                // Capture EOF and stderr are independent pipes. If the
+                // process has exited because of permissions, preserve the
+                // reason even when EOF wins the select race.
+                if let Some(process) = helper_guard.0.as_mut()
+                    && let Ok(Ok(status)) = timeout(Duration::from_secs(1), process.wait()).await
+                    && status.code() == Some(2)
+                {
+                    send(&mut ws, json!({"error":PERMISSION_ERROR})).await?;
+                }
                 break
             }
             _ = timer.tick() => {
@@ -355,14 +454,15 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
             }
             Some(message) = direct.recv() => {
                 if stream.is_empty(){continue}
-                let v:Value=serde_json::from_slice(&message)?;
-                ensure!(v["kind"].is_string() && v.get("level").is_none() && v.get("idr").is_none());
-                v
+                let v:Value=serde_json::from_slice(&message).unwrap_or(Value::Null);
+                if ["level","idr","hevc","budget","offer","suspend","fallback","ping"].iter().any(|key| v.get(*key).is_some()) {
+                    Value::Null
+                } else {v}
             }
             message = ws.recv() => {
                 let Some(Ok(Message::Text(text))) = message else {break};
                 ensure!(s.valid());
-                let v: Value = serde_json::from_str(&text)?;
+                let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
                 if v["offer"].is_object() {
                     if !offered && !websocket_only {
                         offered=true;
@@ -437,7 +537,10 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
             last_level = Instant::now();
             level.to_string()
         } else {
-            ensure!(v["kind"].is_string());
+            if !valid_input(&v) {
+                reject_input(&mut ws).await?;
+                continue;
+            }
             match v["kind"].as_str() {
                 // Refresh a held press without sending fake motion to macOS.
                 // An expired or suspended drag can never be revived this way.
@@ -479,8 +582,13 @@ impl SpeakerStream {
             self.silent_frames = 0;
         } else {
             self.silent_frames += 1;
-            if self.silent_frames == 510 {
-                self.silent_frames = 10;
+            // 200 ms sessizlikten sonra iPhone tamponunu boşaltıp
+            // hoparlörün ses bağlamını uyutabilir. 10 sn'de bir keepalive.
+            if self.silent_frames == 11 {
+                return Some(Message::Text("quiet".into()));
+            }
+            if self.silent_frames == 511 {
+                self.silent_frames = 11;
                 return Some(Message::Text("quiet".into()));
             }
             if self.silent_frames > 10 {
@@ -581,6 +689,32 @@ pub async fn microphone(mut ws: WebSocket, s: &Session) -> Result<()> {
 mod tests {
     use super::*;
     #[test]
+    fn rejects_invalid_actions_without_touching_drag_state() {
+        for v in [
+            Value::Null,
+            json!({}),
+            json!({"kind":"tap","x":2,"y":0}),
+            json!({"kind":"dragEnd","x":0.5}),
+            json!({"kind":"scroll","x":0.5,"y":0.5,"dy":721}),
+            json!({"kind":"key","key":"unknown"}),
+            json!({"kind":"shortcut","key":"unknown"}),
+            json!({"kind":"text","text":"😀".repeat(257)}),
+        ] {
+            assert!(!valid_input(&v));
+        }
+        for v in [
+            json!({"kind":"dragStart","x":0.5,"y":0.5}),
+            json!({"kind":"dragEnd","x":0.5,"y":0.5}),
+            json!({"kind":"move","x":0,"y":1}),
+            json!({"kind":"key","key":"Home","shift":true}),
+            json!({"kind":"shortcut","key":"redo"}),
+            json!({"kind":"scroll","x":0.5,"y":0.5,"dx":720,"dy":-719}),
+            json!({"kind":"text","text":"😀".repeat(256)}),
+        ] {
+            assert!(valid_input(&v));
+        }
+    }
+    #[test]
     fn silence_keeps_socket_alive_and_preserves_first_sample() {
         let mut stream = SpeakerStream::default();
         let mut audio = [0; 1920];
@@ -594,7 +728,7 @@ mod tests {
                 _ => panic!("unexpected audio message"),
             }
         }
-        assert_eq!((binary, keepalive), (10, 5));
+        assert_eq!((binary, keepalive), (10, 6));
         audio[1918] = 1;
         assert_eq!(
             stream.packet(&audio),
@@ -606,6 +740,10 @@ mod tests {
                 Some(Message::Binary(_))
             ));
         }
+        assert_eq!(
+            stream.packet(&[0; 1920]),
+            Some(Message::Text("quiet".into()))
+        );
         assert_eq!(stream.packet(&[0; 1920]), None);
     }
 
