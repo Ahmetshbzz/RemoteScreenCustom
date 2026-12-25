@@ -8,7 +8,10 @@ import Foundation
     let input = Input(permissions: { permitted })
     for line in [
       "{", "[]", "{}", "{\"action\":\"input\",\"kind\":\"key\",\"key\":\"invalid\"}",
-      "{\"action\":\"input\",\"kind\":\"dragEnd\",\"x\":2,\"y\":0}"
+      "{\"action\":\"input\",\"kind\":\"dragEnd\",\"x\":2,\"y\":0}",
+      "{\"action\":\"input\",\"kind\":\"dragMove\",\"x\":0.5,\"y\":0.5,\"latencyProbe\":1}",
+      "{\"action\":\"input\",\"kind\":\"tap\",\"x\":0.5,\"y\":0.5,\"latencyProbe\":true}",
+      "{\"action\":\"input\",\"kind\":\"tap\",\"x\":0.5,\"y\":0.5,\"latencyProbe\":-1}"
     ] {
       precondition(input.receive(line) == .rejected)
     }

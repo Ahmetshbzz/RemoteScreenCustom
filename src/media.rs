@@ -33,6 +33,70 @@ pub struct Frame {
     data: Bytes,
     key: bool,
     pts: u32,
+    read_at: Instant,
+}
+struct ControlPacket { data: Bytes, received_at: Instant }
+fn elapsed_ms(later:Instant, earlier:Instant)->f64 { later.saturating_duration_since(earlier).as_secs_f64()*1000.0 }
+struct TraceFrame { rtp:u32, pts:u32, input_to_read:f64, read_to_rtp:f64, write:f64, capture_age:f64, encode:f64, skipped:u32 }
+struct ProbeState { id:u64, started:Instant, route:&'static str, queue:f64, pipe:f64, native:u8, native_events:Vec<Value>, frames:std::collections::VecDeque<TraceFrame>, reported:bool }
+#[derive(Default)]
+struct LatencyTrace { enabled:std::sync::atomic::AtomicBool, state:Mutex<Option<ProbeState>> }
+impl LatencyTrace {
+    fn begin(&self,id:u64,arrived:Instant,route:&'static str)->bool {
+        let mut state=self.state.lock().unwrap();
+        if state.as_ref().is_some_and(|s|s.started.elapsed()<Duration::from_millis(250)){return false;}
+        let now=Instant::now();
+        *state=Some(ProbeState{id,started:arrived,route,queue:elapsed_ms(now,arrived),pipe:0.0,native:0,native_events:Vec::with_capacity(5),frames:std::collections::VecDeque::with_capacity(128),reported:false});
+        self.enabled.store(true,std::sync::atomic::Ordering::Relaxed);true
+    }
+    fn clear(&self) { self.enabled.store(false,std::sync::atomic::Ordering::Relaxed);*self.state.lock().unwrap()=None; }
+    fn expire(&self){let mut lock=self.state.lock().unwrap();if lock.as_ref().is_some_and(|s|s.started.elapsed()>Duration::from_secs(4)){*lock=None;self.enabled.store(false,std::sync::atomic::Ordering::Relaxed);}}
+    fn pipe_written(&self,id:u64,started:Instant){
+        if let Some(s)=self.state.lock().unwrap().as_mut().filter(|s|s.id==id){s.pipe=elapsed_ms(Instant::now(),started);}
+    }
+    fn frame(&self,f:&Frame,rtp:u32,write_started:Instant,skipped:u64){
+        if !self.enabled.load(std::sync::atomic::Ordering::Relaxed){return;}
+        let mut lock=self.state.lock().unwrap();let Some(s)=lock.as_mut() else {return;};
+        if s.started.elapsed()>Duration::from_millis(2500)||s.reported{self.enabled.store(false,std::sync::atomic::Ordering::Relaxed);return;}
+        if f.read_at<s.started{return;}
+        if s.frames.len()==128{s.frames.pop_front();}
+        s.frames.push_back(TraceFrame{rtp,pts:f.pts,input_to_read:elapsed_ms(f.read_at,s.started),read_to_rtp:elapsed_ms(write_started,f.read_at),write:elapsed_ms(Instant::now(),write_started),capture_age:word(&f.data,0) as f64/1000.,encode:word(&f.data,4) as f64/1000.,skipped:skipped.min(u32::MAX as u64) as u32});
+    }
+    fn native_event(&self,value:&Value)->Option<Value>{
+        let id=value["id"].as_u64()?;
+        let stage=value["stage"].as_str()?;
+        let bit=match stage{"posted"=>1,"capture"=>2,"submitted"=>4,"encoded"=>8,"timeout"=>16,_=>return None};
+        let duration=|name:&str|value[name].as_f64().filter(|v|v.is_finite()&&(0.0..=2000.0).contains(v));
+        let elapsed=duration("elapsedMs")?;
+        let mut state=self.state.lock().unwrap();let s=state.as_mut().filter(|s|s.id==id&&s.started.elapsed()<=Duration::from_secs(4))?;
+        if s.native&bit !=0{return None;}s.native|=bit;
+        let mut response=json!({"id":id,"stage":stage,"elapsedMs":elapsed});
+        if stage=="capture"{
+            for field in ["sourceMs","callbackMs","workStartMs","motionMs"] {
+                if let Some(v)=duration(field){response[field]=json!(v);}
+            }
+        }
+        if stage=="encoded" {
+            if let Some(v)=value["pts"].as_u64().filter(|v|*v<=u32::MAX as u64){response["pts"]=json!(v);}
+            if let Some(v)=duration("writtenMs"){response["writtenMs"]=json!(v);}
+        }
+        let event=json!({"latencyTrace":response});
+        // Ölçüm sürerken teşhis paketleri kontrol/yakalama döngüsünü bloke etmesin.
+        if s.reported {Some(event)} else {s.native_events.push(event);None}
+    }
+    fn report(&self,value:&Value)->Option<Vec<Value>>{
+        let fields=value.as_object()?;
+        if fields.is_empty()||fields.len()>2||fields.keys().any(|k|k!="id"&&k!="rtpTimestamp"){return None;}
+        let id=value["id"].as_u64().filter(|v|(1..=2_147_483_647).contains(v))?;
+        let rtp=if value.get("rtpTimestamp").is_some(){Some(value["rtpTimestamp"].as_u64().filter(|v|*v<=u32::MAX as u64)? as u32)}else{None};
+        let mut state=self.state.lock().unwrap();let s=state.as_mut().filter(|s|s.id==id&&s.started.elapsed()<=Duration::from_secs(4)&&!s.reported)?;
+        s.reported=true;self.enabled.store(false,std::sync::atomic::Ordering::Relaxed);
+        let mut response=json!({"id":id,"route":s.route,"inputQueueMs":s.queue,"pipeWriteMs":s.pipe});
+        if let Some(f)=rtp.and_then(|ts|s.frames.iter().find(|f|f.rtp==ts)) {
+            response["frame"]=json!({"rtpTimestamp":f.rtp,"pts":f.pts,"inputToReadMs":f.input_to_read,"readToRtpMs":f.read_to_rtp,"rtpWriteMs":f.write,"captureAgeMs":f.capture_age,"encodeMs":f.encode,"skipped":f.skipped});
+        }
+        s.frames.clear();let mut replies=vec![json!({"latencyReport":response})];replies.append(&mut s.native_events);Some(replies)
+    }
 }
 fn word(data: &[u8], offset: usize) -> u32 {
     u32::from_be_bytes(data[offset..offset + 4].try_into().unwrap())
@@ -59,6 +123,7 @@ async fn read_frames(
             data: data.into(),
             key,
             pts,
+            read_at:Instant::now(),
         }));
     }
     Ok(())
@@ -321,7 +386,8 @@ async fn rtc(
     ice: Vec<RTCIceServer>,
     mut frames: watch::Receiver<Option<Frame>>,
     tx: mpsc::Sender<Value>,
-    commands: mpsc::Sender<Bytes>,
+    commands: mpsc::Sender<ControlPacket>,
+    latency:Arc<LatencyTrace>,
 ) -> Result<()> {
     let remote: RTCSessionDescription = serde_json::from_value(offer)?;
     let codec = select_rtc_codec(&remote, prefer_hevc && cfg!(target_os = "macos"));
@@ -373,7 +439,7 @@ async fn rtc(
                             }
                             return;
                         }
-                        let _ = commands.send(msg.data).await;
+                        let _ = commands.send(ControlPacket{data:msg.data,received_at:Instant::now()}).await;
                     }
                 })
             }));
@@ -434,6 +500,7 @@ async fn rtc(
                     let fragments = if codec.is_hevc() { hevc_payloads(&annex_b, 1180)? }
                         else { payloader.payload(1180, &annex_b)? };
                     let count = fragments.len();
+                    let write_started=Instant::now();
                     // A saturated/failed RTC write must not hold an old frame
                     // indefinitely. Abort this peer and let the existing WS
                     // fallback request a fresh sync frame.
@@ -448,6 +515,7 @@ async fn rtc(
                         }
                         Ok::<(), anyhow::Error>(())
                     }).await??;
+                    latency.frame(&f,timestamp,write_started,c.skipped);
                 }
             }
         }
@@ -496,6 +564,7 @@ fn valid_input(v: &Value) -> bool {
             .as_str()
             .is_some_and(|s| s.encode_utf16().count() <= 512)
     };
+    if v.get("latencyProbe").is_some() && (v["kind"]!="tap" || !bounded("latencyProbe",1,2_147_483_647)){return false;}
     match v["kind"].as_str() {
         Some("move" | "right" | "dragStart" | "dragMove" | "dragEnd") => point(),
         Some("tap") => point() && (v.get("tapID").is_none() || bounded("tapID", 1, 2_147_483_647)),
@@ -584,7 +653,8 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
     let paused = std::sync::atomic::AtomicBool::new(false);
     let reader = read_frames(child.stdout.take().unwrap(), s, &paused);
     let mut helper_guard = Helper(Some(child));
-    let (commands, mut direct) = mpsc::channel::<Bytes>(16);
+    let (commands, mut direct) = mpsc::channel::<ControlPacket>(16);
+    let latency=Arc::new(LatencyTrace::default());
     let mut drag: Option<Instant> = None;
     tokio::pin!(reader);
     let (tx, mut rx) = mpsc::channel::<Value>(8);
@@ -595,7 +665,7 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
     let mut websocket_only = false;
     let mut hevc_requested = false;
     let mut rtc_hevc_active = false;
-    send(&mut ws, json!({"ice":ice,"idleFpsSupported":cfg!(target_os = "macos"),"fieldProbeSupported":cfg!(target_os = "macos"),"inputFenceSupported":true})).await?;
+    send(&mut ws, json!({"ice":ice,"idleFpsSupported":cfg!(target_os = "macos"),"fieldProbeSupported":cfg!(target_os = "macos"),"inputFenceSupported":true,"latencyTraceSupported":cfg!(target_os = "macos")})).await?;
     let mut window = Instant::now();
     let mut count = 0;
     let mut last_level = Instant::now() - Duration::from_secs(5);
@@ -608,11 +678,17 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
     let mut heartbeat = Instant::now();
     let mut timer = tokio::time::interval(Duration::from_millis(250));
     loop {
+        let mut arrival=Instant::now();
+        let mut input_route="ws";
         let v = tokio::select! {
             Ok(Some(line)) = events.next_line() => {
                 if let Some(payload) = line.strip_prefix("event:")
                     && let Ok(value) = serde_json::from_str::<Value>(payload)
                 {
+                    if let Some(native)=value.get("latencyTrace") {
+                        if let Some(message)=latency.native_event(native){send(&mut ws,message).await?;}
+                        continue;
+                    }
                     if value["permissionLost"] == true {
                         send(&mut ws, json!({"error":PERMISSION_ERROR})).await?;
                         break;
@@ -673,6 +749,7 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
                 break
             }
             _ = timer.tick() => {
+                latency.expire();
                 ensure!(heartbeat.elapsed().as_secs() < 20);
                 if drag.is_some_and(|t| t.elapsed().as_secs()>=3) {
                     input.write_all(b"release\n").await?;
@@ -705,15 +782,21 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
             }
             Some(message) = direct.recv() => {
                 if stream.is_empty(){continue}
-                let v:Value=serde_json::from_slice(&message).unwrap_or(Value::Null);
-                if ["level","idr","hevc","budget","idleFps","offer","suspend","fallback","ping","inputBarrier","inputPing"].iter().any(|key| v.get(*key).is_some()) {
+                arrival=message.received_at;input_route="rtc";
+                let v:Value=serde_json::from_slice(&message.data).unwrap_or(Value::Null);
+                if ["level","idr","hevc","budget","idleFps","offer","suspend","fallback","ping","inputBarrier","inputPing","latencyReport"].iter().any(|key| v.get(*key).is_some()) {
                     Value::Null
                 } else {v}
             }
             message = ws.recv() => {
                 let Some(Ok(Message::Text(text))) = message else {break};
                 ensure!(s.valid());
+                arrival=Instant::now();
                 let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+                if let Some(report)=v.get("latencyReport") {
+                    if let Some(replies)=latency.report(report){for reply in replies{send(&mut ws,reply).await?;}}
+                    continue;
+                }
                 if v.get("inputBarrier").is_some() {
                     // Bu WS mesajını ancak önceki WS girişleri sırayla native stdin'e
                     // yazıldıktan sonra görüyoruz. İstemci yeni WS girişi yaptıysa ACK'yi atar.
@@ -752,7 +835,7 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
                     if !offered && !websocket_only {
                         offered=true;
                         eprintln!("[rtc] browser_hevc_capability={} hevc_blocked={} prefer_hevc={}", v["hevcCapability"] == true, v["hevcBlocked"] == true, v["preferHevc"] == true);
-                        stream.spawn(rtc(v["offer"].clone(),v["preferHevc"] == true,ice.to_vec(),s.frames.subscribe(),tx.clone(),commands.clone()));
+                        stream.spawn(rtc(v["offer"].clone(),v["preferHevc"] == true,ice.to_vec(),s.frames.subscribe(),tx.clone(),commands.clone(),latency.clone()));
                     }
                     continue
                 }
@@ -761,6 +844,7 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
                     input.write_all(b"release\n").await?;
                     drag=None;
                     websocket_only = true;
+                    latency.clear();
                     stream.shutdown().await;
                     if rtc_hevc_active {
                         timeout(Duration::from_millis(250), input.write_all(b"avc\n")).await??;
@@ -769,7 +853,7 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
                     continue
                 }
                 if let Some(hidden)=v["suspend"].as_bool(){
-                    if hidden { drag = None; }
+                    if hidden { drag = None;latency.clear(); }
                     paused.store(hidden,std::sync::atomic::Ordering::Relaxed);
                     heartbeat=Instant::now();
                     input.write_all(if hidden{b"suspend\n".as_slice()}else{b"resume\n".as_slice()}).await?;
@@ -799,6 +883,7 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
         if count > 90 && matches!(v["kind"].as_str(), Some("scroll" | "dragMove" | "move")) {
             continue;
         }
+        let mut trace_id=None;
         let line = if v["idr"] == true {
             if paused.load(std::sync::atomic::Ordering::Relaxed) {
                 continue;
@@ -856,14 +941,20 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
             }
             *s.active.lock().unwrap() = Instant::now();
             let mut command = v.clone();
+            if let Some(id)=v["latencyProbe"].as_u64(){
+                if cfg!(target_os="macos")&&latency.begin(id,arrival,input_route){trace_id=Some(id);}
+                else if let Some(fields)=command.as_object_mut(){fields.remove("latencyProbe");}
+            }
             command["action"] = json!("input");
             command.to_string()
         };
+        let write_started=Instant::now();
         timeout(
             Duration::from_millis(250),
             input.write_all(format!("{line}\n").as_bytes()),
         )
         .await??;
+        if let Some(id)=trace_id {latency.pipe_written(id,write_started);}
     }
     Ok(())
 }
@@ -1062,7 +1153,39 @@ mod tests {
         let mut data = vec![0;20];
         data[8..12].copy_from_slice(&(if hevc { 6u32 } else { 4u32 }).to_be_bytes());
         data.extend_from_slice(&[0,0,0,1]); data.extend_from_slice(nal);
-        Frame { seq, data: Bytes::from(data), key: true, pts: seq as u32 * 16667 }
+        Frame { seq, data: Bytes::from(data), key: true, pts: seq as u32 * 16667,read_at:Instant::now() }
+    }
+    #[test]
+    fn latency_trace_matches_exact_rtp_and_defers_sanitized_native_events() {
+        let trace=LatencyTrace::default();
+        assert!(trace.begin(7,Instant::now(),"rtc"));
+        assert!(!trace.begin(8,Instant::now(),"rtc"));
+        trace.pipe_written(7,Instant::now());
+        let first=fixture_frame(1,false,&[0x65,0x55]);
+        trace.frame(&first,123,Instant::now(),1);
+        let second=fixture_frame(2,false,&[0x65,0x44]);
+        trace.frame(&second,456,Instant::now(),2);
+        assert!(trace.native_event(&json!({"id":7,"stage":"posted","elapsedMs":0.3,"coords":[1,2]})).is_none());
+        assert!(trace.native_event(&json!({"id":7,"stage":"posted","elapsedMs":0.4})).is_none());
+        assert!(trace.native_event(&json!({"id":8,"stage":"encoded","elapsedMs":30})).is_none());
+        assert!(trace.report(&json!({"id":7,"rtpTimestamp":456,"extra":"no"})).is_none());
+        let result=trace.report(&json!({"id":7,"rtpTimestamp":456})).unwrap();
+        assert_eq!(result.len(),2);
+        assert_eq!(result[0]["latencyReport"]["frame"]["pts"],second.pts);
+        assert_eq!(result[0]["latencyReport"]["frame"]["rtpTimestamp"],456);
+        assert_eq!(result[0]["latencyReport"]["frame"]["skipped"],2);
+        assert_eq!(result[1],json!({"latencyTrace":{"id":7,"stage":"posted","elapsedMs":0.3}}));
+        assert!(trace.report(&json!({"id":7,"rtpTimestamp":123})).is_none());
+        let capture=trace.native_event(&json!({"id":7,"stage":"capture","elapsedMs":20.0,"sourceMs":2.0,"callbackMs":8.0,"workStartMs":10.0,"motionMs":3.0,"private":"no"})).unwrap();
+        assert_eq!(capture,json!({"latencyTrace":{"id":7,"stage":"capture","elapsedMs":20.0,"sourceMs":2.0,"callbackMs":8.0,"workStartMs":10.0,"motionMs":3.0}}));
+        let late=trace.native_event(&json!({"id":7,"stage":"encoded","elapsedMs":30.0,"pts":second.pts,"writtenMs":31.0})).unwrap();
+        assert_eq!(late["latencyTrace"]["pts"],second.pts);
+        trace.clear();
+        assert!(trace.begin(9,Instant::now(),"ws"));
+        assert!(trace.report(&json!({"id":9})).unwrap()[0]["latencyReport"].get("frame").is_none());
+        assert!(valid_input(&json!({"kind":"tap","x":0.5,"y":0.5,"latencyProbe":7})));
+        assert!(!valid_input(&json!({"kind":"tap","x":0.5,"y":0.5,"latencyProbe":0})));
+        assert!(!valid_input(&json!({"kind":"text","text":"test","latencyProbe":7})));
     }
     #[test]
     fn hevc_and_avc_frames_cannot_cross_negotiated_codec() {
@@ -1113,7 +1236,7 @@ mod tests {
             let (frames_tx,frames_rx)=watch::channel(None);
             let (answer_tx,mut answer_rx)=mpsc::channel(16);
             let (commands_tx,mut commands_rx)=mpsc::channel(16);
-            let task=tokio::spawn(rtc(offer,prefer_hevc,vec![],frames_rx,answer_tx,commands_tx));
+            let task=tokio::spawn(rtc(offer,prefer_hevc,vec![],frames_rx,answer_tx,commands_tx,Arc::new(LatencyTrace::default())));
             let message=timeout(Duration::from_secs(8),answer_rx.recv()).await?.unwrap();
             assert_eq!(message["rtcCodec"],codec.name());
             let answer:RTCSessionDescription=serde_json::from_value(message["answer"].clone())?;
@@ -1131,7 +1254,7 @@ mod tests {
             for id in ["tap","text","dragEnd"] { dc.send_text(json!({"kind":id}).to_string()).await?; }
             for id in ["tap","text","dragEnd"] {
                 let message=timeout(Duration::from_secs(2),commands_rx.recv()).await?.unwrap();
-                assert_eq!(serde_json::from_slice::<Value>(&message)?["kind"],id);
+                assert_eq!(serde_json::from_slice::<Value>(&message.data)?["kind"],id);
             }
             let source = if prefer_hevc { vec![0x26,1,0x55] } else {vec![0x65,0x55]};
             let wrong = if prefer_hevc { vec![0x65,0xaa] } else {vec![0x26,1,0xaa]};
@@ -1236,6 +1359,7 @@ mod tests {
             key: false,
             pts: 0,
             data: Bytes::new(),
+            read_at:Instant::now(),
         };
         assert!(!c.accept(&f));
         f.seq = 2;
@@ -1292,6 +1416,7 @@ mod tests {
                 data: Bytes::new(),
                 key: index == 0,
                 pts,
+                read_at:Instant::now(),
             };
             assert!(
                 continuity.accept(&frame),

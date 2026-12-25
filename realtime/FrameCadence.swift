@@ -22,7 +22,10 @@ struct FrameCadence {
   private(set) var pendingGeneration: UInt64?
 
   private mutating func changed(at time: Double) { lastChange = time }
-  mutating func interacted(at time: Double) { lastInput = time }
+  mutating func interacted(at time: Double) { lastInput = max(lastInput, time) }
+  func hasRecentInput(at time: Double) -> Bool {
+    !suspended && time - lastInput < Self.activeTail && time >= lastInput
+  }
   func canEncode(at time: Double, minimumInterval: Double) -> Bool {
     time - lastEncode >= minimumInterval
   }

@@ -169,6 +169,18 @@ const engine = process.env.ENGINE === "chromium" ? chromium : webkit;
       await page.waitForTimeout(220);
       assert.equal(await page.evaluate(()=>commands.filter(c=>c.kind==="scroll").length),stopped,"New touch stops momentum");
       await touch("touchEnd",ty);
+      await page.locator('#precision').click();
+      await page.evaluate(()=>{commands.length=0;});
+      await touch('touchStart',ty);
+      await page.locator('#aimLens').waitFor({state:'visible'});
+      await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:tx+24,y:ty-15,id:1}]});
+      assert.equal(await page.evaluate(()=>commands.filter(c=>c.kind==='tap'||c.kind==='scroll').length),0,'Precision mode aims without clicking');
+      await touch('touchEnd',ty-15);
+      await page.waitForFunction(()=>commands.some(c=>c.kind==='tap'));
+      assert.equal(await page.evaluate(()=>commands.filter(c=>c.kind==='tap').length),1,'Precision release clicks exactly once');
+      await page.locator('#aimLens').waitFor({state:'hidden'});
+      await page.locator('#precision').click();
+      console.log('PASS Chromium trusted precision aiming, single release tap, lens hides');
       await cdp.detach();
       console.log("PASS Chromium trusted touch flick and interruption");
     }

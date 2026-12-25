@@ -74,6 +74,15 @@ func packet(_ sample: CMSampleBuffer, _ start: Double, _ hardware: Bool, _ drops
 
 final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
   let queue = DispatchQueue(label: "capture", qos: .userInteractive)
+  private let sampleQueue = DispatchQueue(label: "capture.delivery", qos: .userInteractive)
+  private struct DeliveredFrame {
+    let sample: CMSampleBuffer
+    let stamp: Double
+    let callbackAt: Double
+    let damage: FrameDamage
+  }
+  private let mailbox = LatestFrameMailbox<DeliveredFrame>()
+  private var skippedStale = false
   let slots = DispatchSemaphore(value: 2)
   var session: VTCompressionSession?
   var stream: SCStream!
@@ -99,13 +108,38 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
     let generation: UInt64
   }
   private var latest: CapturedFrame?
+  func noteTap(at time: Double) {
+    queue.async { self.cadence.interacted(at: time) }
+  }
   var cadence = FrameCadence()
   let motion = FrameMotion()
   var activeSize: CGSize = .zero
   var pacer: DispatchSourceTimer?
+  #if CAPTURE_LATENCY_TRACE
+  private var latencyTrace: CaptureLatencyTrace?
+  func beginLatencyProbe(_ id: Int, receivedAt: Double, postStartedAt: Double) {
+    queue.async {
+      guard !self.cadence.suspended else { return }
+      self.latencyTrace = CaptureLatencyTrace(id: id, receivedAt: receivedAt, postStartedAt: postStartedAt)
+    }
+  }
+  func latencyProbePosted(_ id: Int, at time: Double) {
+    queue.async {
+      guard let trace = self.latencyTrace, trace.id == id,
+        let event = trace.event("posted", at: time) else { return }
+      reportEvent(event.wire)
+    }
+  }
+  private func expireLatencyProbe() {
+    if let trace = latencyTrace, now() - trace.receivedAt > CaptureLatencyTrace.limit {
+      latencyTrace = nil
+      reportEvent(trace.timeout.wire)
+    }
+  }
+  #endif
   func refresh() {
     force = true
-    if let latest { submit(latest, newSample: cadence.pendingGeneration == latest.generation) }
+    if let latest, !mailbox.hasPending { submit(latest, newSample: cadence.pendingGeneration == latest.generation) }
   }
   let display: SCDisplay
   init(_ display: SCDisplay) { self.display = display }
@@ -164,7 +198,8 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
     conf.width = Int(Double(display.width) * scale / 2) * 2
     conf.height = Int(Double(display.height) * scale / 2) * 2
     conf.minimumFrameInterval = CMTime(value: 1, timescale: Int32(fps))
-    conf.queueDepth = 3
+    // Son kare ve en çok iki VT gönderimi yüzey tutabilir; SCK teslimine iki ek yüzey bırak.
+    conf.queueDepth = 5
     conf.showsCursor = true
     conf.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
     let canUseHardware = !CommandLine.arguments.contains("--software")
@@ -180,11 +215,13 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
     quality = level
     // A codec or bitrate change at the same size must not interrupt capture.
     let nextSize = CGSize(width: conf.width, height: conf.height)
-    let resized = activeSize != nextSize
-    if stream != nil && (resized || activeFPS != fps) { try await stream.updateConfiguration(conf) }
-    activeFPS = fps
-    activeSize = nextSize
+    let current = queue.sync { (activeSize, activeFPS) }
+    let resized = current.0 != nextSize
+    if stream != nil && (resized || current.1 != fps) { try await stream.updateConfiguration(conf) }
     queue.sync {
+      activeFPS = fps
+      activeSize = nextSize
+      skippedStale = false
       if let old = session { VTCompressionSessionInvalidate(old) }
       if resized { latest = nil; cadence.discardLatest(); motion.reset() }
       session = next
@@ -197,7 +234,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
       stream = SCStream(
         filter: SCContentFilter(display: display, excludingWindows: []), configuration: conf,
         delegate: self)
-      try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
+      try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: sampleQueue)
       try await stream.startCapture()
     }
     if pacer == nil { startPacer() }
@@ -208,7 +245,11 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
     let tick = FrameCadence.activeInterval
     timer.schedule(deadline: .now() + tick, repeating: tick, leeway: .milliseconds(2))
     timer.setEventHandler { [weak self] in
-      guard let self, let latest = self.latest else { return }
+      guard let self else { return }
+      #if CAPTURE_LATENCY_TRACE
+      self.expireLatencyProbe()
+      #endif
+      guard let latest = self.latest, !self.mailbox.hasPending else { return }
       // Duplicate frames keep the decoder warm without spending 60 Hz on a
       // static desktop. Recovery frames bypass the cadence, including on idle.
       if self.cadence.shouldRepeat(at: now(), force: self.force) {
@@ -225,22 +266,59 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
   func stream(
     _ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType
   ) {
-    guard let image = sample.imageBuffer,
+    let callbackAt = now()
+    guard type == .screen, let image = sample.imageBuffer,
       let a = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false)
-        as? [[SCStreamFrameInfo: Any]],
-      a.first?[.status] as? Int == SCFrameStatus.complete.rawValue
+        as? [[SCStreamFrameInfo: Any]], let metadata = a.first,
+      metadata[.status] as? Int == SCFrameStatus.complete.rawValue
     else { return }
-    // A real compositor callback need not contain visible motion. Save the
-    // most recent full sample even when quiet so small changes are shown on
-    // the next heartbeat. No comparison/encoding work while suspended.
-    let changed = !cadence.suspended && motion.changed(image)
-    let wanted = cadence.shouldSubmitSample(at: now(), meaningful: changed, force: force)
-    let displayTime = a.first?[.displayTime] as? UInt64 ?? mach_absolute_time()
-    let frame = CapturedFrame(sample: sample,
+    let displayTime = metadata[.displayTime] as? UInt64 ?? mach_absolute_time()
+    let frame = DeliveredFrame(sample: sample,
       stamp: CMClockMakeHostTimeFromSystemUnits(displayTime).seconds,
+      callbackAt: callbackAt,
+      damage: FrameDamage.classify(metadata[.dirtyRects],
+        width: CVPixelBufferGetWidth(image), height: CVPixelBufferGetHeight(image)))
+    if mailbox.publish(frame) { queue.async { [weak self] in self?.drainLatest() } }
+  }
+  private func drainLatest() {
+    // Bir işçi görevi bir örnek; yeni girişler ve pacer sırada aç kalmasın.
+    defer { if mailbox.finish() { queue.async { [weak self] in self?.drainLatest() } } }
+    guard let delivery = mailbox.take(), let image = delivery.sample.imageBuffer,
+      CVPixelBufferGetWidth(image) == Int(activeSize.width),
+      CVPixelBufferGetHeight(image) == Int(activeSize.height)
+    else { return }
+    let workStartedAt = now()
+    let fastInput = cadence.hasRecentInput(at: workStartedAt)
+    // Giriş sonrasında küçük değişiklikler dahil her gerçek kare gönderilir.
+    // GPU yüzeyini CPU'ya kilitleyerek ilk etkileşim karesini geciktirme.
+    // Giriş yokken normal piksel kapısı düşük boşta FPS'i korur.
+    let changed = !cadence.suspended && (fastInput
+      ? delivery.damage == .substantial
+      : motion.changed(image))
+    let observedAt = now()
+    let wanted = cadence.shouldSubmitSample(at: observedAt, meaningful: changed, force: force)
+    let frame = CapturedFrame(sample: delivery.sample, stamp: delivery.stamp,
       generation: cadence.latestGeneration)
     latest = frame
+    #if CAPTURE_LATENCY_TRACE
+    // Hızlı yolda dirty rect mevcut değilse ilk post-input tam kare adaydır;
+    // gerçek renk değişimini tarayıcı PTS üzerinden ayrıca doğrular.
+    let traceCandidate = changed || (fastInput && delivery.damage == .unknown)
+    if traceCandidate, let event = latencyTrace?.changed(stamp: frame.stamp,
+      observedAt: observedAt, generation: frame.generation,
+      callbackAt: delivery.callbackAt, workStartedAt: workStartedAt) {
+      reportEvent(event.wire)
+    }
+    #endif
     guard wanted else { return }
+    // İşçi gecikirken yeni görüntü birikmişse eskiyi atla. Bir defadan fazla
+    // art arda atlama: sürekli yükte bile en güncel mevcut kare ilerlesin.
+    if !skippedStale && mailbox.hasPending && observedAt - frame.stamp > 0.100 {
+      skippedStale = true
+      drops += 1
+      return
+    }
+    skippedStale = false
     submit(frame, newSample: true)
   }
   private func submit(_ frame: CapturedFrame, newSample: Bool) {
@@ -256,6 +334,9 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
     // Eski, bilinçli heartbeat tekrarlarında yaş 0 olarak kalır.
     let age = newSample ? Int(max(0, start - frame.stamp) * 1e6) : 0
     let idle = !cadence.isActive(at: start)
+    #if CAPTURE_LATENCY_TRACE
+    let trace = latencyTrace.flatMap { $0.canTrace(generation: frame.generation, now: start) ? $0 : nil }
+    #endif
     // Live frames and repeated idle frames must share one clock. Mixing the
     // ScreenCaptureKit stamp with the host clock makes the phone drop frames
     // and the displayed rate falls into the single digits.
@@ -263,17 +344,37 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
       session, imageBuffer: image,
       presentationTimeStamp: CMClockGetTime(CMClockGetHostTimeClock()),
       duration: .invalid, frameProperties: options, infoFlagsOut: nil
-    ) { [slots, hardware, drops] code, _, encoded in
+    ) { [weak self, slots, hardware, drops] code, _, encoded in
       defer { slots.signal() }
+      #if CAPTURE_LATENCY_TRACE
+      let callbackAt = now()
+      #endif
       guard code == 0, let encoded, let data = packet(encoded, start, hardware, drops, age, idle: idle) else {
         return
       }
       do { try FileHandle.standardOutput.write(contentsOf: data) } catch { return }
+      #if CAPTURE_LATENCY_TRACE
+      if let trace, let event = trace.encoded(at: callbackAt, writtenAt: now(),
+        pts: UInt32(truncatingIfNeeded: Int(encoded.presentationTimeStamp.seconds * 1e6))) {
+        self?.queue.async { [weak self] in
+          guard let self, let active = self.latencyTrace, active.id == trace.id,
+            active.receivedAt == trace.receivedAt else { return }
+          self.latencyTrace = nil
+          reportEvent(event.wire)
+        }
+      }
+      #endif
     }
     if code == noErr {
       force = false
       // Aralık ve pending yalnız VideoToolbox kabul ettikten sonra ilerler.
       cadence.submitted(at: start, generation: newSample ? frame.generation : nil)
+      #if CAPTURE_LATENCY_TRACE
+      if let trace, !trace.submissionReported, let event = trace.event("submitted", at: start) {
+        latencyTrace?.submissionReported = true
+        reportEvent(event.wire)
+      }
+      #endif
     } else {
       slots.signal()
       drops += 1
@@ -346,7 +447,12 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
       }
     }
     defer { watcher.cancel() }
-    let input = Input()
+    #if CAPTURE_LATENCY_TRACE
+    let input = Input(probeStart: { capture.beginLatencyProbe($0, receivedAt: $1, postStartedAt: $2) },
+      probePosted: { capture.latencyProbePosted($0, at: $1) }, beforeTap: { capture.noteTap(at: $0) })
+    #else
+    let input = Input(beforeTap: { capture.noteTap(at: $0) })
+    #endif
     releaseStuckModifiers()
     defer { input.release() }
     while let line = await Task.detached(operation: { readLine() }).value {

@@ -13,6 +13,7 @@ import {
   Maximize,
   Minimize,
   MousePointer2,
+  Crosshair,
   Keyboard,
   Mouse,
   Move,
@@ -201,6 +202,7 @@ const actions: [string,LucideIcon,string][] = [
   ["keyboard", Keyboard, "Klavye"],
   ["right", Mouse, "Sağ tık"],
   ["drag", Move, "Sürükle"],
+  ["precision", Crosshair, "Hassas"],
   ["zoom", ZoomIn, "2×"],
 ];
 const keys: [string,React.ReactNode][] = [
@@ -246,7 +248,7 @@ function Fullscreen() {
 function Surface({ connected, metrics, toggle }: {connected:boolean|null;metrics:boolean;toggle:()=>void}) {
   return (
     <section id="remote" hidden={!connected}>
-      <div className="stage">
+      <div id="stage" className="stage">
         <span id="spaceCue" hidden aria-hidden="true" />
         <div id="viewport">
           <div id="screen" tabIndex={0} role="group" aria-label={desktopLabels.screen} aria-describedby="desktopHint">
@@ -261,6 +263,8 @@ function Surface({ connected, metrics, toggle }: {connected:boolean|null;metrics
           </div>
         </div>
         <span id="rightFeedback" aria-hidden="true" />
+        <div id="aimLens" hidden aria-hidden="true"><canvas id="aimSample"/><span className="aimCross"/></div>
+        <span id="aimMark" hidden aria-hidden="true" className="aimCross"/>
         <button id="releaseDrag" hidden type="button">
           Bırak
         </button>
@@ -271,7 +275,7 @@ function Surface({ connected, metrics, toggle }: {connected:boolean|null;metrics
       </div>
       <div className="tools controls">
         {actions.map(([id, Icon, label]) => (
-          <button id={id} key={id}>
+          <button id={id} key={id} {...(id==="precision"?{"aria-pressed":false,"aria-label":"Hassas tık","title":"Hassas tık"}:{})}>
             <Icon />
             <span id={id === "zoom" ? "zoomValue" : undefined}>{label}</span>
           </button>

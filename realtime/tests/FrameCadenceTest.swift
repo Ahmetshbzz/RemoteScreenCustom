@@ -22,6 +22,36 @@ import VideoToolbox
       precondition(adjustable.shouldRepeat(at: 100, force: true))
     }
     print("PASS adjustable idle FPS 4/6/8/10, immediate input and suspend preserved")
+    // Teşhis yalnız monoton süreleri kullanır; olaydan önceki eski kareyi ve
+    // iki saniyeden geç gelen sonucu kabul etmez. RTP PTS u32 taşar.
+    var trace = CaptureLatencyTrace(id: 7, receivedAt: 10, postStartedAt: 10.001)
+    precondition(trace.event("posted", at: 10.003) != nil)
+    precondition(trace.changed(stamp: 10.000, observedAt: 10.010, generation: 1) == nil)
+    let capture = trace.changed(stamp: 10.014, observedAt: 10.016, generation: 2,
+      callbackAt: 10.0145, workStartedAt: 10.015)
+    precondition(capture?.stage == "capture" && abs((capture?.sourceMs ?? 0) - 14) < 0.001)
+    precondition(abs((capture?.callbackMs ?? 0) - 14.5) < 0.001 && abs((capture?.workStartMs ?? 0) - 15) < 0.001 && abs((capture?.motionMs ?? 0) - 1) < 0.001)
+    precondition(trace.changed(stamp: 10.020, observedAt: 10.021, generation: 3) == nil)
+    precondition(!trace.canTrace(generation: 1, now: 10.020))
+    precondition(trace.canTrace(generation: 2, now: 10.020) && trace.canTrace(generation: 3, now: 10.020))
+    precondition(trace.encoded(at: 10.030, writtenAt: 10.031, pts: UInt32.max)?.pts == UInt32.max)
+    precondition(trace.encoded(at: 12.1, writtenAt: 12.2, pts: 0) == nil)
+    precondition(trace.timeout.elapsedMs == 2000)
+    print("PASS native latency trace: stale frame ignored, generation correlation, bounded host durations and packet PTS")
+    // En fazla tek bekleyen örnek; eski kareler işçinin arkasında sıra oluşturmaz.
+    let mailbox = LatestFrameMailbox<Int>()
+    precondition(mailbox.publish(1) && mailbox.take() == 1)
+    for i in 2...1000 { precondition(!mailbox.publish(i)) }
+    precondition(mailbox.hasPending && mailbox.finish())
+    precondition(mailbox.take() == 1000 && !mailbox.finish())
+    precondition(mailbox.publish(1001) && mailbox.take() == 1001 && !mailbox.finish())
+    precondition(FrameDamage.classify(nil, width: 1920, height: 1200) == .unknown)
+    precondition(FrameDamage.classify([CGRect](), width: 1920, height: 1200) == .none)
+    precondition(FrameDamage.classify([CGRect(x: 0, y: 0, width: 10, height: 10)], width: 1920, height: 1200) == .minor)
+    precondition(FrameDamage.classify([CGRect(x: 0, y: 0, width: 200, height: 100)], width: 1920, height: 1200) == .substantial)
+    var freshInput = FrameCadence(); freshInput.interacted(at: 1.0); freshInput.interacted(at: 0.9)
+    precondition(freshInput.hasRecentInput(at: 1.001) && !freshInput.hasRecentInput(at: 1.251))
+    print("PASS latest-frame mailbox coalesces 1000 callbacks; input fast path bounded; dirty metadata classified")
     // İlk dokunuşun ardından eski heartbeat, yeni kareyi dolu kodlayıcıya
     // denk getirebilir. Başka compositor çağrısı olmadan bekleyen kareyi dene.
     var backlog = FrameCadence()

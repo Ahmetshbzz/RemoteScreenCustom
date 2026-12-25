@@ -9,15 +9,25 @@ enum InputResult: Equatable { case accepted, rejected, permissionLost }
 final class Input {
   private let permissions: () -> Bool
   private let readField: (Int, CGPoint) -> Void
+  private let probeStart: (Int, Double, Double) -> Void
+  private let probePosted: (Int, Double) -> Void
+  private let beforeTap: (Double) -> Void
   init(permissions: @escaping () -> Bool = { CGPreflightScreenCaptureAccess() && AXIsProcessTrusted() },
-       readField: @escaping (Int, CGPoint) -> Void = { probeField($0, at: $1) }) {
+       readField: @escaping (Int, CGPoint) -> Void = { probeField($0, at: $1) },
+       probeStart: @escaping (Int, Double, Double) -> Void = { _, _, _ in },
+       probePosted: @escaping (Int, Double) -> Void = { _, _ in },
+       beforeTap: @escaping (Double) -> Void = { _ in }) {
     self.readField = readField
     self.permissions = permissions
+    self.probeStart = probeStart
+    self.probePosted = probePosted
+    self.beforeTap = beforeTap
   }
   func receive(_ line: String) -> InputResult {
+    let receivedAt = now()
     guard permissions() else { return .permissionLost }
     guard let req = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any] else { return .rejected }
-    return handle(req)["ok"] as? Bool == true ? .accepted : .rejected
+    return handle(req, receivedAt: receivedAt)["ok"] as? Bool == true ? .accepted : .rejected
   }
   private let keyboard = Keyboard()
   var dragging: CGPoint?
@@ -39,12 +49,20 @@ final class Input {
     if type != .mouseMoved { event.setIntegerValueField(.mouseEventClickState, value: clicks) }
     event.post(tap: .cghidEventTap)
   }
-  private func handle(_ req: [String: Any]) -> [String: Any] {
+  private func handle(_ req: [String: Any], receivedAt: Double) -> [String: Any] {
     let action = req["action"] as? String
     let displayID = CGMainDisplayID()
     let bounds = CGDisplayBounds(displayID)
     guard action == "input" else { return ["ok": false, "error": "unknown action"] }
     let kind = req["kind"] as? String ?? ""
+    let probeID: Int?
+    if let raw = req["latencyProbe"] {
+      guard kind == "tap", let value = raw as? NSNumber,
+        CFGetTypeID(value) != CFBooleanGetTypeID(),
+        let id = raw as? Int, (1...2_147_483_647).contains(id)
+      else { return ["ok": false, "error": "bad latency probe"] }
+      probeID = id
+    } else { probeID = nil }
     if kind == "shortcut" {
       return ["ok": shortcut(req["key"] as? String ?? "")]
     }
@@ -110,10 +128,14 @@ final class Input {
         if req["tapID"] != nil {
           guard let id = req["tapID"] as? Int, (1...2_147_483_647).contains(id) else { return ["ok": false] }
         }
+        let postAt = now()
+        beforeTap(postAt)
+        if let probeID { probeStart(probeID, receivedAt, postAt) }
         releaseStuckModifiers()
         for type in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
           postMouse(type, at: point, button: .left, clicks: req["clicks"] as? Int == 2 ? 2 : 1)
         }
+        if let probeID { probePosted(probeID, now()) }
         if let id = req["tapID"] as? Int { checkFocus(id, at: point) }
         else { invalidateFieldMap() }
       } else if kind == "right" {

@@ -6,7 +6,7 @@ import type { FieldRect, Point } from "./fieldKeyboard.ts";
 import type { InputCommand } from "./desktop.ts";
 type Geometry = {left:number;top:number;width:number;height:number};
 type Mode = "tap"|"right"|"drag";
-type Gesture = {id:number;type:string;mode:Mode;geometry:Geometry;point:Point;current?:Point|undefined;x:number;y:number;downAt:number;sentAt:number;sentX:number;sentY:number;zoom:boolean;scrolling:boolean;scrollHistory?:{x:number;y:number;at:number}[]|undefined;scrollBlocked?:boolean|undefined;dragging?:boolean|undefined;moved?:boolean|undefined;hold?:Timer|null|undefined;canPan?:boolean|undefined;pan?:boolean|undefined;keepAlive?:Timer|undefined;fieldProbeID?:number|undefined;probedFieldType?:number|undefined;horizontal?:boolean|undefined;kind?:string|undefined};
+type Gesture = {id:number;type:string;mode:Mode;geometry:Geometry;point:Point;current?:Point|undefined;x:number;y:number;downAt:number;sentAt:number;sentX:number;sentY:number;zoom:boolean;scrolling:boolean;scrollHistory?:{x:number;y:number;at:number}[]|undefined;scrollBlocked?:boolean|undefined;dragging?:boolean|undefined;moved?:boolean|undefined;hold?:Timer|null|undefined;canPan?:boolean|undefined;pan?:boolean|undefined;keepAlive?:Timer|undefined;fieldProbeID?:number|undefined;probedFieldType?:number|undefined;probedFieldRect?:FieldRect|undefined;precision?:boolean|undefined;horizontal?:boolean|undefined;kind?:string|undefined};
 type Pair = {distance:number;mid:Cursor};
 type Pinch = {triggered?:boolean|undefined;moved:boolean;aimed:Gesture|null;start:Cursor;prev:Cursor;started:number;first:Point[];sentAt:number;distance:number;scale:number;anchor:Point|null;kind?:string|undefined;horizontal?:boolean|undefined};
 type SpaceSwipe = {count:number;start:Cursor;native:boolean;lifting?:boolean|undefined;key?:string|null|undefined};
@@ -18,6 +18,8 @@ import { AdaptiveQuality, RelativeDelay, positiveDelta } from "./adaptive.ts";
 import { DecoderPolicy } from "./decoderPolicy.ts";
 import { RtcRetryPolicy } from "./rtcPolicy.ts";
 import { InputRouteFence, InputEcho, selectedIcePair, icePath } from "./inputRoute.ts";
+import { LatencyTrace } from "./latencyTrace.ts";
+import type { FrameLatencyMetadata } from "./latencyTrace.ts";
 import { streamPreference, wantsHevc } from "./streamPreference.ts";
 export async function post(path: string, data: unknown, signal?: AbortSignal) {
   const res = await fetch("/api/" + path, {
@@ -101,8 +103,10 @@ export function bindSurface() {
   }
   function receiveFieldProbe(m:FieldMessage) {
     if (!gesture || gesture.fieldProbeID!==m.fieldProbe || m.fieldType!==0&&m.fieldType!==1&&m.fieldType!==2) return;
-    if (m.fieldType===0) gesture.probedFieldType=0;
-    else if (validFieldRect(m.fieldRect) && underTapPoint(m.fieldRect,gesture.point)) gesture.probedFieldType=m.fieldType;
+    if (m.fieldType===0) {gesture.probedFieldType=0;gesture.probedFieldRect=undefined;}
+    else if (validFieldRect(m.fieldRect) && underTapPoint(m.fieldRect,gesture.point)) {
+      gesture.probedFieldType=m.fieldType;gesture.probedFieldRect=m.fieldRect;
+    }
   }
   function receiveFieldTap(m:FieldMessage) {
     if (m.fieldType===0) {
@@ -311,6 +315,7 @@ export function bindSurface() {
     dropSelection(false);
     clearInterval(gesture?.keepAlive);
     clearHold(gesture);
+    hideAim();
     frameWait.hidden = false;
     screenBox.naturalWidth = screenBox.naturalHeight = 0;
     pointers.clear();
@@ -374,7 +379,8 @@ export function bindSurface() {
     let lastReply = performance.now();
     let wsOnly = false,
       rtcReady = false;
-    const routeFence=new InputRouteFence(),inputEcho=new InputEcho();
+    const routeFence=new InputRouteFence(),inputEcho=new InputEcho(),latencyTrace=new LatencyTrace();
+    let latencyTraceSupported=false;
     let inputFenceSupported=false,mediaIcePath:string|undefined,dcIcePath:string|undefined,lastInputAttempt=-Infinity;
     let frameDeadline:Timer|undefined, refreshTimer:Timer|undefined, permissionPending = false;
     function awaitFrame(ms:number) {
@@ -455,7 +461,7 @@ export function bindSurface() {
     function close() {
       if (closed) return;
       closed = true;
-      routeFence.cancel();inputEcho.reset();
+      routeFence.cancel();inputEcho.reset();latencyTrace.clear();
       window.dispatchEvent(new Event("remote-disconnect"));
       screenBox.removeEventListener("pointerdown", resume);
       requestSharp = () => {};
@@ -506,6 +512,7 @@ export function bindSurface() {
     }
     $("probe").onclick = () => {
       armed = true;
+      latencyTrace.clear();
       hideMetrics();
       setMode(mode);
       feedback("Rengi değişen bir hedefe dokun");
@@ -536,7 +543,11 @@ export function bindSurface() {
       if (armed && data.kind === "tap") {
         armed = false;
         inputMs = undefined;
-        if (finite(data.x)&&finite(data.y)) {const point={x:data.x,y:data.y};probe = { point, color: pixel(point), start: performance.now() };}
+        if (finite(data.x)&&finite(data.y)) {
+          const point={x:data.x,y:data.y},color=pixel(point),start=performance.now();
+          probe={point,color,start};
+          if(latencyTraceSupported) data={...data,latencyProbe:latencyTrace.begin(start)};
+        }
       }
       // Keep one ordered path for the entire gesture and keyboard sequence.
       route ??= channel?.readyState === "open" ? channel : control;
@@ -558,7 +569,7 @@ export function bindSurface() {
         return false;
       }
     }
-    function presented(display:number) {
+    function presented(display:number,meta?:FrameLatencyMetadata) {
       if (closed || suspended || document.hidden) return;
       if (!frameWait.hidden) {
         permissionPending = false;
@@ -575,6 +586,7 @@ export function bindSurface() {
       const color = pixel(currentProbe.point);
       if (display - probe.start > 2000) {
         probe = null;
+        latencyTrace.clear();
         feedback("Değişim algılanmadı");
       } else if (
         display > probe.start &&
@@ -582,6 +594,8 @@ export function bindSurface() {
       ) {
         inputMs = display - probe.start;
         probe = null;
+        const traceRequest=latencyTrace.complete(display,meta);
+        if(traceRequest&&latencyTraceSupported)signal({latencyReport:traceRequest});
         feedback("Renk değişimi algılandı");
       }
     }
@@ -601,7 +615,7 @@ export function bindSurface() {
       }
       dimensions(player.videoWidth, player.videoHeight);
       if (!suspended && !document.hidden) rtcPolicy.present(now);
-      presented(meta.expectedDisplayTime ?? now);
+      presented(meta.expectedDisplayTime ?? now,meta);
       callback = player.requestVideoFrameCallback(frame);
     }
     async function start(ice:RTCIceServer[]) {
@@ -615,7 +629,7 @@ export function bindSurface() {
         if(inputEcho.receive(data,performance.now()))tryInputUpgrade();
       };
       channel.onclose = () => {
-        routeFence.cancel();inputEcho.reset();
+        routeFence.cancel();inputEcho.reset();latencyTrace.clear();
         if (route === channel && !wsOnly && !closed) {
           if (control.readyState === 1) fallback();
           else fail("Giriş kanalı kapandı", true);
@@ -706,7 +720,7 @@ export function bindSurface() {
           : "WebRTC yeniden bağlanıyor.", true);
       }
       wsOnly = true;
-      routeFence.cancel();inputEcho.reset();
+      routeFence.cancel();inputEcho.reset();latencyTrace.clear();
       route = control;
       resetEvidence();
       signal({ fallback: true });
@@ -938,6 +952,8 @@ export function bindSurface() {
       if (closed||!m) return;
       if (m.error)
         return fail(m.error, String(m.error).includes("Yakalama durdu"));
+      if(m.latencyTrace){latencyTrace.acceptNative(m.latencyTrace,performance.now());return;}
+      if(m.latencyReport){latencyTrace.acceptServer(m.latencyReport,performance.now());return;}
       if(m.inputBarrierAck!==undefined){
         // ACK, yalnız o bariyerden sonra WS'ye yeni giriş gitmediyse geçişi açar.
         if(routeFence.acknowledge(m.inputBarrierAck,performance.now())&&route===control&&channel?.readyState==="open"&&!wsOnly&&!rtcFallbackPending&&quietInput()&&inputEcho.value(performance.now())!==undefined)route=channel;
@@ -996,6 +1012,7 @@ export function bindSurface() {
       if (m.idleFps!==undefined && [4,6,8,10].includes(m.idleFps)) idleFpsApplied = m.idleFps;
       if (m.ice) {
         inputFenceSupported=m.inputFenceSupported===true;
+        latencyTraceSupported=m.latencyTraceSupported===true;
         idleFpsSupported = m.idleFpsSupported === true;
         fieldProbeSupported = m.fieldProbeSupported === true;
         sendIdleFps();
@@ -1150,6 +1167,7 @@ export function bindSurface() {
               fmt((stats?.encode??NaN) / 1000) + " / " + fmt(decode) + " ms",
             ],
             ["Tık → renk", fmt(inputMs) + " ms"],
+            ...latencyTrace.rows(),
           ],
         });
     }
@@ -1187,7 +1205,7 @@ export function bindSurface() {
       // Pausing or suspending here would freeze that window.
       if (pictureInPictureOpen()) return true;
       suspended = true;
-      routeFence.cancel();inputEcho.reset();
+      routeFence.cancel();inputEcho.reset();latencyTrace.clear();
       rtcPolicy.start();
       resetEvidence();
       trustedTap = -Infinity;
@@ -1259,6 +1277,80 @@ export function bindSurface() {
       y = (e.clientY - r.top) / r.height;
     if (clamped) return { x: clamp(x, 0, 1), y: clamp(y, 0, 1) };
     return x >= 0 && x <= 1 && y >= 0 && y <= 1 ? { x, y } : null;
+  }
+  // Hassas tık ayrı ve isteğe bağlıdır. Ekranı büyütmez, piksel tahmin etmez.
+  let precisionMode=false, aimAnimation:number|undefined, aimContact:Cursor|null=null;
+  const AIM_GAIN=0.36, AIM_SCALE=3;
+  function geometryStable(saved:Geometry,current:Geometry|null) {
+    return !!current && Math.max(Math.abs(current.left-saved.left),Math.abs(current.top-saved.top),
+      Math.abs(current.width-saved.width),Math.abs(current.height-saved.height))<=0.75;
+  }
+  function releasePoint(g:Gesture,e:Cursor):Point {
+    const delta=Math.hypot(e.clientX-g.x,e.clientY-g.y);
+    // Sabit video: parmak kalkarken yapılan küçük düzeltmeyi aynen kullan.
+    // Klavye, URL çubuğu veya hareketli görüntü yerleşimi değişirse ilk teması koru.
+    return g.mode==="tap" && delta<=6 && geometryStable(g.geometry,imageGeometry())
+      ? norm(e,false,g.geometry)??g.point : g.point;
+  }
+  function aimPoint(g:Gesture,e:Cursor):Point {
+    return {
+      x:clamp(g.point.x+(e.clientX-g.x)*AIM_GAIN/g.geometry.width,0,1),
+      y:clamp(g.point.y+(e.clientY-g.y)*AIM_GAIN/g.geometry.height,0,1),
+    };
+  }
+  function hideAim() {
+    if(aimAnimation!==undefined)globalThis.cancelAnimationFrame?.(aimAnimation);
+    aimAnimation=undefined;aimContact=null;
+    $("aimLens").hidden=true;$("aimMark").hidden=true;
+    const lens=$("aimSample") as HTMLCanvasElement;
+    // Fotoğraf/saklama yok; yalnız aktif temasın geçici yerel görüntüsü.
+    lens.getContext?.("2d")?.clearRect(0,0,lens.width,lens.height);
+  }
+  function showAim(g:Gesture,e:Cursor) {
+    if (!geometryStable(g.geometry,imageGeometry())) {hideAim();return;}
+    aimContact={clientX:e.clientX,clientY:e.clientY};
+    const p=g.current=aimPoint(g,e), rect=g.geometry, stage=$("stage").getBoundingClientRect();
+    const lens=$("aimLens"), mark=$("aimMark");
+    const x=rect.left+p.x*rect.width-stage.left,y=rect.top+p.y*rect.height-stage.top;
+    mark.style.left=x+"px";mark.style.top=y+"px";
+    mark.hidden=false;
+    const size=Math.max(48,Math.min(126,stage.width-12,stage.height-16));
+    const localY=e.clientY-stage.top;
+    lens.style.width=size+"px";lens.style.height=size+"px";
+    lens.style.left=clamp(x-size/2,6,Math.max(6,stage.width-size-6))+"px";
+    const above=Math.min(y,localY)-size-22, below=Math.max(y,localY)+22;
+    lens.style.top=clamp(above>=6?above:below,6,Math.max(6,stage.height-size-6))+"px";
+    lens.hidden=false;
+    const preview=$("aimSample") as HTMLCanvasElement,source=canvas.hidden?player:canvas;
+    const width=source===player?player.videoWidth:canvas.width,height=source===player?player.videoHeight:canvas.height;
+    const dpr=Math.min(2,globalThis.devicePixelRatio||1),pixelSize=Math.max(1,Math.round(size*dpr));
+    if(preview.width!==pixelSize||preview.height!==pixelSize)preview.width=preview.height=pixelSize;
+    const ctx=preview.getContext?.("2d");
+    if(!ctx||!width||!height)return;
+    const w=size*width/rect.width/AIM_SCALE,h=size*height/rect.height/AIM_SCALE;
+    const left=p.x*width-w/2,top=p.y*height-h/2;
+    const l=clamp(left,0,width),t=clamp(top,0,height),r=clamp(left+w,0,width),b=clamp(top+h,0,height);
+    ctx.clearRect(0,0,pixelSize,pixelSize);
+    if(r<=l||b<=t)return;
+    try{ctx.drawImage(source,l,t,r-l,b-t,(l-left)/w*pixelSize,(t-top)/h*pixelSize,(r-l)/w*pixelSize,(b-t)/h*pixelSize);}
+    catch{/* Safari ilk kare hazır değilse hedef işareti yine gerçek konumda. */}
+    if (aimAnimation===undefined && typeof globalThis.requestAnimationFrame==="function") {
+      // Yalnız aktif nişan sırasında kısa güncellemeler; kaydedilmiş görüntü yok.
+      const refreshAt=performance.now()+42;
+      const refresh=(time:number)=>{
+        if(gesture!==g || !aimContact || document.hidden){hideAim();return;}
+        if(time<refreshAt){aimAnimation=requestAnimationFrame(refresh);return;}
+        aimAnimation=undefined;
+        showAim(g,aimContact);
+      };
+      aimAnimation=requestAnimationFrame(refresh);
+    }
+  }
+  function setPrecision(enabled:boolean) {
+    precisionMode=enabled;
+    $("precision").classList.toggle("active",enabled);
+    $("precision").setAttribute?.("aria-pressed",String(enabled));
+    if(!enabled)hideAim();
   }
   let restoreZoom:number|undefined,
     zoomScale = 1,
@@ -1418,6 +1510,7 @@ export function bindSurface() {
     }
     endSpaceSwipe(false);
     finishDrag(gesture);
+    hideAim();
     priorTap = gesture = pinch = touchPairState = null;
     blockSingle = true;
     spaceSwipe = { count: 3, start: centroid(points), native };
@@ -1466,18 +1559,19 @@ export function bindSurface() {
     // Two fingers arriving together target the midpoint. With a deliberate
     // stagger the first finger acts as a pointer and the second as a button.
     const aimed =
-      gesture && !gesture.scrolling && performance.now() - gesture.downAt >= 145
+      gesture && !gesture.precision && !gesture.scrolling && performance.now() - gesture.downAt >= 145
         ? gesture
         : null;
     const releasing = Boolean(selection || gesture?.dragging);
     finishDrag(gesture);
     const p = pair();
     if (!p) return;
-    const scrolled = Boolean(gesture?.scrolling);
+    const scrolled = Boolean(gesture?.scrolling), wasAiming=Boolean(gesture?.precision);
+    hideAim();
     gesture = null;
     blockSingle = true;
     pinch = {
-      moved: releasing || scrolled,
+      moved: releasing || scrolled || wasAiming,
       aimed,
       start: p.mid,
       prev: p.mid,
@@ -1752,12 +1846,14 @@ export function bindSurface() {
       point,
       mode: mouse && e.button === 2 ? "right" : mode,
       type: e.pointerType,
+      precision: e.pointerType==="touch" && mode==="tap" && precisionMode && !selection,
       zoom: zoomScale > 1,
       scrolling: false,
       sentX: e.clientX,
       sentY: e.clientY,
       sentAt: -Infinity,
     };
+    if (gesture.precision) {priorTap=null;showAim(gesture,e);return;}
     if (fieldProbeSupported && mobileKeyboard() && !mouse && mode==="tap" && e.isTrusted && !keyboardOpen()) {
       fieldProbeID = fieldProbeID % 2147483647 + 1;
       gesture.fieldProbeID=fieldProbeID;
@@ -1790,6 +1886,7 @@ export function bindSurface() {
     }
     if (blockSingle || !gesture || gesture.id !== e.pointerId) return;
     const g = gesture;
+    if (g.precision) {showAim(g,e);e.preventDefault();return;}
     if (
       g.hold &&
       !g.dragging &&
@@ -1831,6 +1928,7 @@ export function bindSurface() {
     endSpaceSwipe(false);
     priorTap = null;
     finishDrag(gesture);
+    hideAim();
     gesture = pinch = null;
     touchPairState = null;
     pointers.clear();
@@ -1931,6 +2029,7 @@ export function bindSurface() {
     pointers.delete(e.pointerId);
     if (gesture?.id === e.pointerId) {
       finishDrag(gesture);
+      hideAim();
       gesture = null;
     }
     if (touchPairState) return;
@@ -1962,22 +2061,28 @@ export function bindSurface() {
     if (pointers.size < 2) pinch = null;
     if (!pointers.size) blockSingle = false;
     if (blocked) {
-      gesture = null;
+      hideAim();gesture = null;
       return;
     }
     if (!g || g.id !== e.pointerId) return;
     clearHold(g);
-    if (scrollGesture(e, true)) {
+    if(g.precision) {
+      const area=$("stage").getBoundingClientRect();
+      if(!geometryStable(g.geometry,imageGeometry()) || document.hidden ||
+        e.clientX<area.left||e.clientX>area.left+area.width||e.clientY<area.top||e.clientY>area.top+area.height) {
+        gesture=null;hideAim();return;
+      }
+    }
+    if (!g.precision && scrollGesture(e, true)) {
       if (!g.pan) startFling(g);
       gesture = null;
       last = g.point;
       return;
     }
     gesture = null;
-    // A keyboard animation can move the screen between down and up. Use
-    // the original contact for touch clicks, but keep drag endpoints live.
     const touchClick = g.type === "touch" && g.mode !== "drag";
-    let end = touchClick ? g.point : norm(e, g.mode === "drag");
+    let end=g.precision?aimPoint(g,e):touchClick?releasePoint(g,e):norm(e,g.mode==="drag");
+    if(g.precision)hideAim();
     if (
       g.dragging &&
       selection &&
@@ -2001,13 +2106,13 @@ export function bindSurface() {
     if (g.mode === "drag") {
       send({ kind: "dragStart", ...g.point });
       send({ kind: "dragEnd", ...end });
-    } else if (distance < SWIPE_THRESHOLD) {
+    } else if (g.precision || distance < SWIPE_THRESHOLD) {
       const tap = g.mode === "tap" && g.type === "touch";
       tapID++;
       tappedAt = performance.now();
       const twice =
         g.mode === "tap" &&
-        priorTap &&
+        !g.precision && priorTap &&
         tappedAt - priorTap.time <= 420 &&
         priorTap.type === g.type &&
         Math.hypot(
@@ -2022,18 +2127,23 @@ export function bindSurface() {
         ...(twice ? { clicks: 2 } : {}),
       });
       priorTap =
-        g.mode === "tap" && !twice && sent !== false
+        g.mode === "tap" && !g.precision && !twice && sent !== false
           ? { time: tappedAt, point: end, type: g.type }
           : null;
       trustedTap = tap && sent && e.isTrusted ? tappedAt : -Infinity;
       fieldChanged();
       if (tap && sent && e.isTrusted!==false) {
         const mapTarget=targetForTouch(fields,end,tappedAt-fieldsAt);
-        if (mapTarget && mapTarget[4]>=3 && e.isTrusted && !document.hidden && underTapPoint(mapTarget,norm(e,true,g.geometry))) {
+        // İlk noktanın prob kanıtı, yakınındaki başka bir düğmeye/editöre taşınmaz.
+        const corrected=Math.hypot((end.x-g.point.x)*g.geometry.width,(end.y-g.point.y)*g.geometry.height);
+        const probeType=g.probedFieldRect&&underTapPoint(g.probedFieldRect,end)
+          ? g.probedFieldType : corrected<=0.75?g.probedFieldType:undefined;
+        if (mapTarget && mapTarget[4]>=3 && e.isTrusted && !document.hidden && underTapPoint(mapTarget,end)
+          && (g.precision||underTapPoint(mapTarget,norm(e,true,g.geometry)))) {
           window.dispatchEvent(new CustomEvent(prefs.autoMic?"mic-tap":"mic-request",{detail:mapTarget[4]}));
-        } else if (g.probedFieldType!==0) {
+        } else if (probeType!==0) {
           const cached=confirmedField && tappedAt-confirmedField.at<1800 && underTapPoint(confirmedField.rect,end) && !fields.some(f=>f[4]===0&&underTapPoint(f,end)) ? confirmedField.rect[4] : null;
-          const type=g.probedFieldType??mapTarget?.[4]??cached;
+          const type=probeType??mapTarget?.[4]??cached;
           if (type===1||type===2) focusField(type,true,tapID);
         }
       }
@@ -2056,11 +2166,19 @@ export function bindSurface() {
   function setMode(m:Mode) {
     if (gesture || selection) cancelAll();
     mode = mode === m ? "tap" : m;
+    if(mode!=="tap")setPrecision(false);
     $("right").classList.toggle("active", mode === "right");
     $("drag").classList.toggle("active", mode === "drag");
   }
   $("right").onclick = () => setMode("right");
   $("drag").onclick = () => setMode("drag");
+  $("precision").onclick = () => {
+    if (gesture || selection) cancelAll();
+    const enabled=!precisionMode;mode="tap";
+    $("right").classList.toggle("active",false);$("drag").classList.toggle("active",false);
+    setPrecision(enabled);
+    if(enabled)feedback("Hedefi büyüteçte ayarla, bırakınca tıkla.");
+  };
   $("zoom").onclick = () => {
     applyZoom(zoomScale > 1 ? 1 : 2);
     recordCenter();

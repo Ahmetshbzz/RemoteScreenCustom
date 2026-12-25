@@ -1,5 +1,7 @@
 import { finite, isRecord } from "./panelTypes.ts";
 import { probeId } from "./inputRoute.ts";
+import { nativeLatency,serverLatency } from "./latencyTrace.ts";
+import type { NativeLatency,ServerLatency } from "./latencyTrace.ts";
 import { validFieldRect } from "./fieldKeyboard.ts";
 import type { FieldRect } from "./fieldKeyboard.ts";
 export interface CaptureStats {capture?:number;encode?:number;drops?:number;seq?:number;time?:number;hw?:boolean;hevc?:boolean;idle?:boolean;}
@@ -7,6 +9,7 @@ export interface ControlMessage {
   error?:string; permissionPending?:boolean; inputRejected?:boolean; dictation?:boolean; known?:boolean; initial?:boolean;
   clipboard?:number; available?:boolean; fields?:FieldRect[]; fieldProbe?:number; fieldTap?:number; fieldType?:number; fieldRect?:FieldRect;
   idleFps?:number; ice?:RTCIceServer[]; idleFpsSupported?:boolean; fieldProbeSupported?:boolean; inputFenceSupported?:boolean; inputBarrierAck?:number;
+  latencyTraceSupported?:boolean; latencyTrace?:NativeLatency; latencyReport?:ServerLatency;
   answer?:RTCSessionDescriptionInit; rtcCodec?:string; rtcHevcLevel?:number; fallback?:boolean; pong?:number; stats?:CaptureStats;
 }
 function iceServers(value:unknown):RTCIceServer[]|undefined {
@@ -37,9 +40,11 @@ export function decodeControlMessage(data:unknown):ControlMessage|null {
   if(!isRecord(value))return null;
   const result:ControlMessage={};
   for(const key of ["error","rtcCodec"] as const){const v=value[key];if(typeof v==="string")result[key]=v;}
-  for(const key of ["permissionPending","inputRejected","dictation","known","initial","available","idleFpsSupported","fieldProbeSupported","inputFenceSupported","fallback"] as const){const v=value[key];if(typeof v==="boolean")result[key]=v;}
+  for(const key of ["permissionPending","inputRejected","dictation","known","initial","available","idleFpsSupported","fieldProbeSupported","inputFenceSupported","latencyTraceSupported","fallback"] as const){const v=value[key];if(typeof v==="boolean")result[key]=v;}
   for(const key of ["clipboard","fieldProbe","fieldTap","fieldType","idleFps","rtcHevcLevel","pong"] as const){const v=value[key];if(finite(v))result[key]=v;}
   if(probeId(value.inputBarrierAck))result.inputBarrierAck=value.inputBarrierAck;
+  const native=nativeLatency(value.latencyTrace);if(native)result.latencyTrace=native;
+  const server=serverLatency(value.latencyReport);if(server)result.latencyReport=server;
   if(Array.isArray(value.fields))result.fields=value.fields.filter(validFieldRect);
   if(validFieldRect(value.fieldRect))result.fieldRect=value.fieldRect;
   const ice=iceServers(value.ice);if(ice)result.ice=ice;
