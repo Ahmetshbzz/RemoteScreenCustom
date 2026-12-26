@@ -37,7 +37,7 @@ Yalnızca yerelde denemek için:
 ./Start.command
 ```
 
-Panel parolası `909090` olur. Aynı Mac’te [yerel paneli](http://127.0.0.1:8790) açın. Mac’in ekran kaydı ve erişilebilirlik izinleri gerekir. İnternetten bağlanmadan önce [HTTPS, tünel, ICE ve oturum ayarlarını](realtime/README.md) inceleyin.
+Panel parolası `808080` olur. Aynı Mac’te [yerel paneli](http://127.0.0.1:8790) açın. Mac’in ekran kaydı ve erişilebilirlik izinleri gerekir. İnternetten bağlanmadan önce [HTTPS, tünel, ICE ve oturum ayarlarını](realtime/README.md) inceleyin.
 
 - **Bilgisayar ve tablet** için Mac görüntüsüne tıklayın. Fare hareketi, sağ tık, çift tık, basılı sürükleme ve iki eksende tekerlek veya trackpad kaydırması desteklenir. Dokunmatik ekran hareketleri aynı cihazda kullanılabilir. Destekleyen tarayıcılarda **Tam ekran** düğmesi görünür.
 - **Fiziksel klavye** görüntü odaktayken çalışır. Shift + Esc ile odağı bırakın. Ctrl veya ⌘ ile A, C, X, V, Z, Y, F, S, B, I, U ve Shift + Z Mac kısayollarına çevrilir. Ctrl + V Mac panosunu kullanır. Yerel panodaki metin için panelin yapıştır komutunu kullanın.

@@ -327,7 +327,7 @@ fn credentials() -> anyhow::Result<([u8; 32], [u8; 32])> {
         reader.read_exact(&mut digest)?;
         return Ok((salt, digest));
     }
-    let password = std::env::var("RS_PANEL_PASSWORD").unwrap_or_else(|_| "909090".into());
+    let password = std::env::var("RS_PANEL_PASSWORD").unwrap_or_else(|_| "808080".into());
     anyhow::ensure!(
         !password.is_empty() && password.len() <= 256,
         "Invalid length"

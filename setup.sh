@@ -389,7 +389,7 @@ write_auth() {
   log "Preparing the panel password"
   local secret="$SUPPORT/auth.secret"
   local printed="$SUPPORT/panel-password"
-  local password="${RS_PANEL_PASSWORD:-909090}"
+  local password="${RS_PANEL_PASSWORD:-808080}"
   if [ -z "$password" ]; then
     echo "Panel password must not be empty." >&2
     exit 1
