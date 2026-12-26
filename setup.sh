@@ -626,12 +626,10 @@ prepare_origin() {
 
 start_services() {
   log "Starting panel, tunnel, and watchdog"
-  if named_tunnel_ready; then
-    load_agent local.remotescreencustom.tunnel
-  else
+  if ! named_tunnel_ready; then
     wait_for_quick_tunnel
+    install_agents
   fi
-  install_agents
   load_agent local.remotescreencustom.panel
   if named_tunnel_ready; then
     load_agent local.remotescreencustom.tunnel

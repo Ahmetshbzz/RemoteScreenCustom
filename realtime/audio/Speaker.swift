@@ -21,6 +21,16 @@ func processObject(_ pid: pid_t) -> AudioObjectID? {
   return status == noErr && object != kAudioObjectUnknown ? object : nil
 }
 
+let expectedReceiverPath: String? = {
+  var path = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+  let length = proc_pidpath(getpid(), &path, UInt32(path.count))
+  guard length > 0 else { return nil }
+  return URL(fileURLWithPath: String(cString: path))
+    .deletingLastPathComponent()
+    .appendingPathComponent("receiver")
+    .path
+}()
+
 func receiverPIDs() -> [pid_t] {
   let bytes = proc_listallpids(nil, 0)
   guard bytes > 0 else { return [] }
@@ -32,7 +42,12 @@ func receiverPIDs() -> [pid_t] {
     var path = [CChar](repeating: 0, count: Int(MAXPATHLEN))
     let length = proc_pidpath(pid, &path, UInt32(path.count))
     guard length > 0 else { continue }
-    if String(cString: path).hasSuffix("/receiver") { found.append(pid) }
+    let procPath = String(cString: path)
+    if let expected = expectedReceiverPath {
+      if procPath == expected { found.append(pid) }
+    } else if procPath.hasSuffix("/receiver") {
+      found.append(pid)
+    }
   }
   return found.sorted()
 }

@@ -164,9 +164,9 @@ async fn login(State(app): State<App>, Json(data): Json<Value>) -> Result<Respon
             return Err(Code::TOO_MANY_REQUESTS);
         }
     }
-    // Keep the phone signed in across Safari restarts and server restarts.
-    // Only an explicit logout clears the saved device.
-    let remember = app.device_file.is_some();
+    // Keep the phone signed in across Safari restarts and server restarts unless
+    // the user explicitly unchecks "remember". Explicit logout clears the saved device.
+    let remember = app.device_file.is_some() && data["remember"].as_bool().unwrap_or(true);
     let salt = app.salt;
     let key = tokio::task::spawn_blocking(move || {
         hash(data["password"].as_str().unwrap_or_default(), &salt)
@@ -617,6 +617,14 @@ mod tests {
         let (mut app, p) = fixture();
         let path = std::env::temp_dir().join(format!("rs-{}.secret", rand::random::<u128>()));
         Arc::get_mut(&mut app).unwrap().device_file = Some(path.clone());
+        let r = login(
+            State(app.clone()),
+            Json(json!({"password":p,"remember":false})),
+        )
+        .await
+        .unwrap();
+        assert!(!header(r.headers(), "set-cookie").contains("Max-Age="));
+        assert!(!path.exists());
         let r = login(
             State(app.clone()),
             Json(json!({"password":p,"remember":true})),

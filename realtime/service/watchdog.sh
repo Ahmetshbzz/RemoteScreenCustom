@@ -29,7 +29,13 @@ restart() {
   if launchctl kickstart "$@"; then note "launchd recovery requested: $*"
   else note "launchd recovery failed: $*"; fi
 }
-local_code=$(probe 3 http://127.0.0.1:8791/)
+PANEL_PORT=8791
+PLIST="$HOME/Library/LaunchAgents/local.remotescreencustom.panel.plist"
+if [ -f "$PLIST" ] && command -v plutil >/dev/null 2>&1; then
+  parsed_port=$(plutil -extract EnvironmentVariables.RS_PORT raw "$PLIST" 2>/dev/null || true)
+  if printf '%s' "$parsed_port" | grep -Eq '^[1-9][0-9]{3,4}$'; then PANEL_PORT="$parsed_port"; fi
+fi
+local_code=$(probe 3 "http://127.0.0.1:${PANEL_PORT}/")
 if ! healthy "$local_code"; then
   [ "$panel_fail" -ge 3 ] || panel_fail=$((panel_fail + 1))
   tunnel_fail=0 # origin is unhealthy; public response can't identify a tunnel problem
