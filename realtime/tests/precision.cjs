@@ -26,6 +26,13 @@ const password = require("node:fs").readFileSync(0,"utf8").trim();
       await page.fill("#password",password);
       await page.locator("form").evaluate(el=>el.requestSubmit());
       await page.waitForFunction(()=>document.querySelector("#frameWait").hidden,{},{timeout:35000});
+      if (viewport.width > viewport.height) {
+        const stage=await page.locator("#stage").boundingBox();
+        const header=await page.locator("header").boundingBox();
+        const tools=await page.locator(".controls").boundingBox();
+        assert.equal(stage.height,viewport.height);
+        assert.ok(header.x+header.width<=stage.x && tools.x>=stage.x+stage.width);
+      }
       await page.locator("#precision").click();
       const result=await page.evaluate(async()=>{
         const screen=document.querySelector("#screen");

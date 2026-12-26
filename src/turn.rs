@@ -13,6 +13,38 @@ pub fn key_path() -> Option<std::path::PathBuf> {
     path.exists().then_some(path)
 }
 
+// Start during authenticated HTML delivery or login. Concurrent control
+// upgrades join the same bounded request, scoped to this session.
+pub fn prepare(session: Arc<Session>) {
+    if let Some(path) = key_path() {
+        tokio::spawn(async move {
+            tokio::select! {
+                _ = session.expired() => {}
+                _ = cached(&session, &path) => {}
+            }
+        });
+    }
+}
+
+pub async fn cached(session: &Session, path: &Path) -> Option<RTCIceServer> {
+    let mut cache = session.turn_cache.lock().await;
+    if let Some((at, relay)) = cache.as_ref() {
+        // A failed prefetch must not make the waiting socket retry for another 4s.
+        if at.elapsed() < Duration::from_secs(if relay.is_some() { 90 } else { 2 }) {
+            return relay.clone();
+        }
+    }
+    let mut result = None;
+    for _ in 0..2 {
+        if let Ok(Ok(relay)) = tokio::time::timeout(Duration::from_secs(2), credentials(path)).await {
+            result = Some(relay);
+            break;
+        }
+    }
+    *cache = Some((Instant::now(), result.clone()));
+    result
+}
+
 // Only called after authentication. Keep the long-lived bearer token out of
 // process arguments, environment variables, browser messages and logs.
 pub async fn credentials(path: &Path) -> Result<RTCIceServer> {

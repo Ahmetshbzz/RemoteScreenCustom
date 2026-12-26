@@ -423,6 +423,14 @@ async fn rtc(
         .await?,
     ));
     let pc = &peer.0;
+    // Wake the packetizer immediately on DTLS readiness. Notify retains a
+    // permit even when the transition races with sending the SDP answer.
+    let state_changed = Arc::new(tokio::sync::Notify::new());
+    let wake = state_changed.clone();
+    pc.on_peer_connection_state_change(Box::new(move |_| {
+        wake.notify_one();
+        Box::pin(async {})
+    }));
     let last_echo = Arc::new(Mutex::new(Instant::now() - Duration::from_secs(1)));
     pc.on_data_channel(Box::new(move |channel| {
         let commands = commands.clone();
@@ -507,14 +515,9 @@ async fn rtc(
                     eprintln!("[rtc] rejected ICE candidate");
                 }
             }
-            _ = interval.tick() => {
-                if !connected && pc.connection_state() == RTCPeerConnectionState::Connected {
-                    connected = true;
-                    eprintln!("[rtc] connected codec={}", codec.name());
-                    c.waiting = true;
-                }
-                if matches!(pc.connection_state(),RTCPeerConnectionState::Failed | RTCPeerConnectionState::Closed){break}
-            }
+            _ = state_changed.notified() => {}
+            // Keep a timer for bounded keyframe retries on a silent stream.
+            _ = interval.tick() => {}
             packets = sender.read_rtcp() => {
                 if packets?.0.iter().any(|p| p.as_any().is::<PictureLossIndication>()) {
                     c.waiting = true;
@@ -557,6 +560,15 @@ async fn rtc(
                     latency.frame(&f,timestamp,write_started,c.skipped);
                 }
             }
+        }
+        match pc.connection_state() {
+            RTCPeerConnectionState::Connected if !connected => {
+                connected = true;
+                eprintln!("[rtc] connected codec={}", codec.name());
+                c.waiting = true;
+            }
+            RTCPeerConnectionState::Failed | RTCPeerConnectionState::Closed => break,
+            _ => {}
         }
         if connected && c.refresh_due(Instant::now()) {
             tx.send(json!("idr")).await?;
@@ -684,34 +696,14 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
     let key = turn::key_path();
     let rtc_only = turn::rtc_only(key.is_some());
     if let Some(path) = &key {
-        // Reuse only short-lived credentials within the same authenticated
-        // session during rapid Safari tab returns, never the bearer token.
-        let cached = s.turn_cache.lock().unwrap().as_ref()
-            .filter(|(at,_)| at.elapsed() < Duration::from_secs(90))
-            .map(|(_,relay)| relay.clone());
-        let credentials = if let Some(relay) = cached {
-            Ok(relay)
-        } else {
-            // One bounded retry for transient TURN API failures, without
-            // extending the original four-second connection budget.
-            let result = match timeout(Duration::from_secs(2), turn::credentials(path)).await {
-                Ok(Ok(server)) => Ok(server),
-                _ => timeout(Duration::from_secs(2), turn::credentials(path)).await
-                    .map_err(anyhow::Error::from).and_then(|result| result),
-            };
-            if let Ok(relay) = &result {
-                *s.turn_cache.lock().unwrap() = Some((Instant::now(),relay.clone()));
-            }
-            result
-        };
-        match credentials {
-            Ok(relay) => {
+        match turn::cached(s, path).await {
+            Some(relay) => {
                 browser_ice.push(relay.clone());
                 let udp = turn::udp_only(relay);
                 if !udp.urls.is_empty() { server_ice.push(udp); }
                 eprintln!("[rtc] TURN ready");
             }
-            Err(_) => eprintln!("[rtc] TURN unavailable, trying direct ICE"),
+            None => eprintln!("[rtc] TURN unavailable, trying direct ICE"),
         }
     }
     let mut helper = Command::new(path);

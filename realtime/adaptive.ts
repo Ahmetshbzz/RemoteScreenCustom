@@ -100,7 +100,7 @@ export class AdaptiveQuality {
     return null;
   }
   sharp(now: number) {
-    if (!this.bad && this.good>=3 && this.level<5 && now>=this.holdUntil) return this.changeLevel(this.level+1,now);
+    if (!this.bad && this.good>=3 && this.budget>=86 && this.level<5 && now>=this.holdUntil) return this.changeLevel(this.level+1,now);
     return null;
   }
 }

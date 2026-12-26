@@ -73,9 +73,15 @@ const password=require("node:fs").readFileSync(0,"utf8").trim();
     const next=await page.context().newPage();
     let queries=0;
     next.on("request",req=>{if(req.url().endsWith("/api/status"))queries++;});
-    await next.goto(origin);
+    const response=await next.goto(origin);
+    assert.equal(response.headers()["cache-control"],"no-store");
     assert.equal(await next.evaluate(()=>document.documentElement.dataset.session),"active");
     await live(next);
+    const assets=await next.evaluate(()=>performance.getEntriesByType("resource")
+      .filter(e=>/\/(app\.js|style\.css)\?v=[a-f0-9]{64}$/.test(e.name))
+      .map(e=>e.transferSize));
+    assert.equal(assets.length,2);
+    console.log("Repeat JS and CSS transfer sizes",assets);
     assert.equal(queries,0);
     assert.equal(checks,2);
     assert.deepEqual(errors,[]);

@@ -44,7 +44,7 @@ struct Session {
     born: Instant,
     active: Mutex<Instant>,
     revoked: watch::Sender<bool>,
-    turn_cache: Mutex<Option<(Instant, RTCIceServer)>>,
+    turn_cache: tokio::sync::Mutex<Option<(Instant, Option<RTCIceServer>)>>,
     standby: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
     control: Arc<Semaphore>,
     video: Arc<Semaphore>,
@@ -63,7 +63,7 @@ impl Session {
             born: Instant::now(),
             active: Mutex::new(Instant::now()),
             revoked: watch::channel(false).0,
-            turn_cache: Mutex::new(None),
+            turn_cache: tokio::sync::Mutex::new(None),
             standby: Mutex::new(None),
             control: Arc::new(Semaphore::new(1)),
             video: Arc::new(Semaphore::new(1)),
@@ -193,9 +193,11 @@ async fn login(State(app): State<App>, Json(data): Json<Value>) -> Result<Respon
         }
         .map_err(|_| Code::INTERNAL_SERVER_ERROR)?;
     }
-    if let Some(old) = a.current.replace(Arc::new(Session::new(verifier, expires))) {
+    let fresh = Arc::new(Session::new(verifier, expires));
+    if let Some(old) = a.current.replace(fresh.clone()) {
         old.revoked.send_replace(true);
     }
+    turn::prepare(fresh);
     Ok(cookie(&app, &token, remember).into_response())
 }
 async fn logout(State(app): State<App>, h: HeaderMap) -> Result<Response, Code> {
@@ -275,6 +277,24 @@ async fn socket(
             }
         }))
 }
+const SCRIPT: &str = include_str!("../target/panel.js");
+const STYLE: &str = include_str!("../realtime/style.css");
+
+fn asset_version(content: &str) -> String {
+    use sha2::{Digest, Sha256};
+    format!("v={:x}", Sha256::digest(content))
+}
+static JS_VERSION: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| asset_version(SCRIPT));
+static CSS_VERSION: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| asset_version(STYLE));
+
+fn cache_policy(uri: &axum::http::Uri) -> &'static str {
+    match (uri.path(), uri.query()) {
+        ("/app.js", Some(v)) if v == JS_VERSION.as_str() => "private, max-age=31536000, immutable",
+        ("/style.css", Some(v)) if v == CSS_VERSION.as_str() => "private, max-age=31536000, immutable",
+        _ => "no-store",
+    }
+}
+
 async fn guard(State(app): State<App>, req: Request<Body>, next: Next) -> Response {
     let h = req.headers();
     let post = req.method() == "POST";
@@ -289,6 +309,7 @@ async fn guard(State(app): State<App>, req: Request<Body>, next: Next) -> Respon
     {
         return Code::FORBIDDEN.into_response();
     }
+    let cache = cache_policy(req.uri());
     let mut r = next.run(req).await;
     // Explicit WS scheme for browsers that do not match it with 'self'.
     let ws_origin = app.origin.replacen("http", "ws", 1);
@@ -298,7 +319,7 @@ async fn guard(State(app): State<App>, req: Request<Body>, next: Next) -> Respon
     r.headers_mut()
         .insert("content-security-policy", csp.parse().unwrap());
     for (k, v) in [
-        ("cache-control", "no-store"),
+        ("cache-control", if r.status() == Code::OK { cache } else { "no-store" }),
         ("x-content-type-options", "nosniff"),
         ("x-frame-options", "DENY"),
         ("referrer-policy", "no-referrer"),
@@ -403,12 +424,15 @@ async fn main() -> anyhow::Result<()> {
         .route(
             "/",
             get(|State(app): State<App>, h: HeaderMap| async move {
-                let html = include_str!("../realtime/index.html");
-                axum::response::Html(if session(&app, &h).is_ok() {
+                let html = include_str!("../realtime/index.html")
+                    .replace("/app.js", &format!("/app.js?{}", *JS_VERSION))
+                    .replace("/style.css", &format!("/style.css?{}", *CSS_VERSION));
+                axum::response::Html(if let Ok(current) = session(&app, &h) {
+                    turn::prepare(current);
                     let remember = u8::from(app.device_file.is_some());
                     html.replacen("<html ", &format!("<html data-session=\"active\" data-remember=\"{remember}\" "), 1)
                 } else {
-                    html.to_owned()
+                    html
                 })
             }),
         )
@@ -417,7 +441,7 @@ async fn main() -> anyhow::Result<()> {
             get(|| async {
                 (
                     [("content-type", "application/javascript")],
-                    include_str!("../target/panel.js"),
+                    SCRIPT,
                 )
             }),
         )
@@ -426,7 +450,7 @@ async fn main() -> anyhow::Result<()> {
             get(|| async {
                 (
                     [("content-type", "text/css")],
-                    include_str!("../realtime/style.css"),
+                    STYLE,
                 )
             }),
         )
@@ -524,6 +548,18 @@ mod tests {
         headers.insert("cookie", cookie.split(';').next().unwrap().parse().unwrap());
         headers
     }
+    #[test]
+    fn cache_only_current_static_assets() {
+        for (path, body) in [("/app.js", SCRIPT), ("/style.css", STYLE)] {
+            let uri = format!("{path}?{}", asset_version(body)).parse().unwrap();
+            assert!(cache_policy(&uri).contains("immutable"));
+            assert_eq!(cache_policy(&path.parse().unwrap()), "no-store");
+        }
+        for path in ["/", "/api/status", "/app.js?v=old", "/control"] {
+            assert_eq!(cache_policy(&path.parse().unwrap()), "no-store");
+        }
+    }
+
     #[tokio::test]
     async fn reject_foreign_hosts_origins_and_unauthenticated_upgrades() {
         use tower::ServiceExt;

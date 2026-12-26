@@ -404,7 +404,9 @@ function App() {
         </Monitor>
         {connected && (
           <>
-            <span id="status">{data?.status || "Bağlanıyor…"}</span>
+            <span id="status" data-live={/^(RTC|WS) · /.test(data?.status ?? "")}>
+              {data?.status || "Bağlanıyor…"}
+            </span>
             <Tools
               surface={surface}
               closeStats={() => setMetrics(false)}

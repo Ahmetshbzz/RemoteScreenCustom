@@ -78,3 +78,12 @@ test("zoomed reading restores native resolution after healthy samples, not durin
   assert.equal(q.level,5);
   assert.ok(nominalMbps[5]*q.budget<=before);
 });
+test("pinching during recovery cannot bypass the automatic zoom bitrate guard",()=>{
+  const q=new AdaptiveQuality();
+  q.level=4;q.budget=55;
+  q.good=3;
+  assert.equal(q.sharp(3100),null);
+  assert.equal(q.level,4);
+  q.budget=90;
+  assert.equal(q.sharp(3200)?.level,5);
+});
