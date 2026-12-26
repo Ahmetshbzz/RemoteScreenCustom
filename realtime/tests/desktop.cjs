@@ -46,11 +46,28 @@ const engine = process.env.ENGINE === "chromium" ? chromium : webkit;
     assert(hints.includes("prefer-hardware"),"actual Decoder.configure must request hardware preference");
     console.log("DECODER",engine.name(),"real configure hints",hints.join(","));
     const screen = page.locator("#screen");
+    const menu=page.locator("#desktopMenu");
+    const openMenu=async()=>{
+      if(await menu.getAttribute("aria-expanded")!=="true")await menu.click();
+    };
+    assert.ok(await menu.isVisible(),JSON.stringify(await page.evaluate(()=>[matchMedia("(hover:hover)").matches, matchMedia("(pointer:fine)").matches])));
+    assert.ok(!await page.locator(".controls").isVisible());
     const r = await screen.boundingBox();
+    assert.deepEqual(r,{x:0,y:0,width:1280,height:800});
+    await openMenu();
+    assert.ok(await page.locator("#settings").isVisible());
+    if(process.env.CHECK_LAYOUT)await page.screenshot({path:"target/drop-"+engine.name()+".png"});
+    await page.keyboard.press("Escape");
+    assert.equal(await menu.getAttribute("aria-expanded"),"false");
     const x = r.x + r.width / 2,
       y = r.y + r.height / 2;
     await page.mouse.move(x, y);
     await page.waitForFunction(() => commands.some((c) => c.kind === "move"));
+    const cursor=()=>screen.evaluate(el=>getComputedStyle(el).cursor);
+    assert.equal(await cursor(),"none");
+    await page.mouse.move(640,8);
+    assert.notEqual(await menu.evaluate(el=>getComputedStyle(el).cursor),"none");
+    await page.mouse.move(x,y);
     await page.mouse.click(x, y, { button: "right" });
     await page.mouse.dblclick(x, y);
     await page.mouse.down();
@@ -89,6 +106,7 @@ const engine = process.env.ENGINE === "chromium" ? chromium : webkit;
     );
     assert(sent.some((c) => c.key === "ArrowRight" && c.shift));
     await page.keyboard.press("Shift+Escape");
+    assert.notEqual(await cursor(),"none");
     await page.keyboard.press("u");
     assert.equal(
       await page.evaluate(
@@ -105,14 +123,18 @@ const engine = process.env.ENGINE === "chromium" ? chromium : webkit;
     await page.waitForFunction(
       () => document.querySelector("#zoomValue").textContent !== "2×",
     );
-    await page.click("#zoom");
+    await openMenu();
+    await page.click("#desktopZoom");
+    await openMenu();
     if (await page.locator("#fullscreen").isVisible()) {
       await page.click("#fullscreen");
       await page.waitForFunction(() => !!document.fullscreenElement);
+      await openMenu();
       await page.click("#fullscreen");
       await page.waitForFunction(() => !document.fullscreenElement);
       console.log("PASS fullscreen enter and exit");
     }
+    await openMenu();
     await page.click("#settings");
     await page.locator("button").filter({ hasText: "Önceki masaüstü" }).click();
     await page
@@ -139,11 +161,18 @@ const engine = process.env.ENGINE === "chromium" ? chromium : webkit;
         colorScheme: width === 820 ? "dark" : "light",
       });
       await page.waitForTimeout(180);
+      if(width===1366){
+        await page.mouse.click(620,380);
+        await page.mouse.move(2,380);
+        assert.notEqual(await cursor(),"none");
+        await page.mouse.move(620,380);
+        assert.equal(await cursor(),"none");
+      }
       const controls = page.locator(".controls");
       assert(await controls.evaluate((el) => el.scrollWidth <= el.clientWidth));
       assert((await screen.boundingBox()).height > 200);
-      if (process.env.CHECK_LAYOUT)
-        await controls.screenshot({ path: "controls-" + width + ".png" });
+      if (process.env.CHECK_LAYOUT && await controls.isVisible())
+        await controls.screenshot({ path: "target/controls-" + width + ".png" });
     }
     if (engine === chromium) {
       await page.setViewportSize({width:390,height:844});

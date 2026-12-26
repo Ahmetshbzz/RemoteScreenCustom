@@ -151,12 +151,16 @@ export function followSession({ open, report, end, dismiss }: {open:(report:Repo
     lastTick = Date.now();
     const wasPip=pipHeld || pictureInPictureOpen();
     pipHeld=false;
-    if (document.pictureInPictureElement)
-      document.exitPictureInPicture?.().catch(() => {});
-    else {
+    // Exit only our own PiP on an actual return, never on a spurious
+    // pageshow while the user is opening the floating window.
+    if (away && wasPip) {
       const video = document.getElementById?.("player") as HTMLVideoElement|null;
-      if (video?.webkitPresentationMode === "picture-in-picture")
-        video.webkitSetPresentationMode?.("inline");
+      try {
+        if (video && document.pictureInPictureElement===video)
+          document.exitPictureInPicture?.().catch(() => {});
+        else if (video?.webkitPresentationMode==="picture-in-picture")
+          video.webkitSetPresentationMode?.("inline");
+      } catch { /* Still wake the inline receiver. */ }
     }
     if (!wasPip && mobile && away && leftAt != null && lastTick - leftAt >= graceMs) {
       pause(true);
@@ -175,6 +179,22 @@ export function followSession({ open, report, end, dismiss }: {open:(report:Repo
       pause(true);
     }
     resume();
+  };
+  // Closing PiP without foregrounding Safari must release the
+  // screen stream just like a normal background transition.
+  const pipChanged=()=>{
+    if (!away || stopped || !document.hidden) return;
+    if (pictureInPictureOpen()) {
+      clearTimeout(grace);
+      clearTimeout(pipWait);
+      if (!pipHeld && hiddenAt!==null) dispose?.wake?.();
+      pipHeld=true;
+      hiddenAt=Date.now();
+    } else if (pipHeld) {
+      pipHeld=false;
+      away=false;
+      hide();
+    }
   };
   const visibility = () => (document.hidden ? hide() : show());
   // Some iOS restores skip pageshow or visibilitychange. Detect a frozen
@@ -205,6 +225,9 @@ export function followSession({ open, report, end, dismiss }: {open:(report:Repo
     [window, "remote-codec-change", () => { attempts = 0; reconnect(true); }],
     [window, "online", show],
   ];
+  const video=document.getElementById?.("player");
+  if(video?.addEventListener)for(const event of ["enterpictureinpicture","leavepictureinpicture","webkitpresentationmodechanged"])
+    listeners.push([video,event,pipChanged]);
   for (const [target, event, fn] of listeners)
     target.addEventListener(event, fn);
   resume(true);

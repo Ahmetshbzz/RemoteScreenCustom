@@ -51,6 +51,16 @@ Durgun görüntüde otomatik tekrar hedefi 2–4 FPS’dir (sabit 4–10 FPS se�
 | 1024×640 | 60 | 3,5 |
 | 768×480 | 60 | 2 |
 
+## Bilgisayardan kullanım
+
+Üst ortadaki ok tam ekran, yakınlaştırma, görüntü, pano, dosya ve ses denetimlerini açar. Görüntü üzerinde yalnızca Mac’in imleci görünür. Menüde ve görüntünün dışındaki boşluklarda yerel imleç görünür. Klavyeyi Mac’e yönlendirmek için görüntüye tıklayın. **Shift + Esc** ile yerel imleci ve klavye odağını geri alın. Tekrar tıklayınca denetim Mac’e geçer.
+
+## Resim içinde resim
+
+WebRTC görüntüsü açıldıktan sonra Safari’yi arka plana almadan önce **Ölçüm → Resim içinde resim** seçeneğine dokunun. Bilgisayarda aynı seçenek **Performans ve görüntü** altında bulunur. Tarayıcı destek bildirmiyorsa düğme görünmez. Otomatik açılma tarayıcıya bağlıdır.
+
+Panel küçük pencerede aynı canlı videoyu kullanır. Pencereyi arka planda kapatırsanız görüntü aktarımı duraklar. Panele dönünce görüntü yeniden sayfada gösterilir.
+
 ## Telefon kontrolleri
 
 - Ölçüm panelinde Otomatik, H.264 veya H.265 codec tercihi ve otomatik uyarlama veya sabit çözünürlük sınırı ayrı ayrı seçilir; tercihler tarayıcıda saklanır. Codec değişimi görünümü koruyarak bağlantıyı yeniler. H.265 desteklenmezse H.264 WebRTC yedeği korunur; anlaşılmış HEVC düşük profil sınırı ölçümde gösterilir. Küçük kaynak büyütülmez. Tarayıcıdaki kalite seçimi yalnızca akışı ölçekler. macOS `setup.sh` ile kurulan Panel ise her GUI oturumunda başlangıçta mevcutsa gerçek Retina 2048×1280 modunu uygular (`RS_DISPLAY_MODE=keep` ile devre dışı). Yeni tarayıcılar H.265 tercihi ve otomatik çözünürlükle başlar. Önceden kaydedilen seçimler korunur.

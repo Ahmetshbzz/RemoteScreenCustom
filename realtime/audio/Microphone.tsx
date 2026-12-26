@@ -314,7 +314,7 @@ export default function Microphone({ surface }: {surface:React.RefObject<ReturnT
         id="mic"
         onClick={() => toggle()}
         aria-label={
-          state === "off" ? "iPhone mikrofonunu aç" : "Mikrofonu kapat"
+          state === "off" ? "Mikrofonu aç" : "Mikrofonu kapat"
         }
         aria-pressed={state !== "off"}
       >

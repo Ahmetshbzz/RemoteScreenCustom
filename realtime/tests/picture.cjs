@@ -1,0 +1,62 @@
+// Real isolated RTC. Chromium uses native PiP; WebKit emulates only the iOS
+// presentation API, including its synchronous user activation requirement.
+const {chromium,webkit}=require("playwright");
+const assert=require("node:assert/strict");
+const password=require("node:fs").readFileSync(0,"utf8").trim();
+(async()=>{
+  const engine=process.env.ENGINE==="webkit"?webkit:chromium;
+  const browser=await engine.launch({executablePath:engine===webkit?process.env.WEBKIT_PATH:process.env.CHROMIUM_PATH});
+  try {
+    const page=await browser.newPage({viewport:{width:390,height:844},hasTouch:true,isMobile:true});
+    const errors=[];
+    page.on("pageerror",e=>errors.push(e.message));
+    await page.addInitScript(mock=>{
+      localStorage.setItem("rs-stream-codec","h264");
+      localStorage.setItem("rs-audio-speaker","off");
+      window.transitions=[];
+      window.setHidden=hidden=>{
+        Object.defineProperty(document,"hidden",{value:hidden,configurable:true});
+        document.dispatchEvent(new Event("visibilitychange"));
+      };
+      const send=WebSocket.prototype.send;
+      WebSocket.prototype.send=function(data){
+        if(typeof data==="string" && this.url.endsWith("/control")){
+          const message=JSON.parse(data);
+          if(typeof message.suspend==="boolean")transitions.push(message.suspend);
+        }
+        return send.call(this,data);
+      };
+      if(mock){
+        Object.defineProperty(document,"pictureInPictureEnabled",{value:false});
+        const proto=HTMLVideoElement.prototype;
+        Object.defineProperty(proto,"webkitPresentationMode",{writable:true,value:"inline"});
+        proto.webkitSupportsPresentationMode=mode=>mode==="picture-in-picture";
+        proto.webkitSetPresentationMode=function(mode){
+          if(mode!=="inline" && !navigator.userActivation.isActive)throw Error("missing activation");
+          this.webkitPresentationMode=mode;
+          this.dispatchEvent(new Event("webkitpresentationmodechanged"));
+        };
+      }
+    },engine===webkit);
+    await page.goto("http://127.0.0.1:"+process.env.RS_TEST_PORT+"/");
+    await page.fill("#password",password);
+    await page.locator("form").evaluate(el=>el.requestSubmit());
+    await page.waitForFunction(()=>document.querySelector("#frameWait")?.hidden);
+    await page.click("#stats");
+    console.log(process.env.ENGINE,await page.evaluate(()=>[document.pictureInPictureEnabled,typeof player.requestPictureInPicture,player.readyState]));
+    await page.locator("#pictureMode").click({timeout:5000});
+    await page.waitForFunction(()=>document.pictureInPictureElement===player || player.webkitPresentationMode==="picture-in-picture",null,{timeout:4000});
+    await page.evaluate(()=>setHidden(true));
+    await page.waitForTimeout(550);
+    assert.deepEqual(await page.evaluate(()=>transitions),[]);
+    await page.evaluate(async()=>{
+      if(document.pictureInPictureElement)await document.exitPictureInPicture();
+      else player.webkitSetPresentationMode("inline");
+    });
+    await page.waitForFunction(()=>transitions[0]===true,null,{timeout:3000});
+    await page.evaluate(()=>setHidden(false));
+    await page.waitForFunction(()=>frameWait.hidden && transitions.at(-1)===false,null,{timeout:4000});
+    assert.deepEqual(errors,[]);
+    console.log("PASS",engine===webkit?"emulated Safari":"native Chromium","PiP, background hold, exit suspends, live return");
+  } finally {await browser.close();}
+})().catch(error=>{console.error(error);process.exitCode=1;});

@@ -124,7 +124,6 @@ export function bindSurface() {
   const player = $("player"),
     canvas = $("canvas"),
     screenBox = $("screen");
-  let canvasPipStream: MediaStream | null = null;
   armPictureInPicture();
   function pictureInPictureOpen() {
     return !!(
@@ -140,40 +139,6 @@ export function bindSurface() {
     player.muted = true;
     player.playsInline = true;
     if (player.paused) player.play().catch(() => {});
-  }
-  function feedCanvasPictureInPicture() {
-    if (!canvas.width || typeof canvas.captureStream !== "function") return;
-    const track = canvasPipStream?.getVideoTracks?.()[0];
-    if (!track || track.readyState !== "live") {
-      canvasPipStream = canvas.captureStream(30);
-      player.srcObject = canvasPipStream;
-    }
-    armPictureInPicture();
-  }
-  function stopCanvasPictureInPicture() {
-    if (!canvasPipStream) return;
-    canvasPipStream.getTracks().forEach((track) => track.stop());
-    canvasPipStream = null;
-    if (!pictureInPictureOpen()) player.srcObject = null;
-  }
-  function leavePictureInPicture() {
-    if (document.pictureInPictureElement)
-      document.exitPictureInPicture?.().catch(() => {});
-    else if (player.webkitPresentationMode === "picture-in-picture")
-      player.webkitSetPresentationMode?.("inline");
-    if (!canvas.hidden) stopCanvasPictureInPicture();
-  }
-  function enterPictureInPicture() {
-    if (!canvas.hidden) feedCanvasPictureInPicture();
-    if (pictureInPictureOpen() || !player.srcObject || player.readyState < 2)
-      return;
-    armPictureInPicture();
-    try {
-      if (player.requestPictureInPicture && document.pictureInPictureEnabled)
-        player.requestPictureInPicture().catch(() => {});
-      else if (player.webkitSupportsPresentationMode?.("picture-in-picture"))
-        player.webkitSetPresentationMode?.("picture-in-picture");
-    } catch {}
   }
   // Retain only geometry, never pixels or typed text, across a mobile reload.
   const MAX_ZOOM = 10;
@@ -527,7 +492,6 @@ export function bindSurface() {
       if (decoder?.state === "configured") decoder.close();
       if (callback!==undefined) player.cancelVideoFrameCallback(callback);
       if ($("probe").onclick===armProbe) $("probe").onclick=null;
-      stopCanvasPictureInPicture();
       if (quality.onchange===qualityChanged) quality.onchange=null;
       if (idleFps?.onchange===sendIdleFps) idleFps.onchange=null;
       player.srcObject = null;
@@ -1368,7 +1332,7 @@ export function bindSurface() {
       repairing = false;
       samplingSince=undefined;
       resetEvidence();
-      awaitFrame(2000);
+      if (!document.hidden) awaitFrame(2000);
       lastReply = performance.now();
       rearmVideo();
       quietSince=undefined;
@@ -1377,7 +1341,7 @@ export function bindSurface() {
       signal({ ping: lastReply });
       resume();
       clearTimeout(watchdog);
-      watchdog = setTimeout(
+      if (!document.hidden) watchdog = setTimeout(
         () => fail("Bağlantı zaman aşımına uğradı", true),
         1800,
       );
@@ -1981,12 +1945,24 @@ export function bindSurface() {
     return true;
   }
   const motion = desktopMotion((event) => send(event));
+  // The capture already contains the Mac cursor. Only suppress the local
+  // arrow over actual pixels, never in letterbox margins or panel menus.
+  let localCursor=false;
+  function remoteCursor(over:boolean) {
+    screenBox.classList.toggle("remoteCursor",over && !localCursor && !!frameWait.hidden);
+  }
+  screenBox.addEventListener("pointerleave",()=>remoteCursor(false));
+  screenBox.addEventListener("pointerenter",e=>{
+    if(e.pointerType==="mouse")remoteCursor(!!norm(e));
+  });
   screenBox.addEventListener("keydown", (e) => {
     physicalKeys.add(e.code||e.key);
     cancelFling();
     if (document.activeElement !== screenBox || document.hidden || keyboardOpen()) return;
     if (e.shiftKey && e.key === "Escape") {
       e.preventDefault();
+      localCursor=true;
+      remoteCursor(false);
       screenBox.blur();
       return;
     }
@@ -2047,7 +2023,11 @@ export function bindSurface() {
     const geometry = imageGeometry();
     const point = norm(e, false, geometry);
     if (!point || !geometry) return;
-    if (mouse && !keyboardOpen()) screenBox.focus?.({preventScroll:true});
+    if (mouse && !keyboardOpen()) {
+      localCursor=false;
+      remoteCursor(true);
+      screenBox.focus?.({preventScroll:true});
+    }
     gesture = {
       geometry,
       downAt: performance.now(),
@@ -2055,7 +2035,7 @@ export function bindSurface() {
       x: e.clientX,
       y: e.clientY,
       point,
-      mode: mouse && e.button === 2 ? "right" : mode,
+      mode: mouse ? (e.button === 2 || (e.ctrlKey && /Mac/.test(navigator.platform)) ? "right" : "tap") : mode,
       type: e.pointerType,
       precision: e.pointerType==="touch" && mode==="tap" && precisionMode && !selection,
       zoom: zoomScale > 1,
@@ -2090,7 +2070,8 @@ export function bindSurface() {
   $("screen").addEventListener("pointermove", (e) => {
     if (e.pointerType === "mouse" && !pointers.size && !e.buttons && !selection && !document.hidden) {
       const point = norm(e);
-      if (point) motion.queue("move", point);
+      remoteCursor(!!point);
+      if (point && !localCursor && frameWait.hidden) motion.queue("move", point);
       return;
     }
     if (!pointers.has(e.pointerId)) return;
@@ -2131,6 +2112,7 @@ export function bindSurface() {
     if (g.type === "mouse" && g.mode === "tap" && Math.hypot(e.clientX-g.x,e.clientY-g.y) >= 4)
       g.mode = "drag";
     if (g.mode === "drag") {
+      if (g.type==="mouse") remoteCursor(!!norm(e,false,g.geometry));
       if (selection && !g.moved) {
         if (Math.hypot(e.clientX - g.x, e.clientY - g.y) < 6) return;
         g.moved = true;
@@ -2257,10 +2239,6 @@ export function bindSurface() {
       cancelAll();
       saveStill();
       rememberView();
-      enterPictureInPicture();
-    } else {
-      leavePictureInPicture();
-      // Only presented() may uncover the video after returning.
     }
   });
   function cancelPointer(e:PointerEvent) {

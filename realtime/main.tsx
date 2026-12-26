@@ -2,6 +2,7 @@ import type { Metrics, Timer } from "./panelTypes.ts";
 import { messageOf } from "./panelTypes.ts";
 import type { LucideIcon } from "lucide-react";
 import { desktopLabels } from "./desktopLabels.ts";
+import { PictureButton } from "./PictureButton.tsx";
 import Tools from "./Tools.tsx";
 import FileTransfer from "./FileTransfer.tsx";
 import Microphone from "./audio/Microphone.tsx";
@@ -10,6 +11,7 @@ import React, { useState, useLayoutEffect, useEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import {
   Monitor,
+  ChevronDown,
   Maximize,
   Minimize,
   MousePointer2,
@@ -207,6 +209,7 @@ function Performance({ data, visible, dismiss, pixelZoom }: {pixelZoom:()=>void;
           <MousePointer2 size={16} />Tık gecikmesini ölç
         </button>
       </div>
+      <PictureButton close={dismiss}/>
       <details>
         <summary>Teknik ayrıntılar</summary>
         <div id="numbers">
@@ -240,7 +243,7 @@ const keys: [string,React.ReactNode][] = [
   ["ArrowDown", <ArrowDown />],
   ["ArrowRight", <ArrowRight />],
 ];
-function Fullscreen() {
+function Fullscreen({onSuccess}:{onSuccess?:()=>void}) {
   const [active, setActive] = useState(Boolean(document.fullscreenElement));
   const [failed, setFailed] = useState(false);
   useEffect(() => {
@@ -256,6 +259,7 @@ function Fullscreen() {
     try {
       if (document.fullscreenElement) await document.exitFullscreen();
       else await document.documentElement.requestFullscreen();
+      onSuccess?.();
       document.getElementById("screen")?.focus({ preventScroll: true });
     } catch {
       setFailed(true);
@@ -270,7 +274,7 @@ function Fullscreen() {
   );
 }
 
-function Surface({ connected, metrics, toggle }: {connected:boolean|null;metrics:boolean;toggle:()=>void}) {
+function Surface({ connected, metrics, toggle, desktop }: {connected:boolean|null;metrics:boolean;toggle:()=>void;desktop:boolean}) {
   return (
     <section id="remote" hidden={!connected}>
       <div id="stage" className="stage">
@@ -307,11 +311,11 @@ function Surface({ connected, metrics, toggle }: {connected:boolean|null;metrics
             <span id={id === "zoom" ? "zoomValue" : undefined}>{label}</span>
           </button>
         ))}
-        <Fullscreen />
+        {!desktop && <><Fullscreen />
         <button id="stats" aria-controls="metrics" aria-expanded={metrics} onClick={toggle}>
           <Activity />
           Ölçüm
-        </button>
+        </button></>}
       </div>
       <div id="typing" hidden>
         <div className="editorRow">
@@ -366,7 +370,33 @@ function App() {
     [data, report] = useState<Metrics|null>(null);
   const status=data?.status || "Bağlanıyor…";
   const liveStatus=/^(RTC|WS) · (.+)$/.exec(status);
-  const dismiss = React.useCallback(() => setMetrics(false), []);
+  const [desktop,setDesktop]=useState(false);
+  const [menu,setMenu]=useState(false);
+  const closeMenu=React.useCallback(()=>setMenu(false),[]);
+  const dismiss=React.useCallback(()=>{setMetrics(false);setMenu(false);},[]);
+  useLayoutEffect(()=>{
+    const query=matchMedia("(min-width: 560px) and (hover: hover) and (pointer: fine)");
+    function update() {
+      setDesktop(query.matches);
+      setMenu(false);
+      document.body.classList.toggle("desktop",query.matches);
+    }
+    update();
+    query.addEventListener("change",update);
+    return ()=>{query.removeEventListener("change",update);document.body.classList.remove("desktop");};
+  },[]);
+  useEffect(()=>{
+    if(!menu)return;
+    const escape=(event:KeyboardEvent)=>{
+      if(event.key==="Escape"){
+        event.preventDefault(); event.stopPropagation();
+        closeMenu();
+        document.getElementById("desktopMenu")?.focus({preventScroll:true});
+      }
+    };
+    document.addEventListener("keydown",escape,true);
+    return ()=>document.removeEventListener("keydown",escape,true);
+  },[menu,closeMenu]);
   // FPS changes should not rerender file transfer, audio or clipboard tools.
   const toolbar = React.useMemo(() => (
     <>
@@ -410,6 +440,7 @@ function App() {
   }, []);
   function end(error = "") {
     surface.current?.reset();
+    closeMenu();
     setConnected(false);
     setMetrics(false);
     report(null);
@@ -435,7 +466,14 @@ function App() {
   }, [connected]);
   return (
     <>
-      <header>
+      {connected && desktop && <>
+        <button id="desktopMenu" aria-label="Mac denetimleri" title="Mac denetimleri" aria-expanded={menu}
+          aria-controls="panelHeader" onClick={()=>{setMetrics(false);setMenu(!menu);}}>
+          <ChevronDown size={18}/>
+        </button>
+        {menu && <div className="menuDismiss" onClick={closeMenu}/>}
+      </>}
+      <header id="panelHeader" className={menu?"menuOpen":undefined}>
         <Monitor size={20} role="img" aria-label="Remote Screen">
           <title>Remote Screen</title>
         </Monitor>
@@ -444,6 +482,20 @@ function App() {
             <span id="status" data-live={!!liveStatus}>
               {liveStatus ? <span>{liveStatus[1]}<span className="separator"> · </span><span className="rate">{liveStatus[2]}</span></span> : status}
             </span>
+            {desktop && <>
+              <Fullscreen onSuccess={closeMenu}/>
+              <button id="desktopZoom" onClick={()=>{
+                document.getElementById("zoom")?.click();
+                closeMenu();
+                document.getElementById("screen")?.focus({preventScroll:true});
+              }}>
+                <ZoomIn size={18}/><span>2× yakınlaştır</span><span>Ekrana sığdır</span>
+              </button>
+              <button id="stats" aria-controls="metrics" aria-expanded={metrics}
+                onClick={()=>{closeMenu();toggle();}}>
+                <Activity size={18}/>Performans ve görüntü
+              </button>
+            </>}
             {toolbar}
             <button id="logout" onClick={logout} aria-label="Çıkış">
               <LogOut size={19} />
@@ -466,7 +518,7 @@ function App() {
             onSuccess={() => setConnected(true)}
           />
         )}
-        <Controls connected={connected} metrics={metrics} toggle={toggle} />
+        <Controls connected={connected} metrics={metrics} toggle={toggle} desktop={desktop} />
         <Performance
           data={data}
           visible={metrics}

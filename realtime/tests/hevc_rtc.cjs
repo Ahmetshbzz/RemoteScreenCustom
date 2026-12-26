@@ -105,6 +105,8 @@ let ws;
     }
     if(process.env.RS_TEST_FILE_UPLOAD==="1"){
       await call("Page.setInterceptFileChooserDialog",{enabled:true});
+      await evaluate(`document.querySelector('#desktopMenu[aria-expanded="false"]')?.click()`);
+      await waitFor(()=>evaluate(`document.querySelector('#fileTransfer').getBoundingClientRect().width>0`),3000);
       const button=await evaluate(`(()=>{const r=document.querySelector('#fileTransfer').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()`);
       await call("Input.dispatchMouseEvent",{type:"mousePressed",button:"left",clickCount:1,...button});
       await call("Input.dispatchMouseEvent",{type:"mouseReleased",button:"left",clickCount:1,...button});
