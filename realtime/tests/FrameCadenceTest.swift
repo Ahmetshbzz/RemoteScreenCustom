@@ -59,6 +59,29 @@ import VideoToolbox
     precondition(typing.shouldSubmitSample(at: 2.002, meaningful: false, force: false))
     precondition(typing.shouldRepeat(at: 2.016, force: false))
     print("PASS typing: defer duplicates only, admit small changes and retry immediately")
+    var burst = FrameCadence()
+    burst.willPostInput(at: 0, keyboard: true)
+    burst.submitted(at: 0.010, generation: nil)
+    var repeats = 0
+    for i in 1...24 {
+      let t = 0.010 + Double(i) / 60
+      if burst.shouldRepeat(at: t, force: false) {
+        repeats += 1
+        burst.submitted(at: t, generation: nil)
+      }
+    }
+    precondition(repeats == 11 && !burst.isActive(at: 0.41))
+    precondition(!burst.shouldRepeat(at: 0.55, force: false))
+    precondition(burst.shouldRepeat(at: 0.65, force: false))
+    burst.willPostInput(at: 1, keyboard: true)
+    burst.submitted(at: 1.03, generation: nil)
+    precondition(burst.shouldSubmitSample(at: 1.031, meaningful: false, force: false))
+    burst.suspend()
+    precondition(!burst.shouldRepeat(at: 1.10, force: true))
+    burst.resume(at: 1.12)
+    burst.submitted(at: 1.13, generation: nil)
+    precondition(!burst.shouldRepeat(at: 1.19, force: false))
+    print("PASS short typing burst, minor damage, idle return and cancellation")
     var freshInput = FrameCadence(); freshInput.interacted(at: 1.0); freshInput.interacted(at: 0.9)
     precondition(freshInput.hasRecentInput(at: 1.001) && !freshInput.hasRecentInput(at: 1.251))
     print("PASS latest-frame mailbox coalesces 1000 callbacks; input fast path bounded; dirty metadata classified")

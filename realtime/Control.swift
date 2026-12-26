@@ -11,12 +11,13 @@ final class Input {
   private let readField: (Int, CGPoint) -> Void
   private let probeStart: (Int, Double, Double) -> Void
   private let probePosted: (Int, Double) -> Void
-  private let beforeInput: (Double) -> Void
+  enum Interaction { case keyboard, tap }
+  private let beforeInput: (Double, Interaction) -> Void
   init(permissions: @escaping () -> Bool = { CGPreflightScreenCaptureAccess() && AXIsProcessTrusted() },
        readField: @escaping (Int, CGPoint) -> Void = { probeField($0, at: $1) },
        probeStart: @escaping (Int, Double, Double) -> Void = { _, _, _ in },
        probePosted: @escaping (Int, Double) -> Void = { _, _ in },
-       beforeInput: @escaping (Double) -> Void = { _ in }) {
+       beforeInput: @escaping (Double, Interaction) -> Void = { _, _ in }) {
     self.readField = readField
     self.permissions = permissions
     self.probeStart = probeStart
@@ -78,7 +79,7 @@ final class Input {
           }
         }
       }
-      beforeInput(now())
+      beforeInput(now(), .keyboard)
       press(move < 0 ? 123 : 124, abs(move))
       press(51, erase)
       if !text.isEmpty { keyboard.events(for: text) { $0.post(tap: .cghidEventTap) } }
@@ -87,7 +88,7 @@ final class Input {
       guard let text = req["text"] as? String, text.utf16.count <= 512 else {
         return ["ok": false, "error": "bad text"]
       }
-      beforeInput(now())
+      beforeInput(now(), .keyboard)
       keyboard.events(for: text) { $0.post(tap: .cghidEventTap) }
       releaseStuckModifiers()
     } else if kind == "key" {
@@ -99,7 +100,7 @@ final class Input {
       guard let key = req["key"] as? String, let code = codes[key] else {
         return ["ok": false, "error": "bad key"]
       }
-      beforeInput(now())
+      beforeInput(now(), .keyboard)
       if ["Tab","Enter","Escape"].contains(key) { invalidateFieldMap() }
       let shifted = req["shift"] as? Bool == true
       func keyEvent(_ code: CGKeyCode, down: Bool, flags: CGEventFlags) {
@@ -131,7 +132,7 @@ final class Input {
           guard let id = req["tapID"] as? Int, (1...2_147_483_647).contains(id) else { return ["ok": false] }
         }
         let postAt = now()
-        beforeInput(postAt)
+        beforeInput(postAt, .tap)
         if let probeID { probeStart(probeID, receivedAt, postAt) }
         releaseStuckModifiers()
         for type in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {

@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const password=require('node:fs').readFileSync(0,'utf8').trim();
 (async()=>{
  const engine=process.env.ENGINE==='webkit'?webkit:chromium;
- const browser=await engine.launch({executablePath:engine===chromium?process.env.CHROMIUM_PATH:undefined});
+ const browser=await engine.launch({executablePath:engine===chromium?process.env.CHROMIUM_PATH:process.env.WEBKIT_PATH});
  try {
   const page=await browser.newPage({viewport:{width:390,height:844},hasTouch:true,isMobile:true});
   await page.addInitScript(()=>Object.defineProperty(navigator,'maxTouchPoints',{value:5}));

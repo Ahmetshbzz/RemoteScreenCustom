@@ -70,15 +70,19 @@ export class AdaptiveQuality {
     const jitterLimit=finite(s.sourceFps)&&s.sourceFps>0
       ? Math.max(180,1400/s.sourceFps):180;
     const jitter=finite(s.jitterMs)&&s.jitterMs>jitterLimit;
+    // During motion, cut bitrate earlier when delay builds and the phone
+    // is already missing frames. Never penalize a quiet desktop for low FPS.
+    const fallingBehind=s.idle===false && finite(s.sourceFps) && s.sourceFps>=20 &&
+      finite(s.fps) && s.fps<s.sourceFps*.8 && finite(s.jitterMs) && s.jitterMs>95;
     const lossy=(s.lost??0)>=3 && finite(s.lossRatio)&&s.lossRatio>.025;
     const drops=(s.drops??0)>=4;
     // A changed but now stable route (e.g. Wi-Fi to mobile) may have a
     // permanently higher baseline. Relearn it only with no other congestion.
-    this.stableHigh=delayGrowth&&!queue&&!jitter&&!lossy&&!drops&&
+    this.stableHigh=delayGrowth&&!queue&&!jitter&&!fallingBehind&&!lossy&&!drops&&
       rtt!==undefined&&this.lastRtt!==undefined&&Math.abs(rtt-this.lastRtt)<30?this.stableHigh+1:0;
     this.lastRtt=rtt;
     if(this.stableHigh>=8){this.rttFloor=rtt;delayGrowth=false;this.stableHigh=0;}
-    const congested=Boolean(delayGrowth||queue||jitter||lossy||drops);
+    const congested=Boolean(delayGrowth||queue||jitter||fallingBehind||lossy||drops);
     this.bad=congested?Math.min(30,this.bad+1):0;
     // Neither a paused stream nor a stale packet constitutes recovery proof.
     const healthyPresentation=finite(s.fps)&&s.fps>0&&

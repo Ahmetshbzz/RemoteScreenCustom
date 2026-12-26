@@ -52,6 +52,7 @@ export default function Tools({ surface, closeStats }: {surface:React.RefObject<
     notify((n) => (n?.revision === revision ? null : n));
   }
   const manual = useRef<HTMLTextAreaElement|null>(null);
+  const [speed, setSpeed] = useState<number>();
   const [expanded, expand] = useState(false);
   const close = () => {
     request.current?.abort();
@@ -290,6 +291,7 @@ export default function Tools({ surface, closeStats }: {surface:React.RefObject<
         onClick={() => {
           if (open) return close();
           closeStats();
+          setSpeed(surface.current?.prefs.speed);
           show(true);
         }}
       >
@@ -506,16 +508,19 @@ export default function Tools({ surface, closeStats }: {surface:React.RefObject<
               </label>
             ))}
             <label className="quality">
-              Kaydırma hassasiyeti
+              <span>Kaydırma hassasiyeti <strong>{speed?.toFixed(1).replace(".", ",")}</strong></span>
               <input
+                aria-label="Kaydırma hassasiyeti"
+                style={{minWidth:0,flex:1,marginLeft:8}}
                 type="range"
                 min="0.2"
                 max="3.5"
                 step="0.1"
                 defaultValue={surface.current?.prefs.speed}
-                onChange={(e) =>
-                  surface.current?.preference("speed", Number(e.target.value))
-                }
+                onChange={(e) => {
+                  setSpeed(e.target.valueAsNumber);
+                  surface.current?.preference("speed", e.target.valueAsNumber);
+                }}
               />
             </label>
             <label className="quality">

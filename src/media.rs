@@ -386,6 +386,7 @@ async fn rtc(
     prefer_hevc: bool,
     ice: Vec<RTCIceServer>,
     mut candidates: mpsc::Receiver<RTCIceCandidateInit>,
+    trickle: bool,
     mut frames: watch::Receiver<Option<Frame>>,
     tx: mpsc::Sender<Value>,
     commands: mpsc::Sender<ControlPacket>,
@@ -451,10 +452,27 @@ async fn rtc(
     let sender = pc.add_track(track.clone()).await?;
     pc.set_remote_description(remote).await?;
     let answer = pc.create_answer(None).await?;
-    let mut gathered = pc.gathering_complete_promise().await;
-    pc.set_local_description(answer).await?;
-    let _ = timeout(Duration::from_secs(5), gathered.recv()).await;
-    tx.send(json!({"answer":pc.local_description().await,"rtcCodec":codec.name(),"rtcHevcLevel":match codec { RtcVideoCodec::Hevc {level,..}=>Some(level), _=>None }}))
+    // Queue local candidates separately so the answer always precedes them.
+    // Older clients still expect the candidates embedded in the SDP.
+    let (local_tx, mut local_rx) = mpsc::channel(64);
+    let description = if trickle {
+        pc.on_ice_candidate(Box::new(move |candidate| {
+            let local_tx = local_tx.clone();
+            Box::pin(async move {
+                if let Some(candidate) = candidate && let Ok(init) = candidate.to_json() {
+                    let _ = local_tx.send(init.candidate).await;
+                }
+            })
+        }));
+        pc.set_local_description(answer.clone()).await?;
+        answer
+    } else {
+        let mut gathered = pc.gathering_complete_promise().await;
+        pc.set_local_description(answer).await?;
+        let _ = timeout(Duration::from_secs(5), gathered.recv()).await;
+        pc.local_description().await.context("Missing local answer")?
+    };
+    tx.send(json!({"answer":description,"rtcCodec":codec.name(),"rtcHevcLevel":match codec { RtcVideoCodec::Hevc {level,..}=>Some(level), _=>None }}))
         .await?;
     let mut c = Continuity::default();
     let mut clock = RtpClock {
@@ -470,6 +488,9 @@ async fn rtc(
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         tokio::select! {
+            Some(candidate) = local_rx.recv(), if trickle => {
+                tx.send(json!({"candidate":candidate})).await?;
+            }
             Some(candidate) = candidates.recv() => {
                 if pc.add_ice_candidate(candidate).await.is_err() {
                     eprintln!("[rtc] rejected ICE candidate");
@@ -865,7 +886,7 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
                 if v["offer"].is_object() {
                     if !websocket_only && let Some(candidates) = candidate_rx.take() {
                         eprintln!("[rtc] browser_hevc_capability={} hevc_blocked={} prefer_hevc={}", v["hevcCapability"] == true, v["hevcBlocked"] == true, v["preferHevc"] == true);
-                        stream.spawn(rtc(v["offer"].clone(),v["preferHevc"] == true,server_ice.clone(),candidates,s.frames.subscribe(),tx.clone(),commands.clone(),latency.clone()));
+                        stream.spawn(rtc(v["offer"].clone(),v["preferHevc"] == true,server_ice.clone(),candidates,v["trickle"] == true,s.frames.subscribe(),tx.clone(),commands.clone(),latency.clone()));
                     }
                     continue
                 }
@@ -1295,12 +1316,28 @@ mod tests {
             let (frames_tx,frames_rx)=watch::channel(None);
             let (answer_tx,mut answer_rx)=mpsc::channel(16);
             let (commands_tx,mut commands_rx)=mpsc::channel(16);
-            let task=tokio::spawn(rtc(offer,prefer_hevc,server_ice,candidates,frames_rx,answer_tx,commands_tx,Arc::new(LatencyTrace::default())));
+            let server_needs_relay = !server_ice.is_empty();
+            let task=tokio::spawn(rtc(offer,prefer_hevc,server_ice,candidates,!prefer_hevc,frames_rx,answer_tx,commands_tx,Arc::new(LatencyTrace::default())));
             let message=timeout(Duration::from_secs(8),answer_rx.recv()).await?.unwrap();
             assert_eq!(message["rtcCodec"],codec.name());
             let answer:RTCSessionDescription=serde_json::from_value(message["answer"].clone())?;
             assert!(answer.sdp.contains(if prefer_hevc {"H265/90000"} else {"H264/90000"}));
+            if !prefer_hevc { assert!(!answer.sdp.contains("a=candidate:")); }
             client.set_remote_description(answer).await?;
+            if !prefer_hevc {
+                timeout(Duration::from_secs(5), async {
+                    while let Some(event) = answer_rx.recv().await {
+                        if let Some(value) = event["candidate"].as_str() {
+                            client.add_ice_candidate(RTCIceCandidateInit {
+                                candidate: value.to_owned(), ..Default::default()
+                            }).await?;
+                            if server_needs_relay && !value.contains(" typ relay") { continue; }
+                            return Ok::<(),anyhow::Error>(());
+                        }
+                    }
+                    anyhow::bail!("No server candidate")
+                }).await??;
+            }
             timeout(Duration::from_secs(8),async{
                 while dc.ready_state()!=webrtc::data_channel::data_channel_state::RTCDataChannelState::Open {
                     tokio::time::sleep(Duration::from_millis(10)).await;

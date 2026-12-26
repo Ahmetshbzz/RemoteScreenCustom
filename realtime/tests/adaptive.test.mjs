@@ -56,3 +56,11 @@ test("normal idle RTC frame dwell is not network congestion",()=>{
   assert.deepEqual(feed(q,{...good,idle:true,sourceFps:4,fps:4,jitterMs:250},15),[]);
   assert(feed(q,{...good,idle:true,sourceFps:4,fps:4,jitterMs:600},6,15000).some(c=>c.budget<100));
 });
+test("motion with both jitter and presentation loss lowers budget before resolution",()=>{
+  const delayed={...good,jitterMs:120,fps:35};
+  const q=new AdaptiveQuality();
+  assert.deepEqual(feed(q,delayed,2),[{budget:85}]);
+  assert.equal(q.level,5);
+  for(const sample of [{...delayed,idle:true},{...delayed,fps:60},{...delayed,jitterMs:25}])
+    assert.deepEqual(feed(new AdaptiveQuality(),sample,10),[]);
+});

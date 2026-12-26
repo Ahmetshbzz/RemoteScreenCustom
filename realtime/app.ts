@@ -6,7 +6,7 @@ import type { FieldRect, Point } from "./fieldKeyboard.ts";
 import type { InputCommand } from "./desktop.ts";
 type Geometry = {left:number;top:number;width:number;height:number};
 type Mode = "tap"|"right"|"drag";
-type Gesture = {id:number;type:string;mode:Mode;geometry:Geometry;point:Point;current?:Point|undefined;x:number;y:number;downAt:number;sentAt:number;sentX:number;sentY:number;zoom:boolean;scrolling:boolean;scrollHistory?:{x:number;y:number;at:number}[]|undefined;scrollBlocked?:boolean|undefined;dragging?:boolean|undefined;moved?:boolean|undefined;hold?:Timer|null|undefined;canPan?:boolean|undefined;pan?:boolean|undefined;keepAlive?:Timer|undefined;fieldProbeID?:number|undefined;probedFieldType?:number|undefined;probedFieldRect?:FieldRect|undefined;precision?:boolean|undefined;horizontal?:boolean|undefined;kind?:string|undefined};
+type Gesture = {id:number;type:string;mode:Mode;geometry:Geometry;point:Point;current?:Point|undefined;x:number;y:number;downAt:number;sentAt:number;sentX:number;sentY:number;zoom:boolean;scrolling:boolean;scrollHistory?:{x:number;y:number;at:number}[]|undefined;scrollBlocked?:boolean|undefined;dragging?:boolean|undefined;moved?:boolean|undefined;hold?:Timer|null|undefined;canPan?:boolean|undefined;pan?:boolean|undefined;keepAlive?:Timer|undefined;fieldProbeID?:number|undefined;probedFieldType?:number|undefined;probedFieldRect?:FieldRect|undefined;precision?:boolean|undefined;aimLocked?:boolean;horizontal?:boolean|undefined;kind?:string|undefined};
 type Pair = {distance:number;mid:Cursor};
 type Pinch = {triggered?:boolean|undefined;moved:boolean;aimed:Gesture|null;start:Cursor;prev:Cursor;started:number;first:Point[];sentAt:number;distance:number;scale:number;anchor:Point|null;kind?:string|undefined;horizontal?:boolean|undefined};
 type SpaceSwipe = {count:number;start:Cursor;native:boolean;lifting?:boolean|undefined;key?:string|null|undefined};
@@ -420,6 +420,7 @@ export function bindSurface() {
     let wsHardwarePreference:boolean|undefined;
     let queueLag:number|undefined, lastArrival:number|undefined, lastWsIdle:boolean|undefined, jitterMs:number|undefined, decoderInfo:string|undefined, trackId:string|undefined, pairId:string|undefined;
     let hevcActive = false, hevcTimer:Timer|undefined;
+    let answerReady:Promise<void>|undefined;
     let rtcHevcAttempted = false, rtcFallbackPending = false, rtcAvailable = false;
     let rtcCodec:string|undefined, inboundRtcCodec:string|undefined, rtcHevcLevel:number|undefined;
     let idleFpsSupported = false, idleFpsApplied = 4;
@@ -652,6 +653,8 @@ export function bindSurface() {
         try {
           if ("jitterBufferTarget" in e.receiver)
             e.receiver.jitterBufferTarget = 0;
+          else if (Reflect.has(e.receiver, "playoutDelayHint"))
+            Reflect.set(e.receiver, "playoutDelayHint", 0);
         } catch {}
         player.srcObject = new MediaStream([e.track]);
         armPictureInPicture();
@@ -674,7 +677,7 @@ export function bindSurface() {
       await peer.setLocalDescription(offer);
       if (closed || wsOnly || rtcFallbackPending || pc !== peer) return;
       offered = signal({
-        offer,
+        offer, trickle:true,
         preferHevc: rtcHevcAttempted,
         hevcCapability: supported.some(c => c.mimeType.toLowerCase() === "video/h265"),
         hevcBlocked: rtcPolicy.hevcBlocked,
@@ -1019,13 +1022,24 @@ export function bindSurface() {
       }
       if (m.answer && pc && !wsOnly && !rtcFallbackPending) {
         try {
-          await pc.setRemoteDescription(m.answer);
+          answerReady = pc.setRemoteDescription(m.answer);
+          await answerReady;
           if (!closed && !wsOnly) {
             rtcCodec = m.rtcCodec === "h265" ? "h265" : "h264";
             rtcHevcLevel = rtcCodec === "h265" ? m.rtcHevcLevel : undefined;
           }
         } catch {
           fallback();
+        }
+      }
+      if (m.candidate && pc && answerReady) {
+        const peer = pc;
+        try {
+          await answerReady;
+          if (!closed && !wsOnly && !rtcFallbackPending && pc === peer)
+            await peer.addIceCandidate({candidate:m.candidate, sdpMLineIndex:0});
+        } catch {
+          // Other network interfaces may still succeed, keep the ICE deadline.
         }
       }
       if (m.fallback) fallback();
@@ -1108,7 +1122,7 @@ export function bindSurface() {
       if (history.length > 60) history.shift();
       if (stats && frames && !document.hidden && fresh) {
         if ($("quality").value==="auto") {
-          applyQuality(adaptive.observe({fresh,rtt:video?rtt:(mediaRTT??rtt),fps,
+          applyQuality(adaptive.observe({fresh,rtt:video?rtt:(mediaRTT??inputEcho.value(time)),fps,
             sourceFps:captureFPS,idle:stats.idle,queueMs,jitterMs,lost:lostDelta,
             lossRatio,drops:dropDelta},time));
         }
@@ -1276,6 +1290,20 @@ export function bindSurface() {
   // Hassas tık ayrı ve isteğe bağlıdır. Ekranı büyütmez, piksel tahmin etmez.
   let precisionMode=false, aimAnimation:number|undefined, aimContact:Cursor|null=null;
   const AIM_GAIN=0.36, AIM_SCALE=3;
+  let lensCorner:Point|null=null, lastLensPaint=-Infinity;
+  // A deliberate hold or fine adjustment locks the target until release.
+  // A quick vertical swipe can scroll without switching modes or clicking.
+  function precisionSwipe(g:Gesture, e:Cursor) {
+    if (g.aimLocked) return false;
+    const dx=Math.abs(e.clientX-g.x), dy=Math.abs(e.clientY-g.y);
+    const elapsed=Math.max(1,performance.now()-g.downAt);
+    if (elapsed >= 180 || (dx >= 9 && dx > dy) || (dy >= 9 && dy/elapsed < .24))
+      g.aimLocked=true;
+    if (g.aimLocked || dy < 16 || dy < 1.4*dx || dy/elapsed < .32) return false;
+    g.precision=false;
+    hideAim();
+    return true;
+  }
   function geometryStable(saved:Geometry,current:Geometry|null) {
     return !!current && Math.max(Math.abs(current.left-saved.left),Math.abs(current.top-saved.top),
       Math.abs(current.width-saved.width),Math.abs(current.height-saved.height))<=0.75;
@@ -1295,27 +1323,57 @@ export function bindSurface() {
   }
   function hideAim() {
     if(aimAnimation!==undefined)globalThis.cancelAnimationFrame?.(aimAnimation);
-    aimAnimation=undefined;aimContact=null;
+    aimAnimation=undefined;aimContact=null;lensCorner=null;lastLensPaint=-Infinity;
     $("aimLens").hidden=true;$("aimMark").hidden=true;
     const lens=$("aimSample") as HTMLCanvasElement;
     // Fotoğraf/saklama yok; yalnız aktif temasın geçici yerel görüntüsü.
     lens.getContext?.("2d")?.clearRect(0,0,lens.width,lens.height);
   }
   function showAim(g:Gesture,e:Cursor) {
-    if (!geometryStable(g.geometry,imageGeometry())) {hideAim();return;}
     aimContact={clientX:e.clientX,clientY:e.clientY};
-    const p=g.current=aimPoint(g,e), rect=g.geometry, stage=$("stage").getBoundingClientRect();
+    g.current=aimPoint(g,e);
+    if (aimAnimation===undefined) paintAim(g);
+  }
+  function paintAim(g:Gesture) {
+    const e=aimContact,p=g.current;
+    if (!e || !p || gesture!==g || document.hidden) {hideAim();return;}
+    const rect=g.geometry, stage=$("stage").getBoundingClientRect();
     const lens=$("aimLens"), mark=$("aimMark");
     const x=rect.left+p.x*rect.width-stage.left,y=rect.top+p.y*rect.height-stage.top;
     mark.style.left=x+"px";mark.style.top=y+"px";
     mark.hidden=false;
     const size=Math.max(48,Math.min(126,stage.width-12,stage.height-16));
-    const localY=e.clientY-stage.top;
+    // Anchor the lens in a free corner. Keep it still until a finger or
+    // the crosshair comes close, including on short landscape viewports.
+    const inset=size/2+6;
+    const clearance=(c:Point)=>Math.min(Math.hypot(c.x-x,c.y-y),
+      Math.hypot(c.x-e.clientX+stage.left,c.y-e.clientY+stage.top));
+    if (!lensCorner || clearance(lensCorner)<inset+24) {
+      const corners=[inset,stage.width-inset].flatMap(cx=>
+        [inset,stage.height-inset].map(cy=>({x:cx,y:cy})));
+      const best=corners.reduce((a,b)=>clearance(b)>clearance(a)?b:a);
+      if(!lensCorner || clearance(best)>clearance(lensCorner)+12)lensCorner=best;
+    }
     lens.style.width=size+"px";lens.style.height=size+"px";
-    lens.style.left=clamp(x-size/2,6,Math.max(6,stage.width-size-6))+"px";
-    const above=Math.min(y,localY)-size-22, below=Math.max(y,localY)+22;
-    lens.style.top=clamp(above>=6?above:below,6,Math.max(6,stage.height-size-6))+"px";
+    lens.style.left=(lensCorner.x-size/2)+"px";
+    lens.style.top=(lensCorner.y-size/2)+"px";
     lens.hidden=false;
+    drawLens(p,rect,size);
+    lastLensPaint=performance.now();
+    if (typeof globalThis.requestAnimationFrame==="function") {
+      const refresh=(time:number)=>{
+        if(gesture!==g || !aimContact || document.hidden){hideAim();return;}
+        if(aimContact===e && time-lastLensPaint<65) {
+          aimAnimation=requestAnimationFrame(refresh);
+          return;
+        }
+        if(!geometryStable(rect,imageGeometry())) {cancelAll();return;}
+        paintAim(g);
+      };
+      aimAnimation=requestAnimationFrame(refresh);
+    }
+  }
+  function drawLens(p:Point,rect:Geometry,size:number) {
     const preview=$("aimSample") as HTMLCanvasElement,source=canvas.hidden?player:canvas;
     const width=source===player?player.videoWidth:canvas.width,height=source===player?player.videoHeight:canvas.height;
     const dpr=Math.min(2,globalThis.devicePixelRatio||1),pixelSize=Math.max(1,Math.round(size*dpr));
@@ -1329,17 +1387,6 @@ export function bindSurface() {
     if(r<=l||b<=t)return;
     try{ctx.drawImage(source,l,t,r-l,b-t,(l-left)/w*pixelSize,(t-top)/h*pixelSize,(r-l)/w*pixelSize,(b-t)/h*pixelSize);}
     catch{/* Safari ilk kare hazır değilse hedef işareti yine gerçek konumda. */}
-    if (aimAnimation===undefined && typeof globalThis.requestAnimationFrame==="function") {
-      // Yalnız aktif nişan sırasında kısa güncellemeler; kaydedilmiş görüntü yok.
-      const refreshAt=performance.now()+42;
-      const refresh=(time:number)=>{
-        if(gesture!==g || !aimContact || document.hidden){hideAim();return;}
-        if(time<refreshAt){aimAnimation=requestAnimationFrame(refresh);return;}
-        aimAnimation=undefined;
-        showAim(g,aimContact);
-      };
-      aimAnimation=requestAnimationFrame(refresh);
-    }
   }
   function setPrecision(enabled:boolean) {
     precisionMode=enabled;
@@ -1881,7 +1928,11 @@ export function bindSurface() {
     }
     if (blockSingle || !gesture || gesture.id !== e.pointerId) return;
     const g = gesture;
-    if (g.precision) {showAim(g,e);e.preventDefault();return;}
+    if (g.precision) {
+      e.preventDefault();
+      if (!geometryStable(g.geometry,imageGeometry())) return cancelAll();
+      if (!precisionSwipe(g,e)) {showAim(g,e);return;}
+    }
     if (
       g.hold &&
       !g.dragging &&
@@ -2068,6 +2119,7 @@ export function bindSurface() {
         gesture=null;hideAim();return;
       }
     }
+    if (g.precision) precisionSwipe(g,e);
     if (!g.precision && scrollGesture(e, true)) {
       if (!g.pan) startFling(g);
       gesture = null;
@@ -2076,7 +2128,9 @@ export function bindSurface() {
     }
     gesture = null;
     const touchClick = g.type === "touch" && g.mode !== "drag";
-    let end=g.precision?aimPoint(g,e):touchClick?releasePoint(g,e):norm(e,g.mode==="drag");
+    // Ignore small lift-off jitter so the click stays on the last visible target.
+    const steady=g.precision && aimContact && Math.hypot(e.clientX-aimContact.clientX,e.clientY-aimContact.clientY)<=4;
+    let end=g.precision?(steady && g.current ? g.current : aimPoint(g,e)):touchClick?releasePoint(g,e):norm(e,g.mode==="drag");
     if(g.precision)hideAim();
     if (
       g.dragging &&
@@ -2172,7 +2226,7 @@ export function bindSurface() {
     const enabled=!precisionMode;mode="tap";
     $("right").classList.toggle("active",false);$("drag").classList.toggle("active",false);
     setPrecision(enabled);
-    if(enabled)feedback("Hedefi büyüteçte ayarla, bırakınca tıkla.");
+    if(enabled)feedback("Kaydırmak için hızlıca sürükle. Hassas tık için basılı tut, ayarla ve bırak.");
   };
   $("zoom").onclick = () => {
     applyZoom(zoomScale > 1 ? 1 : 2);
@@ -2442,6 +2496,17 @@ export function bindSurface() {
     const raw = editor.value;
     const value = raw.includes(SENTINEL_CHAR) ? raw.split(SENTINEL_CHAR).join("") : raw;
     if (value === shadowText) return;
+    // Deleting the last complete grapheme needs no full diff.
+    const last = shadow.at(-1);
+    if (last && cursor === shadow.length && value.length + last.length === shadowText.length &&
+        shadowText.startsWith(value) && raw === value) {
+      if (send({kind:"key", key:"Backspace"}) === false || !value || privateMode)
+        return resetTextBuffer();
+      shadow.pop();
+      shadowText = value;
+      cursor--;
+      return;
+    }
     // Common iPhone append: avoid re-segmenting the entire paragraph.
     // Keep Unicode cluster changes, replacements and IME edits on the diff path.
     if (cursor === shadow.length && shadow.length < 512 &&
@@ -2520,7 +2585,8 @@ export function bindSurface() {
       right = editor.selectionEnd;
     if (left === right) {
       if (backward)
-        left -= letters(editor.value.slice(0, left)).at(-1)?.length || 0;
+        left -= left === shadowText.length && editor.value === shadowText
+          ? shadow.at(-1)?.length ?? 0 : letters(editor.value.slice(0, left)).at(-1)?.length ?? 0;
       else right += letters(editor.value.slice(right))[0]?.length || 0;
     }
     if (left === right) return;

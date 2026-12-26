@@ -108,8 +108,8 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
     let generation: UInt64
   }
   private var latest: CapturedFrame?
-  func noteInput(at time: Double) {
-    queue.async { self.cadence.willPostInput(at: time) }
+  func noteInput(at time: Double, keyboard: Bool) {
+    queue.async { self.cadence.willPostInput(at: time, keyboard: keyboard) }
   }
   var cadence = FrameCadence()
   let motion = FrameMotion()
@@ -449,13 +449,13 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
     defer { watcher.cancel() }
     #if CAPTURE_LATENCY_TRACE
     let input = Input(probeStart: { capture.beginLatencyProbe($0, receivedAt: $1, postStartedAt: $2) },
-      probePosted: { capture.latencyProbePosted($0, at: $1) }, beforeInput: { capture.noteInput(at: $0) })
+      probePosted: { capture.latencyProbePosted($0, at: $1) }, beforeInput: { capture.noteInput(at: $0, keyboard: $1 == .keyboard) })
     #else
-    let input = Input(beforeInput: { capture.noteInput(at: $0) })
+    let input = Input(beforeInput: { capture.noteInput(at: $0, keyboard: $1 == .keyboard) })
     #endif
     releaseStuckModifiers()
     defer { input.release() }
-    while let line = await Task.detached(operation: { readLine() }).value {
+    while let line = await Task.detached(priority: .userInitiated, operation: { readLine() }).value {
       if line == "suspend" {
         setFieldScanningPaused(true)
         input.release()

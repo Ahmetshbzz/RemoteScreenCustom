@@ -11,7 +11,7 @@ export function followSession({ open, report, end, dismiss }: {open:(report:Repo
   // Keep a short switch fast, but give Safari a fresh media connection
   // after longer suspensions without navigating or reloading the document.
   const mobile = navigator.maxTouchPoints > 0;
-  const graceMs = mobile ? 3000 : 12000;
+  const graceMs = mobile ? 6000 : 12000;
   let grace:Timer|undefined, hiddenAt:number|null=null, leftAt:number|null=null, pipWait:Timer|undefined, pendingTimeout:Timer|undefined;
   let pipHeld=false;
   let lastTick = Date.now();
@@ -181,7 +181,7 @@ export function followSession({ open, report, end, dismiss }: {open:(report:Repo
   const heartbeat = mobile && setInterval(() => {
     const now = Date.now();
     if (!document.hidden) {
-      if (!away && dispose && now - lastTick >= 4500) {
+      if (!away && dispose && now - lastTick >= graceMs) {
         away = true;
         leftAt = lastTick;
       }

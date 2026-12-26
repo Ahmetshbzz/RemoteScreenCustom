@@ -10,7 +10,7 @@ export interface ControlMessage {
   clipboard?:number; available?:boolean; fields?:FieldRect[]; fieldProbe?:number; fieldTap?:number; fieldType?:number; fieldRect?:FieldRect;
   idleFps?:number; ice?:RTCIceServer[]; rtcOnly?:boolean; idleFpsSupported?:boolean; fieldProbeSupported?:boolean; inputFenceSupported?:boolean; inputBarrierAck?:number;
   latencyTraceSupported?:boolean; latencyTrace?:NativeLatency; latencyReport?:ServerLatency;
-  answer?:RTCSessionDescriptionInit; rtcCodec?:string; rtcHevcLevel?:number; fallback?:boolean; pong?:number; stats?:CaptureStats;
+  candidate?:string; answer?:RTCSessionDescriptionInit; rtcCodec?:string; rtcHevcLevel?:number; fallback?:boolean; pong?:number; stats?:CaptureStats;
 }
 function iceServers(value:unknown):RTCIceServer[]|undefined {
   if(!Array.isArray(value))return;
@@ -48,6 +48,8 @@ export function decodeControlMessage(data:unknown):ControlMessage|null {
   if(Array.isArray(value.fields))result.fields=value.fields.filter(validFieldRect);
   if(validFieldRect(value.fieldRect))result.fieldRect=value.fieldRect;
   const ice=iceServers(value.ice);if(ice)result.ice=ice;
+  if(typeof value.candidate==="string" && value.candidate.startsWith("candidate:") && value.candidate.length<=2048)
+    result.candidate=value.candidate;
   if(isRecord(value.answer)&&value.answer.type==="answer"&&typeof value.answer.sdp==="string")result.answer={type:"answer",sdp:value.answer.sdp};
   const stats=captureStats(value.stats);if(stats)result.stats=stats;
   return result;

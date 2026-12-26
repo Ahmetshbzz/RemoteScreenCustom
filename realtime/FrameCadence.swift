@@ -14,6 +14,7 @@ struct FrameCadence {
   private(set) var suspended = false
   private var lastChange = -Double.infinity
   private var lastInput = -Double.infinity
+  private var typingUntil = -Double.infinity
   private var deferDuplicatesUntil = -Double.infinity
   private var lastSubmit = -Double.infinity
   private var lastEncode = -Double.infinity
@@ -26,12 +27,13 @@ struct FrameCadence {
   mutating func interacted(at time: Double) { lastInput = max(lastInput, time) }
   // Leave the encoder free for the first changed frame after a key or tap.
   // Never postpone a new sample, encoder retry or requested keyframe.
-  mutating func willPostInput(at time: Double) {
+  mutating func willPostInput(at time: Double, keyboard: Bool = false) {
+    if keyboard { typingUntil = max(typingUntil, time + 0.40) }
     interacted(at: time)
     deferDuplicatesUntil = max(deferDuplicatesUntil, time + 2 * Self.activeInterval)
   }
   func hasRecentInput(at time: Double) -> Bool {
-    !suspended && time - lastInput < Self.activeTail && time >= lastInput
+    !suspended && (time - lastInput < Self.activeTail || time < typingUntil) && time >= lastInput
   }
   func canEncode(at time: Double, minimumInterval: Double) -> Bool {
     time - lastEncode >= minimumInterval
@@ -44,6 +46,7 @@ struct FrameCadence {
     if let generation, pendingGeneration == generation { pendingGeneration = nil }
   }
   mutating func suspend() {
+    typingUntil = -Double.infinity
     suspended = true
     discardLatest()
   }
@@ -53,7 +56,7 @@ struct FrameCadence {
   }
 
   func isActive(at time: Double) -> Bool {
-    !suspended && time - max(lastChange, lastInput) < Self.activeTail
+    !suspended && (time < typingUntil || time - max(lastChange, lastInput) < Self.activeTail)
   }
   mutating func shouldSubmitSample(at time: Double, meaningful: Bool, force: Bool) -> Bool {
     latestGeneration &+= 1
@@ -61,7 +64,7 @@ struct FrameCadence {
     if meaningful { changed(at: time) }
     // Tek bir ekran değişimi, özdeş kareleri yeniden 60 Hz'e çıkarmasın.
     // Girişten sonra küçük imleç ve yazı değişimlerini de hemen ilet.
-    let wanted = force || meaningful || time - lastInput < Self.activeTail
+    let wanted = force || meaningful || hasRecentInput(at: time)
       || time - lastSubmit >= idleInterval || pendingGeneration != nil
     if wanted { pendingGeneration = latestGeneration }
     return wanted
@@ -74,6 +77,9 @@ struct FrameCadence {
     // başka bir compositor bildirimi gelmese bile bir sonraki aktif tikte dene.
     if pendingGeneration != nil { return time - lastSubmit >= Self.activeInterval * 0.85 }
     guard time >= deferDuplicatesUntil else { return false }
+    // Small text updates can otherwise be separated by a full idle interval.
+    // Keep the decoder fed briefly between keystrokes, at most 30 repeats/s.
+    if time < typingUntil { return time - lastSubmit >= 1.9 * Self.activeInterval }
     let pendingInput = lastInput > lastSubmit
     let interval = pendingInput ? Self.activeInterval * 0.85 : idleInterval
     return time - lastChange > Self.activeInterval * 1.45

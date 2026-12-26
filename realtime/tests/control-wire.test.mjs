@@ -16,3 +16,9 @@ test("route barrier wire accepts only integer IDs and explicit capability",()=>{
  assert.deepEqual(decodeControlMessage('{"inputFenceSupported":"yes","inputBarrierAck":-1}'),{});
  assert.deepEqual(decodeControlMessage('{"inputBarrierAck":1.5}'),{});
 });
+test("trickled candidates must have a bounded ICE candidate line",()=>{
+  const candidate="candidate:1 1 udp 1 192.0.2.1 5000 typ host";
+  assert.deepEqual(decodeControlMessage(JSON.stringify({candidate})),{candidate});
+  for(const bad of [false,"",{},"candidate:"+"a".repeat(2048),"invalid"])
+    assert.deepEqual(decodeControlMessage(JSON.stringify({candidate:bad})),{});
+});
