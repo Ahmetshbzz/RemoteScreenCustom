@@ -6,7 +6,7 @@ import type { FieldRect, Point } from "./fieldKeyboard.ts";
 import type { InputCommand } from "./desktop.ts";
 type Geometry = {left:number;top:number;width:number;height:number};
 type Mode = "tap"|"right"|"drag";
-type Gesture = {id:number;type:string;mode:Mode;geometry:Geometry;point:Point;current?:Point|undefined;x:number;y:number;downAt:number;sentAt:number;sentX:number;sentY:number;zoom:boolean;scrolling:boolean;scrollHistory?:{x:number;y:number;at:number}[]|undefined;scrollBlocked?:boolean|undefined;dragging?:boolean|undefined;moved?:boolean|undefined;hold?:Timer|null|undefined;canPan?:boolean|undefined;pan?:boolean|undefined;keepAlive?:Timer|undefined;fieldProbeID?:number|undefined;probedFieldType?:number|undefined;probedFieldRect?:FieldRect|undefined;precision?:boolean|undefined;aimLocked?:boolean;horizontal?:boolean|undefined;kind?:string|undefined};
+type Gesture = {id:number;type:string;mode:Mode;geometry:Geometry;point:Point;current?:Point|undefined;x:number;y:number;downAt:number;sentAt:number;sentX:number;sentY:number;zoom:boolean;scrolling:boolean;scrollHistory?:{x:number;y:number;at:number}[]|undefined;scrollBlocked?:boolean|undefined;dragging?:boolean|undefined;moved?:boolean|undefined;hold?:Timer|null|undefined;canPan?:boolean|undefined;pan?:boolean|undefined;keepAlive?:Timer|undefined;fieldProbeID?:number|undefined;probedFieldType?:number|undefined;probedFieldRect?:FieldRect|undefined;precision?:boolean|undefined;aimLocked?:boolean;aimBounds?:Geometry;horizontal?:boolean|undefined;kind?:string|undefined};
 type Pair = {distance:number;mid:Cursor};
 type Pinch = {triggered?:boolean|undefined;moved:boolean;aimed:Gesture|null;start:Cursor;prev:Cursor;started:number;first:Point[];sentAt:number;distance:number;scale:number;anchor:Point|null;kind?:string|undefined;horizontal?:boolean|undefined};
 type SpaceSwipe = {count:number;start:Cursor;native:boolean;lifting?:boolean|undefined;key?:string|null|undefined};
@@ -1315,10 +1315,27 @@ export function bindSurface() {
     return g.mode==="tap" && delta<=6 && geometryStable(g.geometry,imageGeometry())
       ? norm(e,false,g.geometry)??g.point : g.point;
   }
+  // Work in CSS pixels along each axis. Keep the original fine control
+  // near the touch, then smoothly make up the remaining distance. Ease
+  // back to fine control near the target, before Safari's screen edges.
+  function aimTravel(delta:number, room:number) {
+    if (room<=0 || delta===0) return 0;
+    const travel=Math.abs(delta);
+    const reach=room-Math.min(18,room*.16);
+    if (travel>=reach) return Math.sign(delta)*room;
+    const fine=Math.min(50,reach*.30);
+    const t=clamp((travel-fine)/(reach-fine),0,1);
+    const smooth=t*t*(3-2*t);
+    return Math.sign(delta)*(travel*AIM_GAIN + (room-reach*AIM_GAIN)*smooth);
+  }
   function aimPoint(g:Gesture,e:Cursor):Point {
+    const r=g.geometry, bounds=g.aimBounds??r;
+    const dx=e.clientX-g.x, dy=e.clientY-g.y;
+    const roomX=dx<0 ? g.x-bounds.left : bounds.left+bounds.width-g.x;
+    const roomY=dy<0 ? g.y-bounds.top : bounds.top+bounds.height-g.y;
     return {
-      x:clamp(g.point.x+(e.clientX-g.x)*AIM_GAIN/g.geometry.width,0,1),
-      y:clamp(g.point.y+(e.clientY-g.y)*AIM_GAIN/g.geometry.height,0,1),
+      x:clamp(g.point.x+aimTravel(dx,roomX)/r.width,0,1),
+      y:clamp(g.point.y+aimTravel(dy,roomY)/r.height,0,1),
     };
   }
   function hideAim() {
@@ -1895,7 +1912,22 @@ export function bindSurface() {
       sentY: e.clientY,
       sentAt: -Infinity,
     };
-    if (gesture.precision) {priorTap=null;showAim(gesture,e);return;}
+    if (gesture.precision) {
+      priorTap=null;
+      // Use the visible picture only, excluding letterboxing and clipped zoom.
+      const view=$("viewport").getBoundingClientRect();
+      const left=Math.max(view.left,geometry.left), top=Math.max(view.top,geometry.top);
+      const right=Math.min(view.left+view.width,geometry.left+geometry.width);
+      const bottom=Math.min(view.top+view.height,geometry.top+geometry.height);
+      gesture.aimBounds={left, top, width:right-left, height:bottom-top};
+      // A diagonal sweep from a corner can start with a vertical sample.
+      // Reserve the corners for aiming so it never turns into a scroll.
+      const corner=Math.min(44,(right-left)*.18,(bottom-top)*.22);
+      gesture.aimLocked=Math.min(e.clientX-left,right-e.clientX)<=corner &&
+        Math.min(e.clientY-top,bottom-e.clientY)<=corner;
+      showAim(gesture,e);
+      return;
+    }
     if (fieldProbeSupported && mobileKeyboard() && !mouse && mode==="tap" && e.isTrusted && !keyboardOpen()) {
       fieldProbeID = fieldProbeID % 2147483647 + 1;
       gesture.fieldProbeID=fieldProbeID;
@@ -2226,7 +2258,7 @@ export function bindSurface() {
     const enabled=!precisionMode;mode="tap";
     $("right").classList.toggle("active",false);$("drag").classList.toggle("active",false);
     setPrecision(enabled);
-    if(enabled)feedback("Kaydırmak için hızlıca sürükle. Hassas tık için basılı tut, ayarla ve bırak.");
+    if(enabled)feedback("İnce ayar için az, karşı köşeye ulaşmak için uzun sürükle. Bırakınca tıklar.");
   };
   $("zoom").onclick = () => {
     applyZoom(zoomScale > 1 ? 1 : 2);

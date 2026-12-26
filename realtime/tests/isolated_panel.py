@@ -156,7 +156,7 @@ while True:
                         break
                     except OSError: time.sleep(.1)
                 else: raise RuntimeError("isolated server did not start")
-                scenarios=[("file_upload.cjs","chromium"),("clipboard_migration.cjs","webkit"),("field_keyboard.cjs","webkit"),("field_keyboard.cjs","chromium"),("transport.cjs","chromium"),("input_route.cjs","chromium"),("desktop.cjs","webkit"),("desktop.cjs","chromium"),("microphone.cjs","webkit"),("speaker.cjs","chromium"),("speaker.cjs","webkit"),
+                scenarios=[("precision.cjs","webkit"),("precision.cjs","chromium"),("file_upload.cjs","chromium"),("clipboard_migration.cjs","webkit"),("field_keyboard.cjs","webkit"),("field_keyboard.cjs","chromium"),("transport.cjs","chromium"),("input_route.cjs","chromium"),("desktop.cjs","webkit"),("desktop.cjs","chromium"),("microphone.cjs","webkit"),("speaker.cjs","chromium"),("speaker.cjs","webkit"),
                     ("network.cjs","chromium"),("network.cjs","webkit"),
                     ("latency.cjs","chromium"),("rtc-long.cjs","chromium"),("hevc_rtc.cjs","chromium")]
                 only=os.environ.get("RS_TEST_ONLY")

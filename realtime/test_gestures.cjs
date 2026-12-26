@@ -164,7 +164,8 @@ assert.equal(sends[0].y, 0.5);
 sends=[];vm.runInContext('setPrecision(true)',sandbox);fire('pointerdown',220,175);assert.equal(elem('aimLens').hidden,false);fire('pointermove',250,195);assert.equal(sends.length,0);fire('pointerup',250,195);assert.equal(sends.length,1);assert.equal(sends[0].kind,'tap');assert.ok(Math.abs(sends[0].x-.527)<1e-8&&Math.abs(sends[0].y-.5288)<1e-8);assert.equal(elem('aimLens').hidden,true);
 sends=[];fire('pointerdown',220,175);fire('pointercancel',240,190);fire('pointerup',240,190);assert.equal(sends.length,0);
 fire('pointerdown',220,175);elem('viewport').scrollTop=110;fire('pointerup',240,175);elem('viewport').scrollTop=0;assert.equal(sends.length,0);
-fire('pointerdown',220,175);fire('pointerdown',280,175,'touch',2);fire('pointerup',280,175,'touch',2);fire('pointerup',220,175);assert.equal(sends.length,0);// Quick swipes scroll, holds allow vertical corrections. Neither can do both.
+fire('pointerdown',220,175);fire('pointerdown',280,175,'touch',2);fire('pointerup',280,175,'touch',2);fire('pointerup',220,175);assert.equal(sends.length,0);
+// Quick swipes scroll, holds allow vertical corrections. Neither can do both.
 fire("pointerdown",220,210);now-=80;fire("pointermove",221,165);fire("pointerup",221,140);
 assert.ok(sends.length && sends.every(m=>m.kind==="scroll" && m.dy<0));
 assert.equal(elem("aimLens").hidden,true);
@@ -174,13 +175,51 @@ const corner=elem("aimLens").style.left;
 now+=200;
 fire("pointermove",222,125);
 assert.equal(elem("aimLens").style.left,corner);
+const heldTarget=vm.runInContext("gesture.current.y",sandbox);
 fire("pointerup",224,127);
 assert.equal(sends.length,1);
 assert.equal(sends[0].kind,"tap");
-assert.ok(Math.abs(sends[0].y-(.5-50*.36/250))<1e-8);
+assert.ok(heldTarget<.5 && heldTarget>0);
+assert.equal(sends[0].y,heldTarget);
 sends=[];
 fire("pointerdown",220,210);now-=60;fire("pointerup",220,170);
 assert.ok(sends.length && sends.every(m=>m.kind==="scroll"));
+// Full corner sweeps on tall portrait and wide landscape viewports.
+// Safari often sends a mostly vertical first sample on diagonal motion.
+const savedRects=["screen","viewport","stage"].map(id=>[elem(id),elem(id).getBoundingClientRect]);
+for(const [width,height] of [[390,660],[844,280]]) {
+  for(const [el] of savedRects) el.getBoundingClientRect=()=>({left:0,top:0,width,height});
+  const r=vm.runInContext("imageGeometry()",sandbox);
+  for(const [x,y] of [[1,0],[0,1],[0,0],[1,1]]) {
+    sends=[];
+    const sx=r.left+(x?r.width-12:12), sy=r.top+(y?r.height-12:12);
+    const ex=r.left+(x?16:r.width-16), ey=r.top+(y?16:r.height-16);
+    fire("pointerdown",sx,sy);
+    now-=90;fire("pointermove",sx,sy+(y?-20:20));
+    now-=90;fire("pointermove",ex,ey);
+    assert.equal(sends.length,0);
+    const target=vm.runInContext("gesture.current",sandbox);
+    assert.ok(Math.abs(target.x-(1-x))<1e-8 && Math.abs(target.y-(1-y))<1e-8);
+    fire("pointerup",ex,ey);
+    assert.equal(sends.length,1);
+    assert.equal(sends[0].kind,"tap");
+    assert.equal(sends[0].x,target.x);
+    assert.equal(sends[0].y,target.y);
+  }
+}
+for(const [el,rect] of savedRects) el.getBoundingClientRect=rect;
+const travel=vm.runInContext("aimTravel",sandbox);
+for(const room of [0,5,28,120,240,390,844]) {
+  let previous=0;
+  for(let step=0;step<=room+2;step++) {
+    const d=travel(step,room);
+    assert.ok(d>=previous && d<=room);
+    assert.ok(Math.abs(d+travel(-step,room))<1e-8);
+    previous=d;
+  }
+  assert.equal(previous,room);
+}
+console.log("PASS portrait and landscape corner-to-corner aiming without scroll or overshoot");
 vm.runInContext('setPrecision(false)',sandbox);
 console.log("PASS precision scroll, held adjustment, stable lens and lift jitter");
 sends = [];

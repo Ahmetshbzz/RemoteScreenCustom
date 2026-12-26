@@ -1,0 +1,58 @@
+// Run only via isolated_panel.py with synthetic video and input.
+const {chromium, webkit} = require("playwright");
+const assert = require("node:assert/strict");
+const password = require("node:fs").readFileSync(0,"utf8").trim();
+(async()=>{
+  const engine=process.env.ENGINE==="webkit"?webkit:chromium;
+  const browser=await engine.launch({executablePath:engine===webkit?process.env.WEBKIT_PATH:process.env.CHROMIUM_PATH});
+  try {
+    for (const viewport of [{width:390,height:844},{width:844,height:390}]) {
+      const page=await browser.newPage({viewport,hasTouch:true,isMobile:true});
+      await page.addInitScript(()=>{
+        window.taps=[];
+        for (const proto of [WebSocket.prototype,window.RTCDataChannel?.prototype]) {
+          if(!proto) continue;
+          const original=proto.send;
+          proto.send=function(data){
+            if(typeof data==="string" && data.includes('"kind"')) {
+              const command=JSON.parse(data);
+              if (command.kind==="tap" || command.kind==="scroll") window.taps.push(command);
+            }
+            return original.call(this,data);
+          };
+        }
+      });
+      await page.goto('http://127.0.0.1:'+process.env.RS_TEST_PORT+'/');
+      await page.fill("#password",password);
+      await page.locator("form").evaluate(el=>el.requestSubmit());
+      await page.waitForFunction(()=>document.querySelector("#frameWait").hidden,{},{timeout:35000});
+      await page.locator("#precision").click();
+      const result=await page.evaluate(async()=>{
+        const screen=document.querySelector("#screen");
+        // Synthetic pointer IDs aren't registered with the browser capture API.
+        screen.setPointerCapture=()=>{};
+        const r=screen.getBoundingClientRect(), ratio=screen.naturalWidth/screen.naturalHeight;
+        const w=Math.min(r.width,r.height*ratio),h=w/ratio;
+        const left=r.left+(r.width-w)/2, top=r.top+(r.height-h)/2;
+        function fire(type,x,y){
+          screen.dispatchEvent(new PointerEvent(type,{pointerId:8,pointerType:"touch",isPrimary:true,
+            clientX:left+x,clientY:top+y,bubbles:true,cancelable:true}));
+        }
+        fire("pointerdown",w-12,12);
+        fire("pointermove",w-13,35);
+        fire("pointermove",16,h-16);
+        await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+        const mark=document.querySelector("#aimMark").getBoundingClientRect();
+        const error=Math.hypot(mark.x+mark.width/2-left,mark.y+mark.height/2-top-h);
+        fire("pointerup",16,h-16);
+        return {taps:window.taps,error};
+      });
+      assert.ok(result.error<1.5,JSON.stringify(result));
+      assert.equal(result.taps.length,1);
+      assert.equal(result.taps[0].kind,"tap");
+      assert.ok(result.taps[0].x<.001 && result.taps[0].y>.999);
+      console.log("PASS",process.env.ENGINE,viewport,"bottom-left marker and click agree");
+      await page.close();
+    }
+  } finally {await browser.close();}
+})().catch(error=>{console.error(error);process.exitCode=1;});
