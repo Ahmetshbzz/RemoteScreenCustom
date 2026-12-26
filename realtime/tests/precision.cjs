@@ -7,7 +7,7 @@ const password = require("node:fs").readFileSync(0,"utf8").trim();
   const browser=await engine.launch({executablePath:engine===webkit?process.env.WEBKIT_PATH:process.env.CHROMIUM_PATH});
   try {
     for (const viewport of [{width:390,height:844},{width:844,height:390}]) {
-      const page=await browser.newPage({viewport,hasTouch:true,isMobile:true});
+      const page=await browser.newPage({viewport,deviceScaleFactor:3,hasTouch:true,isMobile:true});
       await page.addInitScript(()=>{
         window.taps=[];
         for (const proto of [WebSocket.prototype,window.RTCDataChannel?.prototype]) {
@@ -44,6 +44,9 @@ const password = require("node:fs").readFileSync(0,"utf8").trim();
         await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
         const mark=document.querySelector("#aimMark").getBoundingClientRect();
         const error=Math.hypot(mark.x+mark.width/2-left,mark.y+mark.height/2-top-h);
+        const lens=document.querySelector("#aimSample");
+        const pixels=lens.width;
+        if(pixels!==Math.round(lens.getBoundingClientRect().width*3))throw Error("Lens pixel density");
         fire("pointerup",16,h-16);
         return {taps:window.taps,error};
       });

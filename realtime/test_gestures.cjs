@@ -10,7 +10,7 @@ function elem(id) {
   if (nodes[id]) return nodes[id];
   const classes = new Set(),
     el = {
-      hidden: id === "typing",
+      hidden: id === "typing" || id === "frameWait",
       listeners: {},
       style: {},
       scrollLeft: 0,

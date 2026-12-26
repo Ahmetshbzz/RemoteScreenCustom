@@ -10,10 +10,16 @@ const password=require("node:fs").readFileSync(0,"utf8").trim();
     const page=await context.newPage();
     const errors=[];
     page.on("pageerror",e=>errors.push(e.message));
-    let controls=0,checks=0;
-    page.on("websocket",socket=>{if(socket.url().endsWith("/control"))controls++;});
+    let controls=0,checks=0,videoSockets=0;
+    page.on("websocket",socket=>{if(socket.url().endsWith("/control"))controls++;if(socket.url().endsWith("/video"))videoSockets++;});
     page.on("request",req=>{if(req.url().endsWith("/api/status"))checks++;});
     await page.addInitScript(()=>{
+      const stats=RTCPeerConnection.prototype.getStats;
+      window.samples=0;
+      RTCPeerConnection.prototype.getStats=function(...args){
+        if (++window.samples===1) return new Promise(()=>{});
+        return stats.apply(this,args);
+      };
       localStorage.setItem("rs-stream-codec","h264"); // The synthetic source is AVC only.
       Object.defineProperty(document,"pictureInPictureEnabled",{value:false});
       HTMLVideoElement.prototype.webkitSupportsPresentationMode=()=>false;
@@ -29,6 +35,8 @@ const password=require("node:fs").readFileSync(0,"utf8").trim();
     const live=target=>target.waitForFunction(()=>document.querySelector("#frameWait")?.hidden &&
       document.querySelector("#resumeFrame")?.hidden && document.querySelector("#screen").naturalWidth>0,{},{timeout:40000});
     await live(page);
+    await page.waitForFunction(()=>window.samples>=2,{}, {timeout:8000});
+    if (process.env.RS_TEST_ONLY==="warm_resume.cjs") assert.equal(videoSockets,0);
     const before=controls;
     for(let i=0;i<2;i++){
       await page.evaluate(()=>{
@@ -46,14 +54,19 @@ const password=require("node:fs").readFileSync(0,"utf8").trim();
       assert.equal(controls,before);
       console.log(process.env.ENGINE,"warm frame in",Date.now()-start,"ms, no new control socket");
     }
+    await page.locator("#zoom").click();
+    const zoomWidth=await page.evaluate(()=>document.querySelector("#screen").getBoundingClientRect().width);
+    assert.ok(zoomWidth>600);
     // A lost control socket must not clear the only visible frame.
     await page.evaluate(()=>{setHidden(true);window.dispatchEvent(new Event("offline"));});
     await page.waitForTimeout(350);
+    assert.equal(await page.evaluate(()=>resumeFrame.getBoundingClientRect().width),zoomWidth);
     assert.ok(await page.evaluate(()=>!resumeFrame.hidden && !frameWait.hidden &&
       resumeFrame.getContext("2d").getImageData(10,10,1,1).data[0]>10));
     await page.evaluate(()=>setHidden(false));
     await live(page);
     assert.ok(controls>before);
+    assert.equal(await page.evaluate(()=>document.querySelector("#screen").getBoundingClientRect().width),zoomWidth);
     // A newly opened page with the same cookie can reclaim a suspended slot.
     await page.evaluate(()=>setHidden(true));
     await page.waitForTimeout(500);

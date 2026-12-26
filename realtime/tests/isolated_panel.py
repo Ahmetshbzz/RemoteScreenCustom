@@ -142,6 +142,8 @@ while True:
             sock.bind(("127.0.0.1",0)); port=sock.getsockname()[1]
         env={**os.environ,"RS_TEST_PORT":str(port)}
         server_env={"PATH":os.environ["PATH"],"HOME":str(base),"RS_PORT":str(port),"RS_AUTH_FILE":str(auth)}
+        if os.environ.get("RS_TEST_ONLY") == "warm_resume.cjs":
+            server_env["RS_RTC_ONLY"]="1"
         (base/"Desktop").mkdir()
         if os.environ.get("RS_TEST_FILE_UPLOAD") == "1":
             import base64

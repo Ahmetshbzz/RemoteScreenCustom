@@ -360,7 +360,7 @@ export function bindSurface() {
     clearHold(gesture);
     hideAim();
     frameWait.hidden = false;
-    screenBox.naturalWidth = screenBox.naturalHeight = 0;
+    if (!preserveStill) screenBox.naturalWidth = screenBox.naturalHeight = 0;
     pointers.clear();
     pinch = gesture = null;
     touchPairState = null;
@@ -372,15 +372,19 @@ export function bindSurface() {
     trustedTap = -Infinity;
     cancelKeyboardClosing();
     tapID++;
+    // Keep the preview at the same scale and scroll offset through reconnect.
+    if (preserveStill && restoreZoom !== undefined) applyZoom(restoreZoom, null, viewCenter);
     restoreZoom = undefined;
-    viewCenter = null;
-    viewEnabled = false;
-    lastViewWrite = -Infinity;
-    zoomScale = 1;
-    screenBox.style.width = screenBox.style.height = "";
-    $("viewport").classList.remove("zoom");
-    $("zoom").classList.remove("active");
-    $("zoomValue").textContent = "2×";
+    if (!preserveStill) {
+      viewCenter = null;
+      viewEnabled = false;
+      lastViewWrite = -Infinity;
+      zoomScale = 1;
+      screenBox.style.width = screenBox.style.height = "";
+      $("viewport").classList.remove("zoom");
+      $("zoom").classList.remove("active");
+      $("zoomValue").textContent = "2×";
+    }
     setMode(mode);
     if (!preserveStill) document.body.classList.remove("connected");
     document.body.classList.remove("immersive", "typing-open");
@@ -625,6 +629,8 @@ export function bindSurface() {
         report({ status: video ? "WS · Bağlı" : "RTC · Bağlı" });
       }
       cacheFrame();
+      if (gesture?.precision && aimContact && performance.now()-lastLensPaint >= 65)
+        scheduleAim(gesture);
       frames++;
       lastPresentation=performance.now();
       if (!probe) return;
@@ -761,6 +767,7 @@ export function bindSurface() {
           : "WebRTC yeniden bağlanıyor.", true);
       }
       if (rtcOnly) {
+        rtcPolicy.retryDirect();
         rtcFallbackPending = true;
         if (!globalThis.RTCPeerConnection) return fail("Bu tarayıcı WebRTC desteklemiyor.");
         return fail("WebRTC bağlantısı yeniden deneniyor.", true);
@@ -820,7 +827,6 @@ export function bindSurface() {
     quality.onchange=qualityChanged;
     control.onopen = () => {
       if (quality.value !== "auto") qualityChanged();
-      if (!closed && globalThis.VideoDecoder) startPreview();
     };
     function startPreview() {
       if (closed || video) return;
@@ -1056,6 +1062,8 @@ export function bindSurface() {
       if (m.idleFps!==undefined && [4,6,8,10].includes(m.idleFps)) idleFpsApplied = m.idleFps;
       if (m.ice) {
         rtcOnly = m.rtcOnly === true;
+        // Wait for the authenticated transport policy before opening /video.
+        if (!rtcOnly && globalThis.VideoDecoder) startPreview();
         awaitFrame(15000);
         inputFenceSupported=m.inputFenceSupported===true;
         latencyTraceSupported=m.latencyTraceSupported===true;
@@ -1104,7 +1112,9 @@ export function bindSurface() {
         player.play().catch(() => {});
     }
     const fmt = (v:number|undefined) => (finite(v) ? v.toFixed(1) : "—");
-    let sampling=false;
+    // A suspended WebKit peer can leave a stats request unresolved. Allow
+    // a fresh sample after the deadline and discard late results.
+    let samplingSince:number|undefined;
     async function sample() {
       let total:number|undefined, count:number|undefined, lost:number|undefined, received:number|undefined, emitted:number|undefined, jitterTotal:number|undefined;
       if (pc && !video && !wsOnly) {
@@ -1229,7 +1239,7 @@ export function bindSurface() {
         });
     }
     const timer=setInterval(()=>{
-      if(closed||suspended)return;
+      if (closed || suspended || (document.hidden && !pictureInPictureOpen())) return;
       if(performance.now()-lastReply>10000)return fail("Bağlantı zaman aşımına uğradı",true);
       if(control.readyState!==1)return;
       // Slow getStats must not accumulate promises or stop control keepalives.
@@ -1249,9 +1259,14 @@ export function bindSurface() {
           return;
         }
       }
-      if(sampling)return;
-      sampling=true;
-      sample().catch(()=>{if(!closed)feedback("Ölçüm alınamadı");}).finally(()=>{sampling=false;});
+      const started=performance.now();
+      if (samplingSince !== undefined && started-samplingSince < 2000) return;
+      samplingSince=started;
+      sample().catch(()=>{
+        if (!closed && samplingSince===started) feedback("Ölçüm alınamadı");
+      }).finally(()=>{
+        if (samplingSince===started) samplingSince=undefined;
+      });
     },1000);
     let watchdog:Timer|undefined,
       suspended = false;
@@ -1268,6 +1283,7 @@ export function bindSurface() {
       resetEvidence();
       trustedTap = -Infinity;
       clearTimeout(refreshTimer);
+      clearTimeout(watchdog);
       clearTimeout(hevcTimer);
       clearTimeout(frameDeadline);
       frameWait.hidden = false;
@@ -1287,9 +1303,15 @@ export function bindSurface() {
       )
         return false;
       suspended = false;
+      samplingSince=undefined;
       resetEvidence();
       awaitFrame(2000);
       lastReply = performance.now();
+      // WebKit can discard a pending presentation callback while suspended.
+      if (!video && player.srcObject && callback !== undefined) {
+        player.cancelVideoFrameCallback(callback);
+        callback = player.requestVideoFrameCallback(frame);
+      }
       signal({ suspend: false });
       signal({ ping: lastReply });
       resume();
@@ -1398,7 +1420,18 @@ export function bindSurface() {
   function showAim(g:Gesture,e:Cursor) {
     aimContact={clientX:e.clientX,clientY:e.clientY};
     g.current=aimPoint(g,e);
-    if (aimAnimation===undefined) paintAim(g);
+    if ($("aimLens").hidden) paintAim(g);
+    else scheduleAim(g);
+  }
+  function scheduleAim(g:Gesture) {
+    if (aimAnimation !== undefined) return;
+    if (typeof globalThis.requestAnimationFrame !== "function") return paintAim(g);
+    aimAnimation=requestAnimationFrame(()=>{
+      aimAnimation=undefined;
+      if (gesture!==g || !aimContact || document.hidden) return hideAim();
+      if (!geometryStable(g.geometry,imageGeometry())) return cancelAll();
+      paintAim(g);
+    });
   }
   function paintAim(g:Gesture) {
     const e=aimContact,p=g.current;
@@ -1426,23 +1459,11 @@ export function bindSurface() {
     lens.hidden=false;
     drawLens(p,rect,size);
     lastLensPaint=performance.now();
-    if (typeof globalThis.requestAnimationFrame==="function") {
-      const refresh=(time:number)=>{
-        if(gesture!==g || !aimContact || document.hidden){hideAim();return;}
-        if(aimContact===e && time-lastLensPaint<65) {
-          aimAnimation=requestAnimationFrame(refresh);
-          return;
-        }
-        if(!geometryStable(rect,imageGeometry())) {cancelAll();return;}
-        paintAim(g);
-      };
-      aimAnimation=requestAnimationFrame(refresh);
-    }
   }
   function drawLens(p:Point,rect:Geometry,size:number) {
     const preview=$("aimSample") as HTMLCanvasElement,source=canvas.hidden?player:canvas;
     const width=source===player?player.videoWidth:canvas.width,height=source===player?player.videoHeight:canvas.height;
-    const dpr=Math.min(2,globalThis.devicePixelRatio||1),pixelSize=Math.max(1,Math.round(size*dpr));
+    const dpr=Math.min(3,globalThis.devicePixelRatio||1),pixelSize=Math.max(1,Math.round(size*dpr));
     if(preview.width!==pixelSize||preview.height!==pixelSize)preview.width=preview.height=pixelSize;
     const ctx=preview.getContext?.("2d");
     if(!ctx||!width||!height)return;
@@ -1944,6 +1965,7 @@ export function bindSurface() {
   document.addEventListener("pointerdown",cancelFling,true);
   document.addEventListener("keydown",cancelFling,true);
   $("screen").addEventListener("pointerdown", (e) => {
+    if (!frameWait.hidden) return;
     cancelFling();
     const mouse = e.pointerType === "mouse";
     if (mouse && (!e.isPrimary || pointers.size || (e.button !== undefined && ![0,2].includes(e.button)))) return;
@@ -2165,15 +2187,15 @@ export function bindSurface() {
   $("viewport").addEventListener("touchcancel", cancelAll);
   globalThis.addEventListener?.("blur", () => {cacheFrame(true);cancelAll();});
   globalThis.addEventListener?.("pagehide", () => {
+    cancelAll();
     saveStill();
     rememberView();
-    cancelAll();
   });
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) {
+      cancelAll();
       saveStill();
       rememberView();
-      cancelAll();
       enterPictureInPicture();
     } else {
       leavePictureInPicture();
@@ -2870,7 +2892,7 @@ export function bindSurface() {
     open,
     prefs,
     forgetView,
-    clearStill,
+    reset,
     pixelZoom,
     preference,
     shortcut,

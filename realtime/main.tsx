@@ -372,8 +372,7 @@ function App() {
     return () => clearTimeout(retry);
   }, []);
   function end(error = "") {
-    surface.current?.clearStill();
-    document.body.classList.remove("connected");
+    surface.current?.reset();
     setConnected(false);
     setMetrics(false);
     report(null);

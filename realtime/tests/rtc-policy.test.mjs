@@ -41,4 +41,7 @@ test("RTC-only retry uses a relay when available and still works with STUN alone
   assert.equal(policy.transport(servers,true),"relay");
   assert.equal(policy.transport([{urls:"stun:example.test"}],true),"all");
   assert.equal(policy.transport(servers,false),"all");
+  assert.equal(policy.failure({available:true,attemptedHevc:false}),"websocket");
+  policy.retryDirect();
+  assert.equal(policy.transport(servers,true),"all");
 });
