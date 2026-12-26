@@ -109,12 +109,15 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
   }
   private var latest: CapturedFrame?
   func noteInput(at time: Double, keyboard: Bool) {
-    queue.async { self.cadence.willPostInput(at: time, keyboard: keyboard) }
+    queue.async {
+      self.cadence.willPostInput(at: time, keyboard: keyboard)
+      self.scheduleRepeat()
+    }
   }
   var cadence = FrameCadence()
   let motion = FrameMotion()
   var activeSize: CGSize = .zero
-  var pacer: DispatchSourceTimer?
+  private lazy var pacer = FramePacer(queue: queue) { [weak self] in self?.repeatFrame() }
   #if CAPTURE_LATENCY_TRACE
   private var latencyTrace: CaptureLatencyTrace?
   func beginLatencyProbe(_ id: Int, receivedAt: Double, postStartedAt: Double) {
@@ -140,6 +143,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
   func refresh() {
     force = true
     if let latest, !mailbox.hasPending { submit(latest, newSample: cadence.pendingGeneration == latest.generation) }
+    scheduleRepeat()
   }
   let display: SCDisplay
   init(_ display: SCDisplay) { self.display = display }
@@ -238,27 +242,21 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
       try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: sampleQueue)
       try await stream.startCapture()
     }
-    if pacer == nil { startPacer() }
   }
-  func startPacer() {
-    pacer?.cancel()
-    let timer = DispatchSource.makeTimerSource(queue: queue)
-    let tick = FrameCadence.activeInterval
-    timer.schedule(deadline: .now() + tick, repeating: tick, leeway: .milliseconds(2))
-    timer.setEventHandler { [weak self] in
-      guard let self else { return }
-      #if CAPTURE_LATENCY_TRACE
-      self.expireLatencyProbe()
-      #endif
-      guard let latest = self.latest, !self.mailbox.hasPending else { return }
-      // Duplicate frames keep the decoder warm without spending 60 Hz on a
-      // static desktop. Recovery frames bypass the cadence, including on idle.
-      if self.cadence.shouldRepeat(at: now(), force: self.force) {
-        self.submit(latest, newSample: self.cadence.pendingGeneration == latest.generation)
-      }
+  func scheduleRepeat() {
+    let time = now()
+    let deadline = latest == nil ? nil : cadence.nextRepeat(at: time,
+      force: force, minimumInterval: encodeInterval)
+    pacer.schedule(deadline, at: time)
+  }
+  private func repeatFrame() {
+    #if CAPTURE_LATENCY_TRACE
+    expireLatencyProbe()
+    #endif
+    if let latest, !mailbox.hasPending, cadence.shouldRepeat(at: now(), force: force) {
+      submit(latest, newSample: cadence.pendingGeneration == latest.generation)
     }
-    timer.resume()
-    pacer = timer
+    scheduleRepeat()
   }
   func stream(_ stream: SCStream, didStopWithError error: Error) {
     if !CGPreflightScreenCaptureAccess() || !AXIsProcessTrusted() { exit(2) }
@@ -312,6 +310,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
     }
     #endif
     guard wanted else { return }
+    defer { scheduleRepeat() }
     // İşçi gecikirken yeni görüntü birikmişse eskiyi atla. Bir defadan fazla
     // art arda atlama: sürekli yükte bile en güncel mevcut kare ilerlesin.
     if !skippedStale && mailbox.hasPending && observedAt - frame.stamp > 0.100 {
@@ -460,7 +459,10 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
       if line == "suspend" {
         setFieldScanningPaused(true)
         input.release()
-        capture.queue.async { capture.cadence.suspend() }
+        capture.queue.async {
+          capture.cadence.suspend()
+          capture.scheduleRepeat()
+        }
         continue
       }
       if line == "resume" {
@@ -495,7 +497,10 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
       if line.hasPrefix("idle-fps:"), let value = Int(line.dropFirst(9)) {
         // Ritmi yakalama kuyruğunda değiştir; kodlayıcı ve RTC oturumu aynı kalır.
         capture.queue.async {
-          if capture.cadence.setIdleFPS(value) { reportEvent(["idleFps": value]) }
+          if capture.cadence.setIdleFPS(value) {
+            capture.scheduleRepeat()
+            reportEvent(["idleFps": value])
+          }
         }
         continue
       }
@@ -509,7 +514,10 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
       }
       switch input.receive(line) {
       case .accepted:
-        capture.queue.async { capture.cadence.interacted(at: now()) }
+        capture.queue.async {
+          capture.cadence.interacted(at: now())
+          capture.scheduleRepeat()
+        }
       case .rejected:
         reportEvent(["inputRejected": true])
       case .permissionLost:

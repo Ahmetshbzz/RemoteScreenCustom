@@ -13,7 +13,12 @@ const password=require("node:fs").readFileSync(0,"utf8").trim();
       Object.defineProperty(navigator,"maxTouchPoints",{value:5,configurable:true});
       localStorage.setItem("rs-stream-codec","h264");
       localStorage.setItem("rs-audio-speaker","off");
-      const counters=window.work={draws:0,stats:0,frames:0,controls:0,pings:0,refresh:0};
+      const counters=window.work={draws:0,stats:0,frames:0,controls:0,pings:0,inputPings:0,refresh:0};
+      const dcSend=RTCDataChannel.prototype.send;
+      RTCDataChannel.prototype.send=function(data){
+        if(typeof data==="string" && JSON.parse(data).inputPing)counters.inputPings++;
+        return dcSend.call(this,data);
+      };
       const draw=CanvasRenderingContext2D.prototype.drawImage;
       CanvasRenderingContext2D.prototype.drawImage=function(...args){
         if(this.canvas.id==="resumeFrame")counters.draws++;
@@ -56,6 +61,7 @@ const password=require("node:fs").readFileSync(0,"utf8").trim();
     const diff=Object.fromEntries(Object.keys(after).map(k=>[k,after[k]-before[k]]));
     console.log(process.env.ENGINE,"12s idle",JSON.stringify(diff));
     if(process.env.RS_EXPECT_BASELINE)return;
+    assert.ok(diff.inputPings>=3 && diff.inputPings<=6,"idle input probes should follow stats cadence");
     assert.ok(diff.draws<=4 && diff.stats<=6 && diff.pings>=10 && diff.frames>=21 && diff.frames<=27);
     assert.equal(await page.locator("#idleFps").inputValue(),"auto");
     assert.equal(after.controls,1);

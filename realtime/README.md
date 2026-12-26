@@ -61,6 +61,8 @@ WebRTC görüntüsü açıldıktan sonra Safari’yi arka plana almadan önce **
 
 Panel küçük pencerede aynı canlı videoyu kullanır. Pencereyi arka planda kapatırsanız görüntü aktarımı duraklar. Panele dönünce görüntü yeniden sayfada gösterilir.
 
+Canlı PiP dönüşünde panel Mac’e tekrar başlatma komutu göndermez. İlk yeni kare gelene kadar giriş kilitli kalır. Oynayan WebRTC videosu 650 ms içinde yeni kare sunmazsa panel yeni bir anahtar kare ister. Gerçekten duraklatılmış bağlantılarda Mac bu kareyi dönüşte hemen üretir.
+
 ## Telefon kontrolleri
 
 - Ölçüm panelinde Otomatik, H.264 veya H.265 codec tercihi ve otomatik uyarlama veya sabit çözünürlük sınırı ayrı ayrı seçilir; tercihler tarayıcıda saklanır. Codec değişimi görünümü koruyarak bağlantıyı yeniler. H.265 desteklenmezse H.264 WebRTC yedeği korunur; anlaşılmış HEVC düşük profil sınırı ölçümde gösterilir. Küçük kaynak büyütülmez. Tarayıcıdaki kalite seçimi yalnızca akışı ölçekler. macOS `setup.sh` ile kurulan Panel ise her GUI oturumunda başlangıçta mevcutsa gerçek Retina 2048×1280 modunu uygular (`RS_DISPLAY_MODE=keep` ile devre dışı). Yeni tarayıcılar H.265 tercihi ve otomatik çözünürlükle başlar. Önceden kaydedilen seçimler korunur.
@@ -101,7 +103,11 @@ swiftc -parse-as-library realtime/Clipboard.swift realtime/tests/ClipboardTest.s
 swift realtime/tests/Target.swift
 ```
 
-Mobil güç optimizasyonunu yalıtılmış sunucuda sınamak için `RS_TEST_ONLY=mobile_idle.cjs python3 realtime/tests/isolated_panel.py` çalıştırın. WebKit ve Chromium'da sentetik görüntüyle 12 saniyelik sabit sahnede sunulan kareleri, önizleme çizimlerini, bağlantı kontrollerini ve WebRTC istatistik sorgularını sayar. Sabit FPS tercihine geçişi ve kaybolan video bildiriminin aynı bağlantıda kurtarılmasını denetler. Bu sayaçlar cihazın gerçek pil tüketimini veya sıcaklığını ölçmez.
+Mac’te tekrar zamanlayıcısı bir sonraki gerekli kare için kurulur. Aktarım duraklatıldığında zamanlayıcı da durur. Yeni ekran örnekleri kendi bildirimleriyle işlenir. Yukarıdaki Swift testi gerçek zamanlayıcıyla 2 FPS tekrarlarını, yazma önceliğini ve duraklamayı sınar.
+
+Mobil güç optimizasyonunu yalıtılmış sunucuda sınamak için `RS_TEST_ONLY=mobile_idle.cjs python3 realtime/tests/isolated_panel.py` çalıştırın. WebKit ve Chromium'da sentetik görüntüyle 12 saniyelik sabit sahnede sunulan kareleri, önizleme çizimlerini, DataChannel gecikme ölçümlerini, bağlantı kontrollerini ve WebRTC istatistik sorgularını sayar. Sabit FPS tercihine geçişi ve kaybolan video bildiriminin aynı bağlantıda kurtarılmasını denetler. Bu sayaçlar cihazın gerçek pil tüketimini veya sıcaklığını ölçmez.
+
+`RS_TEST_ONLY=picture.cjs python3 realtime/tests/isolated_panel.py` aynı görüntü bağlantısında iki PiP geçişini sınar. Chromium kendi PiP API’sini kullanır. WebKit testinde Safari’nin sunum modu taklit edilir.
 
 Mikrofon izinlerini test etmek için yalnızca 127.0.0.1 üzerinde 8896 portunda çalışan ayrı bir test sunucusu ve Playwright WebKit kullanın. Geçici test parolasını standart girdiden `node realtime/tests/microphone.cjs` komutuna verin. Test izinleri, sesi ve ses bağlantılarını taklit eder.
 

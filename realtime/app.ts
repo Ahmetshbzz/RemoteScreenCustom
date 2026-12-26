@@ -399,13 +399,13 @@ export function bindSurface() {
     let latencyTraceSupported=false;
     let inputFenceSupported=false,mediaIcePath:string|undefined,dcIcePath:string|undefined,lastInputAttempt=-Infinity;
     let frameDeadline:Timer|undefined, refreshTimer:Timer|undefined, permissionPending = false;
-    function awaitFrame(ms:number) {
+    function awaitFrame(ms:number, refreshAfter=still.hidden ? 1200 : 250) {
       frameWait.hidden = false;
       clearTimeout(frameDeadline);
       clearTimeout(refreshTimer);
       refreshTimer = setTimeout(() => {
         if (!closed && !suspended && !frameWait.hidden) signal({ idr: true });
-      }, still.hidden ? 1200 : 250);
+      }, refreshAfter);
       frameDeadline = setTimeout(() => fail("Görüntü alınamadı", true), permissionPending ? Math.max(ms, 35000) : ms);
     }
     awaitFrame(15000);
@@ -594,6 +594,7 @@ export function bindSurface() {
       if (closed || suspended || document.hidden) return;
       if (!still.hidden) clearStill();
       if (!frameWait.hidden) {
+        frameWait.classList.toggle("refreshing",false);
         permissionPending = false;
         frameWait.hidden = true;
         window.dispatchEvent(new Event("remote-ready"));
@@ -1256,7 +1257,10 @@ export function bindSurface() {
       }
       historyFrames=frames;
       historyTime=now;
-      pingInput();
+      // Preserve control keepalives. On a healthy, quiet mobile receiver,
+      // sample data-channel RTT with ICE stats unless a route upgrade waits.
+      const resting=coast(now);
+      if (!resting || route===control) pingInput();
       // Check before sampling: Safari can lose its video callback or leave
       // getStats pending while both the input and signaling paths still work.
       if (frames && (frameWait.hidden || repairing)) {
@@ -1279,7 +1283,7 @@ export function bindSurface() {
       const started=performance.now();
       updateIdleRate(started);
       if (samplingSince !== undefined && started-samplingSince < 3000) return;
-      if (coast(started)) return;
+      if (resting) return;
       samplingSince=started;
       sample().catch(()=>{
         if (!closed && samplingSince===started) feedback("Ölçüm alınamadı");
@@ -1328,15 +1332,29 @@ export function bindSurface() {
         (!video && pc?.connectionState !== "connected")
       )
         return false;
+      const wasSuspended=suspended;
+      const continuous=!wasSuspended && !video && rtcReady && player.readyState>=2 &&
+        !player.paused && player.srcObject && player.error===null;
       suspended = false;
       repairing = false;
       samplingSince=undefined;
       resetEvidence();
-      if (!document.hidden) awaitFrame(2000);
+      if (!document.hidden) {
+        // A continuing PiP stream or very brief switch has no encoder to
+        // restart. Wait for one presented frame before accepting input.
+        if (continuous) {
+          // Keep the cached frame over a temporarily retired Safari surface.
+          // After a long PiP session the preview has expired, so leave the
+          // playing video visible behind the small progress indicator.
+          frameWait.classList.toggle("refreshing",true);
+          awaitFrame(2000,650);
+        } else awaitFrame(2000);
+      }
       lastReply = performance.now();
       rearmVideo();
       quietSince=undefined;
-      signal({ suspend: false });
+      if (wasSuspended) signal({ suspend: false });
+      else if (!continuous) signal({ idr:true });
       sendIdleFps();
       signal({ ping: lastReply });
       resume();
@@ -1961,6 +1979,7 @@ export function bindSurface() {
     if (document.activeElement !== screenBox || document.hidden || keyboardOpen()) return;
     if (e.shiftKey && e.key === "Escape") {
       e.preventDefault();
+      cancelAll();
       localCursor=true;
       remoteCursor(false);
       screenBox.blur();
@@ -1983,7 +2002,7 @@ export function bindSurface() {
   screenBox.addEventListener("wheel", (e) => {
     cancelFling();
     const point = norm(e);
-    if (!point || document.hidden || pointers.size) return;
+    if (localCursor || !frameWait.hidden || !point || document.hidden || pointers.size) return;
     e.preventDefault();
     const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? screenBox.clientHeight : 1;
     const x = e.deltaX * unit, y = e.deltaY * unit;

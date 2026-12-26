@@ -7,6 +7,55 @@ import VideoToolbox
 // with synthetic times, then encode those scheduled frames from NV12 buffers.
 @main struct FrameCadenceTest {
   static func main() throws {
+    // Real dispatch source, no desktop capture. Reproduce a static 2 FPS
+    // receiver and verify there is no 60 Hz polling between duplicates.
+    final class PacerProbe: @unchecked Sendable {
+      let queue = DispatchQueue(label: "pacer.test")
+      let sent = DispatchSemaphore(value: 0)
+      var cadence = FrameCadence()
+      var ticks = 0
+      lazy var pacer = FramePacer(queue: queue) { [weak self] in self?.tick() }
+      func arm() {
+        let time = now()
+        pacer.schedule(cadence.nextRepeat(at: time, force: false), at: time)
+      }
+      func tick() {
+        ticks += 1
+        let time = now()
+        if cadence.shouldRepeat(at: time, force: false) {
+          cadence.submitted(at: time, generation: nil)
+          sent.signal()
+        }
+        arm()
+      }
+    }
+    let probe = PacerProbe()
+    probe.queue.sync {
+      probe.cadence.setIdleFPS(2)
+      probe.cadence.submitted(at: now(), generation: nil)
+      probe.arm()
+    }
+    for _ in 0..<4 { precondition(probe.sent.wait(timeout: .now() + 1) == .success) }
+    let ticks = probe.queue.sync { probe.ticks }
+    precondition((4...6).contains(ticks))
+    probe.queue.sync {
+      probe.cadence.willPostInput(at: now(), keyboard: true)
+      probe.arm()
+    }
+    precondition(probe.sent.wait(timeout: .now() + 0.2) == .success)
+    let stoppedAt = probe.queue.sync {
+      probe.cadence.suspend()
+      probe.arm()
+      return probe.ticks
+    }
+    precondition(probe.sent.wait(timeout: .now() + 0.55) == .timedOut)
+    precondition(probe.queue.sync { probe.ticks } == stoppedAt)
+    print("PASS idle 2 FPS: \(ticks) timer callbacks for four frames, typing preempts idle, suspended timer silent")
+    var retry = FrameCadence()
+    retry.submitted(at: 0, generation: nil)
+    precondition(retry.shouldSubmitSample(at: 0.001, meaningful: true, force: false))
+    precondition(retry.nextRepeat(at: 0.001, force: false, minimumInterval: 1.0/30) == 1.0/30)
+    precondition(retry.nextRepeat(at: 0.001, force: true) == 0.001)
     // Ayar değişikliklerinin gerçek zaman kapısına etkisini ve giriş önceliğini doğrula.
     for fps in [2,4,6,8,10] {
       var adjustable = FrameCadence()

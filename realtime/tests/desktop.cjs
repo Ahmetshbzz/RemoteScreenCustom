@@ -107,6 +107,11 @@ const engine = process.env.ENGINE === "chromium" ? chromium : webkit;
     assert(sent.some((c) => c.key === "ArrowRight" && c.shift));
     await page.keyboard.press("Shift+Escape");
     assert.notEqual(await cursor(),"none");
+    const releasedCount=await page.evaluate(()=>commands.length);
+    await page.mouse.move(x+1,y);
+    await page.mouse.wheel(0,64);
+    await page.waitForTimeout(100);
+    assert.equal(await page.evaluate(()=>commands.length),releasedCount,"released Mac receives no pointer events");
     await page.keyboard.press("u");
     assert.equal(
       await page.evaluate(
@@ -114,6 +119,8 @@ const engine = process.env.ENGINE === "chromium" ? chromium : webkit;
       ),
       1,
     );
+    await page.mouse.click(x,y);
+    assert.equal(await cursor(),"none");
     await screen.dispatchEvent("wheel", {
       ctrlKey: true,
       clientX: x,

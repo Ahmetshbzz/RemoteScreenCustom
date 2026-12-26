@@ -250,6 +250,58 @@ test("long active PiP return uses the same media connection even on mobile",asyn
   } finally {stop();Date.now=now;if(prior)Object.defineProperty(navigator,"maxTouchPoints",prior);else delete navigator.maxTouchPoints;}
 });
 
+test("delayed PiP exit cannot trigger two wakes on duplicate foreground events",()=>{
+  const video=new EventTarget();
+  let exits=0,wakes=0;
+  globalThis.window=new EventTarget();
+  globalThis.document=Object.assign(new EventTarget(),{
+    hidden:false,body:{classList:{add(){}}},getElementById:()=>video,
+    pictureInPictureElement:video,
+    exitPictureInPicture(){exits++;return new Promise(()=>{});}
+  });
+  const stop=followSession({
+    open(){const d=()=>{};d.wake=()=>{wakes++;return true;};return d;},
+    report(){},dismiss(){},end(){assert.fail();}
+  });
+  try {
+    window.dispatchEvent(new Event("pageshow"));
+    assert.deepEqual([exits,wakes],[0,0]);
+    document.hidden=true;
+    document.dispatchEvent(new Event("visibilitychange"));
+    document.hidden=false;
+    document.dispatchEvent(new Event("visibilitychange"));
+    for(const name of ["focus","online","pageshow"])window.dispatchEvent(new Event(name));
+    assert.deepEqual([exits,wakes],[1,1]);
+  } finally {stop();}
+});
+
+test("late PiP activation wakes a suspended stream or discards a dead one",async()=>{
+  for (const result of ["ok","closed","throws"]) {
+    const video=new EventTarget();
+    let wakes=0,closes=0,suspends=0;
+    globalThis.window=new EventTarget();
+    globalThis.document=Object.assign(new EventTarget(),{
+      hidden:false,body:{classList:{add(){}}},getElementById:()=>video
+    });
+    const stop=followSession({
+      open(){
+        const d=()=>closes++;
+        d.suspend=()=>{suspends++;return true;};
+        d.wake=()=>{wakes++;if(result==="throws")throw Error("closed");return result==="ok";};
+        return d;
+      },report(){},dismiss(){},end(){assert.fail();}
+    });
+    try {
+      document.hidden=true;
+      document.dispatchEvent(new Event("visibilitychange"));
+      await new Promise(resolve=>setTimeout(resolve,340));
+      document.pictureInPictureElement=video;
+      video.dispatchEvent(new Event("enterpictureinpicture"));
+      assert.deepEqual([suspends,wakes,closes],[1,1,result==="ok"?0:1]);
+    } finally {stop();}
+  }
+});
+
 test("hidden pageshow does not create a repeating 50 ms timer",async()=>{
   globalThis.window=new EventTarget();
   globalThis.document=Object.assign(new EventTarget(),{body:{classList:{add(){}}},hidden:false});

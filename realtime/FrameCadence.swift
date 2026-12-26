@@ -1,3 +1,5 @@
+import Dispatch
+
 // ScreenCaptureKit delivers real changes immediately. Only duplicate frames are
 // paced here; keeping capture and input at 60 Hz preserves interaction latency.
 struct FrameCadence {
@@ -70,19 +72,58 @@ struct FrameCadence {
     return wanted
   }
 
-  func shouldRepeat(at time: Double, force: Bool) -> Bool {
-    guard !suspended else { return false }
-    if force { return true }
+  // The timer and the submission gate share a deadline. New SCK samples
+  // still bypass this timer, including while waiting for an idle heartbeat.
+  func nextRepeat(at time: Double, force: Bool, minimumInterval: Double = 0) -> Double? {
+    guard !suspended else { return nil }
+    let ready = max(time, lastEncode + minimumInterval)
+    if force { return ready }
     // Kodlayıcı doluysa veya HEVC hız sınırı ilk değişimi engellediyse,
     // başka bir compositor bildirimi gelmese bile bir sonraki aktif tikte dene.
-    if pendingGeneration != nil { return time - lastSubmit >= Self.activeInterval * 0.85 }
-    guard time >= deferDuplicatesUntil else { return false }
+    if pendingGeneration != nil { return max(ready, lastSubmit + Self.activeInterval * 0.85) }
     // Small text updates can otherwise be separated by a full idle interval.
     // Keep the decoder fed briefly between keystrokes, at most 30 repeats/s.
-    if time < typingUntil { return time - lastSubmit >= 1.9 * Self.activeInterval }
+    let earliest = max(ready, deferDuplicatesUntil)
+    let typing = max(earliest, lastSubmit + 1.9 * Self.activeInterval)
+    if typing < typingUntil { return typing }
     let pendingInput = lastInput > lastSubmit
     let interval = pendingInput ? Self.activeInterval * 0.85 : idleInterval
-    return time - lastChange > Self.activeInterval * 1.45
-      && time - lastSubmit >= interval
+    return max(earliest, lastChange + Self.activeInterval * 1.45, lastSubmit + interval)
   }
+
+  func shouldRepeat(at time: Double, force: Bool) -> Bool {
+    nextRepeat(at: time, force: force) == time
+  }
+}
+
+// All calls, including the timer handler, run on the serial capture queue.
+// During motion keep an already scheduled earlier wake instead of rearming
+// for every decoded surface. The handler rechecks the latest deadline.
+final class FramePacer {
+  private let timer: DispatchSourceTimer
+  private var scheduled: Double?
+
+  init(queue: DispatchQueue, tick: @escaping () -> Void) {
+    timer = DispatchSource.makeTimerSource(queue: queue)
+    timer.setEventHandler { [weak self] in
+      guard let self, self.scheduled != nil else { return }
+      self.scheduled = nil
+      tick()
+    }
+    timer.resume()
+  }
+
+  func schedule(_ deadline: Double?, at time: Double) {
+    guard let deadline else {
+      if scheduled != nil { timer.schedule(deadline: .distantFuture) }
+      scheduled = nil
+      return
+    }
+    if let scheduled, scheduled <= deadline { return }
+    scheduled = deadline
+    // A full encoder or a pending mailbox must never turn into a busy loop.
+    let delay = deadline > time ? max(deadline - time, 0.001) : FrameCadence.activeInterval
+    timer.schedule(deadline: .now() + delay, leeway: .milliseconds(delay > 0.08 ? 2 : 1))
+  }
+  deinit { timer.cancel() }
 }

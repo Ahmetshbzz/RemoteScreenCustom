@@ -9,6 +9,8 @@ const password=require("node:fs").readFileSync(0,"utf8").trim();
   try {
     const page=await browser.newPage({viewport:{width:390,height:844},hasTouch:true,isMobile:true});
     const errors=[];
+    let controls=0;
+    page.on("websocket",s=>{if(s.url().endsWith("/control"))controls++;});
     page.on("pageerror",e=>errors.push(e.message));
     await page.addInitScript(mock=>{
       localStorage.setItem("rs-stream-codec","h264");
@@ -42,10 +44,22 @@ const password=require("node:fs").readFileSync(0,"utf8").trim();
     await page.fill("#password",password);
     await page.locator("form").evaluate(el=>el.requestSubmit());
     await page.waitForFunction(()=>document.querySelector("#frameWait")?.hidden);
-    await page.click("#stats");
-    console.log(process.env.ENGINE,await page.evaluate(()=>[document.pictureInPictureEnabled,typeof player.requestPictureInPicture,player.readyState]));
-    await page.locator("#pictureMode").click({timeout:5000});
-    await page.waitForFunction(()=>document.pictureInPictureElement===player || player.webkitPresentationMode==="picture-in-picture",null,{timeout:4000});
+    const open=async()=>{
+      await page.click("#stats");
+      await page.locator("#pictureMode").click({timeout:5000});
+      await page.waitForFunction(()=>document.pictureInPictureElement===player || player.webkitPresentationMode==="picture-in-picture",null,{timeout:4000});
+    };
+    await open();
+    await page.evaluate(()=>setHidden(true));
+    await page.waitForTimeout(550);
+    await page.evaluate(()=>{
+      setHidden(false);
+      window.dispatchEvent(new Event("focus"));
+      window.dispatchEvent(new Event("pageshow"));
+    });
+    await page.waitForFunction(()=>!document.pictureInPictureElement && player.webkitPresentationMode!=="picture-in-picture" && frameWait.hidden);
+    assert.deepEqual(await page.evaluate(()=>transitions),[],"returning from live PiP must not restart capture");
+    await open();
     await page.evaluate(()=>setHidden(true));
     await page.waitForTimeout(550);
     assert.deepEqual(await page.evaluate(()=>transitions),[]);
@@ -56,6 +70,8 @@ const password=require("node:fs").readFileSync(0,"utf8").trim();
     await page.waitForFunction(()=>transitions[0]===true,null,{timeout:3000});
     await page.evaluate(()=>setHidden(false));
     await page.waitForFunction(()=>frameWait.hidden && transitions.at(-1)===false,null,{timeout:4000});
+    assert.deepEqual(await page.evaluate(()=>transitions),[true,false]);
+    assert.equal(controls,1);
     assert.deepEqual(errors,[]);
     console.log("PASS",engine===webkit?"emulated Safari":"native Chromium","PiP, background hold, exit suspends, live return");
   } finally {await browser.close();}

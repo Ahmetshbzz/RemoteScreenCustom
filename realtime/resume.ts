@@ -117,6 +117,11 @@ export function followSession({ open, report, end, dismiss }: {open:(report:Repo
     away = true;
     leftAt = Date.now();
     clearTimeout(pipWait);
+    if (pictureInPictureOpen()) {
+      pipHeld = true;
+      hiddenAt = leftAt;
+      return;
+    }
     // Auto Picture in Picture starts just after Safari hides the page.
     pipWait = setTimeout(() => {
       if (!away || stopped) return;
@@ -144,12 +149,15 @@ export function followSession({ open, report, end, dismiss }: {open:(report:Repo
   };
   const show = () => {
     if (stopped || document.hidden) return;
+    // Visibility, focus and pageshow can arrive before asynchronous PiP
+    // exit resolves. Consume one transition per actual background trip.
+    if (!away && dispose) return;
     // Do not poll hidden tabs at 20 Hz. visibilitychange/pageshow and
     // the existing bounded mobile heartbeat handle the real foreground return.
     clearTimeout(grace);
     clearTimeout(pipWait);
     lastTick = Date.now();
-    const wasPip=pipHeld || pictureInPictureOpen();
+    const wasPip=away && (pipHeld || pictureInPictureOpen());
     pipHeld=false;
     // Exit only our own PiP on an actual return, never on a spurious
     // pageshow while the user is opening the floating window.
@@ -187,7 +195,11 @@ export function followSession({ open, report, end, dismiss }: {open:(report:Repo
     if (pictureInPictureOpen()) {
       clearTimeout(grace);
       clearTimeout(pipWait);
-      if (!pipHeld && hiddenAt!==null) dispose?.wake?.();
+      if (!pipHeld && hiddenAt!==null) {
+        try {
+          if (!dispose?.wake?.()) return pause(true);
+        } catch { return pause(true); }
+      }
       pipHeld=true;
       hiddenAt=Date.now();
     } else if (pipHeld) {

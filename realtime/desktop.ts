@@ -59,36 +59,49 @@ export function desktopKey(event: KeyboardEvent): InputCommand | undefined {
 export function desktopMotion(send: (event: InputCommand)=>unknown) {
   let timer: ReturnType<typeof setTimeout> | null = null,
     pending: InputCommand | null = null,
+    trailingMove: InputCommand | null = null,
     last = -Infinity,
     dx = 0,
     dy = 0;
   function cancel() {
     if(timer!==null)clearTimeout(timer);
-    timer = null; pending = null;
+    timer = null; pending = trailingMove = null;
     dx = dy = 0;
   }
+  // Math.round(-0.5) is -0. With an absolute remainder threshold of 0.5
+  // that leaves a half-pixel queued forever on high-resolution trackpads.
+  // Round exact ties toward zero, even when the other axis has a large
+  // backlog. A residual half pixel then waits for the next physical delta.
+  const pixels = (value:number) => Math.sign(value) * Math.min(720,Math.ceil(Math.abs(value)-0.5)) || 0;
   function flush() {
     timer = null;
     const event = pending;
     pending = null;
     if (!event) return;
     if (event.kind === "scroll") {
-      event.dx = Math.max(-720, Math.min(720, Math.round(dx)));
-      event.dy = Math.max(-720, Math.min(720, Math.round(dy)));
+      event.dx = pixels(dx);
+      event.dy = pixels(dy);
       // Büyük tekerlek farklarını tek bir pakete kırpıp kaybetme.
       dx -= event.dx;
       dy -= event.dy;
-      if (Math.abs(dx) >= 0.5 || Math.abs(dy) >= 0.5) {
+      if (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5) {
         pending = { kind: "scroll", x: event.x, y: event.y };
-        timer = setTimeout(flush, Math.ceil(1000 / 60));
+      } else if (trailingMove) {
+        pending = trailingMove;
+        trailingMove = null;
       }
+      if (pending) timer = setTimeout(flush, Math.ceil(1000 / 60));
       if (!event.dx && !event.dy) return;
     }
     last = performance.now();
     send(event);
   }
   function queue(kind: "move" | "scroll", point: Point, x = 0, y = 0) {
-    if (kind === "move" && pending?.kind === "scroll") return;
+    if (kind === "move" && pending?.kind === "scroll") {
+      trailingMove = { kind, ...point };
+      return;
+    }
+    trailingMove = null;
     pending = { kind, ...point };
     // Ağ tıkandığında sınırsız kuyruk veya saniyelerce gecikmiş kaydırma oluşturma.
     dx = Math.max(-2880, Math.min(2880, dx + (Number.isFinite(x) ? x : 0)));
