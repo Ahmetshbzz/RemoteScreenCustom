@@ -2,6 +2,7 @@ use axum::serve::ListenerExt;
 mod clipboard;
 mod device;
 mod media;
+mod turn;
 mod upload;
 use axum::{
     Json, Router,
@@ -216,6 +217,9 @@ async fn socket(
     uri: axum::http::Uri,
 ) -> Result<Response, Code> {
     let s = session(&app, &h)?;
+    if uri.path() == "/video" && turn::key_path().is_some() {
+        return Err(Code::FORBIDDEN);
+    }
     let control = uri.path() == "/control";
     let mic = uri.path() == "/mic";
     let speaker = uri.path() == "/audio";

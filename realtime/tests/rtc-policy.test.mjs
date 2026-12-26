@@ -33,3 +33,12 @@ test("server-declined HEVC remains AVC and uses only normal retry", () => {
   assert.equal(p.hevcBlocked,false);
   assert.equal(p.failure({available:true,attemptedHevc:true,codec:"h264"}),"websocket");
 });
+test("RTC-only retry uses a relay when available and still works with STUN alone", () => {
+  const policy = new RtcRetryPolicy();
+  const servers = [{urls:["turns:relay.example:443?transport=tcp"]}];
+  assert.equal(policy.transport(servers,true),"all");
+  policy.failure({available:true,attemptedHevc:false});
+  assert.equal(policy.transport(servers,true),"relay");
+  assert.equal(policy.transport([{urls:"stun:example.test"}],true),"all");
+  assert.equal(policy.transport(servers,false),"all");
+});

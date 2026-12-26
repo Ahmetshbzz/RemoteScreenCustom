@@ -108,8 +108,8 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
     let generation: UInt64
   }
   private var latest: CapturedFrame?
-  func noteTap(at time: Double) {
-    queue.async { self.cadence.interacted(at: time) }
+  func noteInput(at time: Double) {
+    queue.async { self.cadence.willPostInput(at: time) }
   }
   var cadence = FrameCadence()
   let motion = FrameMotion()
@@ -449,9 +449,9 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
     defer { watcher.cancel() }
     #if CAPTURE_LATENCY_TRACE
     let input = Input(probeStart: { capture.beginLatencyProbe($0, receivedAt: $1, postStartedAt: $2) },
-      probePosted: { capture.latencyProbePosted($0, at: $1) }, beforeTap: { capture.noteTap(at: $0) })
+      probePosted: { capture.latencyProbePosted($0, at: $1) }, beforeInput: { capture.noteInput(at: $0) })
     #else
-    let input = Input(beforeTap: { capture.noteTap(at: $0) })
+    let input = Input(beforeInput: { capture.noteInput(at: $0) })
     #endif
     releaseStuckModifiers()
     defer { input.release() }

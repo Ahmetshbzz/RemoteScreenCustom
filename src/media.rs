@@ -16,6 +16,7 @@ use webrtc::{
         interceptor_registry::register_default_interceptors,
         media_engine::{MIME_TYPE_H264, MIME_TYPE_HEVC, MediaEngine},
     },
+    ice_transport::ice_candidate::RTCIceCandidateInit,
     interceptor::registry::Registry,
     peer_connection::{
         RTCPeerConnection, configuration::RTCConfiguration,
@@ -384,6 +385,7 @@ async fn rtc(
     offer: Value,
     prefer_hevc: bool,
     ice: Vec<RTCIceServer>,
+    mut candidates: mpsc::Receiver<RTCIceCandidateInit>,
     mut frames: watch::Receiver<Option<Frame>>,
     tx: mpsc::Sender<Value>,
     commands: mpsc::Sender<ControlPacket>,
@@ -468,6 +470,11 @@ async fn rtc(
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         tokio::select! {
+            Some(candidate) = candidates.recv() => {
+                if pc.add_ice_candidate(candidate).await.is_err() {
+                    eprintln!("[rtc] rejected ICE candidate");
+                }
+            }
             _ = interval.tick() => {
                 if !connected && pc.connection_state() == RTCPeerConnectionState::Connected {
                     connected = true;
@@ -639,6 +646,20 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
         .parent()
         .unwrap()
         .join("../capture");
+    let mut browser_ice = ice.to_vec();
+    let mut server_ice = ice.to_vec();
+    let key = turn::key_path();
+    if let Some(path) = &key {
+        match turn::credentials(path).await {
+            Ok(relay) => {
+                browser_ice.push(relay.clone());
+                let udp = turn::udp_only(relay);
+                if !udp.urls.is_empty() { server_ice.push(udp); }
+                eprintln!("[rtc] TURN ready");
+            }
+            Err(_) => eprintln!("[rtc] TURN unavailable, trying direct ICE"),
+        }
+    }
     let mut helper = Command::new(path);
     helper.env_clear();
     let mut child = helper
@@ -661,11 +682,12 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
     // Poll packetization and ICE separately from the input loop. Dropping
     // the JoinSet on logout also cancels a pending offer or RTP write.
     let mut stream = tokio::task::JoinSet::new();
-    let mut offered = false;
+    let (candidate_tx, candidate_rx) = mpsc::channel(64);
+    let mut candidate_rx = Some(candidate_rx);
     let mut websocket_only = false;
     let mut hevc_requested = false;
     let mut rtc_hevc_active = false;
-    send(&mut ws, json!({"ice":ice,"idleFpsSupported":cfg!(target_os = "macos"),"fieldProbeSupported":cfg!(target_os = "macos"),"inputFenceSupported":true,"latencyTraceSupported":cfg!(target_os = "macos")})).await?;
+    send(&mut ws, json!({"ice":browser_ice,"rtcOnly":key.is_some(),"idleFpsSupported":cfg!(target_os = "macos"),"fieldProbeSupported":cfg!(target_os = "macos"),"inputFenceSupported":true,"latencyTraceSupported":cfg!(target_os = "macos")})).await?;
     let mut window = Instant::now();
     let mut count = 0;
     let mut last_level = Instant::now() - Duration::from_secs(5);
@@ -831,16 +853,28 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
                     }
                     continue;
                 }
+                if let Some(candidate) = v.get("candidate") {
+                    if !websocket_only && candidate_rx.is_none()
+                        && let Ok(init) = serde_json::from_value::<RTCIceCandidateInit>(candidate.clone())
+                        && !init.candidate.is_empty() && init.candidate.len() <= 2048
+                    {
+                        let _ = candidate_tx.try_send(init);
+                    }
+                    continue
+                }
                 if v["offer"].is_object() {
-                    if !offered && !websocket_only {
-                        offered=true;
+                    if !websocket_only && let Some(candidates) = candidate_rx.take() {
                         eprintln!("[rtc] browser_hevc_capability={} hevc_blocked={} prefer_hevc={}", v["hevcCapability"] == true, v["hevcBlocked"] == true, v["preferHevc"] == true);
-                        stream.spawn(rtc(v["offer"].clone(),v["preferHevc"] == true,ice.to_vec(),s.frames.subscribe(),tx.clone(),commands.clone(),latency.clone()));
+                        stream.spawn(rtc(v["offer"].clone(),v["preferHevc"] == true,server_ice.clone(),candidates,s.frames.subscribe(),tx.clone(),commands.clone(),latency.clone()));
                     }
                     continue
                 }
                 if v["fallback"] == true {
-                    eprintln!("[rtc] browser_requested_websocket hevc_active={rtc_hevc_active}");
+                    let state = match v["iceState"].as_str() {
+                        Some(s @ ("new" | "checking" | "connected" | "completed" | "failed" | "disconnected" | "closed")) => s,
+                        _ => "unknown",
+                    };
+                    eprintln!("[rtc] browser_requested_websocket ice={state} hevc_active={rtc_hevc_active}");
                     input.write_all(b"release\n").await?;
                     drag=None;
                     websocket_only = true;
@@ -1210,7 +1244,15 @@ mod tests {
             engine.register_codec(RtcVideoCodec::Avc.parameters(), RTPCodecType::Video)?;
             let registry = register_default_interceptors(Registry::new(), &mut engine)?;
             let api = APIBuilder::new().with_media_engine(engine).with_interceptor_registry(registry).build();
-            let client = Arc::new(api.new_peer_connection(RTCConfiguration::default()).await?);
+            let mut config = RTCConfiguration::default();
+            let mut server_ice = vec![];
+            if let Some(path) = std::env::var_os("RS_TEST_TURN_FILE") {
+                let relay = turn::udp_only(turn::credentials(std::path::Path::new(&path)).await?);
+                config.ice_servers.push(relay.clone());
+                config.ice_transport_policy = webrtc::peer_connection::policy::ice_transport_policy::RTCIceTransportPolicy::Relay;
+                server_ice.push(relay);
+            }
+            let client = Arc::new(api.new_peer_connection(config).await?);
             client.add_transceiver_from_kind(RTPCodecType::Video, Some(RTCRtpTransceiverInit{
                 direction: RTCRtpTransceiverDirection::Recvonly, send_encodings: vec![]
             })).await?;
@@ -1232,11 +1274,28 @@ mod tests {
             let mut gather=client.gathering_complete_promise().await;
             client.set_local_description(offer).await?;
             let _=timeout(Duration::from_secs(5),gather.recv()).await;
-            let offer=serde_json::to_value(client.local_description().await.unwrap())?;
+            let (candidate_tx,candidates)=mpsc::channel(64);
+            let mut local=client.local_description().await.unwrap();
+            if !prefer_hevc {
+                let mut stripped=String::new();
+                for line in local.sdp.lines() {
+                    if let Some(candidate)=line.strip_prefix("a=candidate:") {
+                        candidate_tx.try_send(RTCIceCandidateInit {
+                            candidate:format!("candidate:{candidate}"), ..Default::default()
+                        })?;
+                    } else if line!="a=end-of-candidates" {
+                        stripped.push_str(line);
+                        stripped.push_str("\r\n");
+                    }
+                }
+                assert!(candidate_tx.capacity()<64);
+                local.sdp=stripped;
+            }
+            let offer=serde_json::to_value(local)?;
             let (frames_tx,frames_rx)=watch::channel(None);
             let (answer_tx,mut answer_rx)=mpsc::channel(16);
             let (commands_tx,mut commands_rx)=mpsc::channel(16);
-            let task=tokio::spawn(rtc(offer,prefer_hevc,vec![],frames_rx,answer_tx,commands_tx,Arc::new(LatencyTrace::default())));
+            let task=tokio::spawn(rtc(offer,prefer_hevc,server_ice,candidates,frames_rx,answer_tx,commands_tx,Arc::new(LatencyTrace::default())));
             let message=timeout(Duration::from_secs(8),answer_rx.recv()).await?.unwrap();
             assert_eq!(message["rtcCodec"],codec.name());
             let answer:RTCSessionDescription=serde_json::from_value(message["answer"].clone())?;

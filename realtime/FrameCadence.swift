@@ -14,6 +14,7 @@ struct FrameCadence {
   private(set) var suspended = false
   private var lastChange = -Double.infinity
   private var lastInput = -Double.infinity
+  private var deferDuplicatesUntil = -Double.infinity
   private var lastSubmit = -Double.infinity
   private var lastEncode = -Double.infinity
   // Başarılı kodlama kabulüne kadar en son bekleyen gerçek görüntüyü koru.
@@ -23,6 +24,12 @@ struct FrameCadence {
 
   private mutating func changed(at time: Double) { lastChange = time }
   mutating func interacted(at time: Double) { lastInput = max(lastInput, time) }
+  // Leave the encoder free for the first changed frame after a key or tap.
+  // Never postpone a new sample, encoder retry or requested keyframe.
+  mutating func willPostInput(at time: Double) {
+    interacted(at: time)
+    deferDuplicatesUntil = max(deferDuplicatesUntil, time + 2 * Self.activeInterval)
+  }
   func hasRecentInput(at time: Double) -> Bool {
     !suspended && time - lastInput < Self.activeTail && time >= lastInput
   }
@@ -66,6 +73,7 @@ struct FrameCadence {
     // Kodlayıcı doluysa veya HEVC hız sınırı ilk değişimi engellediyse,
     // başka bir compositor bildirimi gelmese bile bir sonraki aktif tikte dene.
     if pendingGeneration != nil { return time - lastSubmit >= Self.activeInterval * 0.85 }
+    guard time >= deferDuplicatesUntil else { return false }
     let pendingInput = lastInput > lastSubmit
     let interval = pendingInput ? Self.activeInterval * 0.85 : idleInterval
     return time - lastChange > Self.activeInterval * 1.45

@@ -11,17 +11,17 @@ final class Input {
   private let readField: (Int, CGPoint) -> Void
   private let probeStart: (Int, Double, Double) -> Void
   private let probePosted: (Int, Double) -> Void
-  private let beforeTap: (Double) -> Void
+  private let beforeInput: (Double) -> Void
   init(permissions: @escaping () -> Bool = { CGPreflightScreenCaptureAccess() && AXIsProcessTrusted() },
        readField: @escaping (Int, CGPoint) -> Void = { probeField($0, at: $1) },
        probeStart: @escaping (Int, Double, Double) -> Void = { _, _, _ in },
        probePosted: @escaping (Int, Double) -> Void = { _, _ in },
-       beforeTap: @escaping (Double) -> Void = { _ in }) {
+       beforeInput: @escaping (Double) -> Void = { _ in }) {
     self.readField = readField
     self.permissions = permissions
     self.probeStart = probeStart
     self.probePosted = probePosted
-    self.beforeTap = beforeTap
+    self.beforeInput = beforeInput
   }
   func receive(_ line: String) -> InputResult {
     let receivedAt = now()
@@ -51,8 +51,6 @@ final class Input {
   }
   private func handle(_ req: [String: Any], receivedAt: Double) -> [String: Any] {
     let action = req["action"] as? String
-    let displayID = CGMainDisplayID()
-    let bounds = CGDisplayBounds(displayID)
     guard action == "input" else { return ["ok": false, "error": "unknown action"] }
     let kind = req["kind"] as? String ?? ""
     let probeID: Int?
@@ -80,6 +78,7 @@ final class Input {
           }
         }
       }
+      beforeInput(now())
       press(move < 0 ? 123 : 124, abs(move))
       press(51, erase)
       if !text.isEmpty { keyboard.events(for: text) { $0.post(tap: .cghidEventTap) } }
@@ -88,6 +87,7 @@ final class Input {
       guard let text = req["text"] as? String, text.utf16.count <= 512 else {
         return ["ok": false, "error": "bad text"]
       }
+      beforeInput(now())
       keyboard.events(for: text) { $0.post(tap: .cghidEventTap) }
       releaseStuckModifiers()
     } else if kind == "key" {
@@ -99,6 +99,7 @@ final class Input {
       guard let key = req["key"] as? String, let code = codes[key] else {
         return ["ok": false, "error": "bad key"]
       }
+      beforeInput(now())
       if ["Tab","Enter","Escape"].contains(key) { invalidateFieldMap() }
       let shifted = req["shift"] as? Bool == true
       func keyEvent(_ code: CGKeyCode, down: Bool, flags: CGEventFlags) {
@@ -116,6 +117,7 @@ final class Input {
       guard let x = req["x"] as? Double, let y = req["y"] as? Double,
         x.isFinite, y.isFinite, (0...1).contains(x), (0...1).contains(y)
       else { return ["ok": false, "error": "bad point"] }
+      let bounds = CGDisplayBounds(CGMainDisplayID())
       let point = CGPoint(
         x: bounds.minX + x * max(0, bounds.width - 1),
         y: bounds.minY + y * max(0, bounds.height - 1))
@@ -129,7 +131,7 @@ final class Input {
           guard let id = req["tapID"] as? Int, (1...2_147_483_647).contains(id) else { return ["ok": false] }
         }
         let postAt = now()
-        beforeTap(postAt)
+        beforeInput(postAt)
         if let probeID { probeStart(probeID, receivedAt, postAt) }
         releaseStuckModifiers()
         for type in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {

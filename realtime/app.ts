@@ -268,7 +268,7 @@ export function bindSurface() {
     horizontal: "spaces",
     vertical: "windows",
     gestureVersion: 4,
-    speed: 0.9,
+    speed: 2.5,
     natural: true,
     autoMic: false,
   };
@@ -294,7 +294,7 @@ export function bindSurface() {
       delete saved.horizontal;
       delete saved.vertical;
     }
-    // Önceki sürümün hızlı varsayılanını değiştir; özel hassasiyeti koru.
+    // Önceki sürümün varsayılanını değiştir; özel hassasiyeti koru.
     if ((!finite(saved.gestureVersion) || saved.gestureVersion < 4) && (saved.speed === 0.8 || saved.speed === 1.8)) {
       saved.speed = prefs.speed;
       try { localStorage.setItem("trackpad", JSON.stringify({...saved, gestureVersion:4})); } catch {}
@@ -377,7 +377,7 @@ export function bindSurface() {
       (location.protocol === "https:" ? "wss://" : "ws://") + location.host;
     const control = new WebSocket(url + "/control");
     let lastReply = performance.now();
-    let wsOnly = false,
+    let rtcOnly = false, wsOnly = false,
       rtcReady = false;
     const routeFence=new InputRouteFence(),inputEcho=new InputEcho(),latencyTrace=new LatencyTrace();
     let latencyTraceSupported=false;
@@ -393,7 +393,6 @@ export function bindSurface() {
       frameDeadline = setTimeout(() => fail("Görüntü alınamadı", true), permissionPending ? Math.max(ms, 35000) : ms);
     }
     awaitFrame(15000);
-    let cancelGather=()=>{};
     let channel:RTCDataChannel|undefined,
       route:RTCDataChannel|WebSocket|undefined,
       pc:RTCPeerConnection|undefined,
@@ -470,7 +469,6 @@ export function bindSurface() {
       clearTimeout(hevcTimer);
       clearTimeout(watchdog);
       clearTimeout(timeout);
-      cancelGather();
       control.close();
       clearTimeout(frameDeadline);
       clearTimeout(refreshTimer);
@@ -609,8 +607,6 @@ export function bindSurface() {
         drops = 0;
         decode = undefined;
         resetEvidence();
-        // A WebSocket preview may already have hidden the waiting overlay.
-        // Announce the actual RTC handoff without waiting for getStats().
         if(frameWait.hidden)report({status:"RTC · Bağlı"});
       }
       dimensions(player.videoWidth, player.videoHeight);
@@ -620,7 +616,7 @@ export function bindSurface() {
     }
     async function start(ice:RTCIceServer[]) {
       timeout = setTimeout(fallback, 12000);
-      const peer=pc = new RTCPeerConnection({ iceServers: ice });
+      const peer=pc = new RTCPeerConnection({ iceServers: ice, iceTransportPolicy: rtcPolicy.transport(ice, rtcOnly) });
       channel = pc.createDataChannel("input", { ordered: true });
       const inputChannel=channel;
       inputChannel.onopen=()=>pingInput();
@@ -665,30 +661,25 @@ export function bindSurface() {
       pc.onconnectionstatechange = () => {
         if (peer.connectionState === "failed") fallback();
       };
-      await peer.setLocalDescription(await peer.createOffer());
-      if(closed||wsOnly)return;
-      if (peer.iceGatheringState !== "complete")
-        await new Promise<void>((resolve) => {
-          let timer:Timer|undefined;
-          const finish=()=>{
-            clearTimeout(timer);
-            peer.onicegatheringstatechange=null;
-            cancelGather=()=>{};
-            resolve();
-          };
-          cancelGather=finish;
-          peer.onicegatheringstatechange=()=>{
-            if(peer.iceGatheringState==="complete")finish();
-          };
-          timer=setTimeout(finish,3500);
-          if(peer.iceGatheringState==="complete")finish();
-        });
-      if (!wsOnly && !closed && pc===peer) signal({
-        offer: peer.localDescription,
+      // Send the original SDP first, then every candidate, including late
+      // relay candidates. Gathering runs concurrently on the Mac and phone.
+      const offer = await peer.createOffer();
+      const pending: RTCIceCandidate[] = [];
+      let offered = false;
+      peer.onicecandidate = ({candidate}) => {
+        if (!candidate?.candidate || closed || wsOnly || rtcFallbackPending) return;
+        if (offered) signal({candidate});
+        else pending.push(candidate);
+      };
+      await peer.setLocalDescription(offer);
+      if (closed || wsOnly || rtcFallbackPending || pc !== peer) return;
+      offered = signal({
+        offer,
         preferHevc: rtcHevcAttempted,
         hevcCapability: supported.some(c => c.mimeType.toLowerCase() === "video/h265"),
         hevcBlocked: rtcPolicy.hevcBlocked,
       });
+      if (offered) for (const candidate of pending) signal({candidate});
     }
     async function tryHEVC() {
       if (!wantsHevc(codecPreference, hevcFailed || rtcPolicy.hevcBlocked) || !globalThis.VideoDecoder?.isConfigSupported) return;
@@ -708,7 +699,6 @@ export function bindSurface() {
     function fallback() {
       if (wsOnly || closed || rtcFallbackPending) return;
       clearTimeout(timeout);
-      cancelGather();
       // Codec değişimi ve geçici RTC hatası ayrı, sınırlı yeniden denemelerdir.
       const recovery = rtcPolicy.failure({
         available: rtcAvailable, attemptedHevc: rtcHevcAttempted, codec: rtcCodec,
@@ -719,11 +709,16 @@ export function bindSurface() {
           ? "H.265 bağlantısı kurulamadı, H.264 ile yeniden bağlanılıyor."
           : "WebRTC yeniden bağlanıyor.", true);
       }
+      if (rtcOnly) {
+        rtcFallbackPending = true;
+        if (!globalThis.RTCPeerConnection) return fail("Bu tarayıcı WebRTC desteklemiyor.");
+        return fail("WebRTC bağlantısı yeniden deneniyor.", true);
+      }
       wsOnly = true;
       routeFence.cancel();inputEcho.reset();latencyTrace.clear();
       route = control;
       resetEvidence();
-      signal({ fallback: true });
+      signal({ fallback: true, iceState: pc?.iceConnectionState });
       tryHEVC();
       pc?.close();
       player.srcObject = null;
@@ -754,8 +749,6 @@ export function bindSurface() {
       canvas.hidden = true;
       canvas.width = 0;
     }
-    // Bootstrap over the tunnel while ICE gathers. Keep the video element
-    // visible beneath the canvas so WebKit can present its first RTC frame.
     const quality = $("quality");
     let qualityTimer:Timer|undefined;
     const idleFps = $("idleFps");
@@ -1011,6 +1004,8 @@ export function bindSurface() {
       }
       if (m.idleFps!==undefined && [4,6,8,10].includes(m.idleFps)) idleFpsApplied = m.idleFps;
       if (m.ice) {
+        rtcOnly = m.rtcOnly === true;
+        awaitFrame(15000);
         inputFenceSupported=m.inputFenceSupported===true;
         latencyTraceSupported=m.latencyTraceSupported===true;
         idleFpsSupported = m.idleFpsSupported === true;
@@ -2353,7 +2348,7 @@ export function bindSurface() {
       : Array.from(value);
   const SENTINEL_CHAR = "\u200b",
     SENTINEL = SENTINEL_CHAR.repeat(16);
-  let shadow:string[] = [],
+  let shadow:string[] = [], shadowText = "",
     cursor = 0,
     privateMode = false,
     blurTimer:Timer|undefined;
@@ -2367,6 +2362,7 @@ export function bindSurface() {
   function resetTextBuffer() {
     composing = false;
     shadow = [];
+    shadowText = "";
     cursor = 0;
     editor.value = SENTINEL;
     editor.setSelectionRange?.(SENTINEL.length, SENTINEL.length);
@@ -2443,14 +2439,27 @@ export function bindSurface() {
     refocus();
   }
   function flushText() {
-    const value = editor.value.split(SENTINEL_CHAR).join("");
+    const raw = editor.value;
+    const value = raw.includes(SENTINEL_CHAR) ? raw.split(SENTINEL_CHAR).join("") : raw;
+    if (value === shadowText) return;
+    // Common iPhone append: avoid re-segmenting the entire paragraph.
+    // Keep Unicode cluster changes, replacements and IME edits on the diff path.
+    if (cursor === shadow.length && shadow.length < 512 &&
+        value.length === shadowText.length + 1 && value.startsWith(shadowText) &&
+        /^[ -~ÇĞİÖŞÜçğıöşü]$/.test(value.slice(-1)) &&
+        (!shadow.length || /^[ -~ÇĞİÖŞÜçğıöşü]$/.test(shadow[shadow.length - 1]!))) {
+      const text = value.slice(-1);
+      if (send({kind:"text", text}) === false || privateMode) return resetTextBuffer();
+      shadow.push(text);
+      shadowText = value;
+      cursor++;
+      if (raw !== value) {
+        editor.value = value;
+        editor.setSelectionRange?.(value.length, value.length);
+      }
+      return;
+    }
     const next = letters(value);
-    const pos = letters(
-      editor.value
-        .slice(0, editor.selectionStart ?? editor.value.length)
-        .split(SENTINEL_CHAR)
-        .join(""),
-    ).length;
     let from = 0,
       tail = 0;
     while (
@@ -2475,7 +2484,7 @@ export function bindSurface() {
       Math.abs(move) > 512 ||
       next.length > 512
     ) {
-      editor.value = shadow.join("") || SENTINEL;
+      editor.value = shadowText || SENTINEL;
       feedback("Bir alanda en fazla 512 karakter");
       return;
     }
@@ -2490,13 +2499,14 @@ export function bindSurface() {
       return;
     }
     shadow = next;
+    shadowText = value;
     cursor = next.length - tail;
     if (!value || privateMode) resetTextBuffer();
     else if (editor.value !== value) {
       // Rewriting the field drops the iPhone suggestion bar, so only do it
       // when hidden sentinel characters are still mixed into the text.
+      const offset = raw.slice(0, editor.selectionStart ?? raw.length).split(SENTINEL_CHAR).join("").length;
       editor.value = value;
-      const offset = next.slice(0, pos).join("").length;
       editor.setSelectionRange?.(offset, offset);
     }
   }
@@ -2552,11 +2562,12 @@ export function bindSurface() {
       composing ||
       !shadow.length ||
       editor.selectionStart !== editor.selectionEnd ||
-      editor.value !== shadow.join("") ||
+      editor.value !== shadowText ||
       document.activeElement !== editor
     )
       return;
-    const at = letters(editor.value.slice(0, editor.selectionStart)).length;
+    const at = editor.selectionStart === shadowText.length
+      ? shadow.length : letters(shadowText.slice(0, editor.selectionStart)).length;
     if (
       at !== cursor &&
       send({ kind: "edit", move: at - cursor, erase: 0, text: "" }) !== false

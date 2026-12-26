@@ -8,7 +8,7 @@ export interface CaptureStats {capture?:number;encode?:number;drops?:number;seq?
 export interface ControlMessage {
   error?:string; permissionPending?:boolean; inputRejected?:boolean; dictation?:boolean; known?:boolean; initial?:boolean;
   clipboard?:number; available?:boolean; fields?:FieldRect[]; fieldProbe?:number; fieldTap?:number; fieldType?:number; fieldRect?:FieldRect;
-  idleFps?:number; ice?:RTCIceServer[]; idleFpsSupported?:boolean; fieldProbeSupported?:boolean; inputFenceSupported?:boolean; inputBarrierAck?:number;
+  idleFps?:number; ice?:RTCIceServer[]; rtcOnly?:boolean; idleFpsSupported?:boolean; fieldProbeSupported?:boolean; inputFenceSupported?:boolean; inputBarrierAck?:number;
   latencyTraceSupported?:boolean; latencyTrace?:NativeLatency; latencyReport?:ServerLatency;
   answer?:RTCSessionDescriptionInit; rtcCodec?:string; rtcHevcLevel?:number; fallback?:boolean; pong?:number; stats?:CaptureStats;
 }
@@ -40,7 +40,7 @@ export function decodeControlMessage(data:unknown):ControlMessage|null {
   if(!isRecord(value))return null;
   const result:ControlMessage={};
   for(const key of ["error","rtcCodec"] as const){const v=value[key];if(typeof v==="string")result[key]=v;}
-  for(const key of ["permissionPending","inputRejected","dictation","known","initial","available","idleFpsSupported","fieldProbeSupported","inputFenceSupported","latencyTraceSupported","fallback"] as const){const v=value[key];if(typeof v==="boolean")result[key]=v;}
+  for(const key of ["permissionPending","inputRejected","dictation","known","initial","available","idleFpsSupported","fieldProbeSupported","inputFenceSupported","latencyTraceSupported","rtcOnly","fallback"] as const){const v=value[key];if(typeof v==="boolean")result[key]=v;}
   for(const key of ["clipboard","fieldProbe","fieldTap","fieldType","idleFps","rtcHevcLevel","pong"] as const){const v=value[key];if(finite(v))result[key]=v;}
   if(probeId(value.inputBarrierAck))result.inputBarrierAck=value.inputBarrierAck;
   const native=nativeLatency(value.latencyTrace);if(native)result.latencyTrace=native;

@@ -15,6 +15,10 @@ export class RtcRetryPolicy {
     this.lastFrame = now;
     if (this.healthySince!==undefined && now - this.healthySince >= 45000) this.retryUsed = false;
   }
+  transport(servers: RTCIceServer[], rtcOnly: boolean): RTCIceTransportPolicy {
+    const hasTurn = servers.some(s => [s.urls].flat().some(url => /^turns?:/.test(url)));
+    return rtcOnly && this.retryUsed && hasTurn ? "relay" : "all";
+  }
   failure({ available, attemptedHevc, codec }: {available: boolean; attemptedHevc: boolean; codec?: string | undefined}) {
     this.start();
     if (!available) return "websocket";

@@ -124,12 +124,12 @@ assert.ok(sends[0].dy < 0);
 assert.equal(sends[0].x, 0.5);
 assert.equal(sends[0].y, 0.6);
 assert.ok(sends[1].dy < 0);
-assert.equal(sends.reduce((sum, item) => sum + item.dy, 0), -92, "linear touch travel excluding the initial dead zone");
+assert.equal(sends.reduce((sum, item) => sum + item.dy, 0), -255, "linear touch travel excluding the initial dead zone");
 sends = [];
 fire("pointerdown", 220, 170);
 fire("pointermove", 220, 161);
 fire("pointerup", 220, 161);
-assert.deepEqual(sends, [{kind:"scroll",x:0.5,y:0.48,dx:0,dy:-1}], "a tiny swipe should not jump");
+assert.deepEqual(sends, [{kind:"scroll",x:0.5,y:0.48,dx:0,dy:-2}], "a tiny swipe should not jump");
 sends = [];
 // Gerçek zamanlı hızlı fiske: yalnız bırakınca, azalan ivme; yeni temas anında keser.
 fire("pointerdown",220,180);now-=94;fire("pointermove",220,150);now-=94;fire("pointermove",220,110);now-=94;fire("pointerup",220,109);
@@ -266,7 +266,7 @@ assert.deepEqual(sends, []);
 fire("pointerdown", 220, 175);
 fire("pointermove", 220, 125);
 fire("pointerup", 220, 117);
-assert.equal(sends.reduce((sum, item) => sum + item.dy, 0), -22, "2x zoom must halve remote scroll delta");
+assert.equal(sends.reduce((sum, item) => sum + item.dy, 0), -63, "2x zoom must halve remote scroll delta");
 sends = [];
 // Without horizontal overflow, the Mac still receives sideways scrolling.
 const oldScroll = elem("viewport").scrollLeft;
@@ -439,6 +439,26 @@ assert.equal(sends.map((x) => x.text).join(""), emailAndLetters);
 console.log("PASS: e/E, repeated letters, email and Turkish keyboard");
 sends = [];
 vm.runInContext("resetTextBuffer()", sandbox);
+for (const c of "aş".repeat(256)) {
+  text.value += c;
+  text.selectionStart = text.selectionEnd = text.value.length;
+  key("input", {inputType:"insertText",data:c});
+}
+assert.equal(sends.length,512);
+assert.ok(sends.every(x=>x.kind==="text" && x.text.length===1));
+text.value += "x";
+key("input",{inputType:"insertText"});
+assert.equal(sends.length,512);
+assert.equal(text.value,"aş".repeat(256));
+vm.runInContext("resetTextBuffer()", sandbox);
+text.value = "e";
+key("input",{inputType:"insertText"});
+text.value += "\u0301";
+key("input",{inputType:"insertText"});
+assert.deepEqual(sends.at(-1), {kind:"edit",move:0,erase:1,text:"e\u0301"});
+console.log("PASS: 512 immediate appends, length cap and combining mark edit");
+sends = [];
+vm.runInContext("resetTextBuffer()", sandbox);
 text.value = "deneme";
 text.selectionStart = text.selectionEnd = 6;
 key("input", { inputType: "insertText" });
@@ -479,7 +499,7 @@ for (const [dx, dy] of [
   [0, 60],
 ]) {
   assert.deepEqual(swipe(dx, dy), [
-    { kind: "scroll", x: 0.425, y: 0.4, dx: dx * 0.9, dy: dy * 0.9 },
+    { kind: "scroll", x: 0.425, y: 0.4, dx: dx * 2.5, dy: dy * 2.5 },
   ]);
 }
 assert.deepEqual(swipe(0, 0), [{ kind: "right", x: 0.425, y: 0.4 }]);
