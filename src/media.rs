@@ -264,7 +264,9 @@ fn select_rtc_codec(remote: &RTCSessionDescription, prefer_hevc: bool) -> RtcVid
         let mut maps = attributes("rtpmap");
         if !maps.next().is_some_and(|x| x.eq_ignore_ascii_case("H265/90000")) || maps.next().is_some() { continue; }
         let mut lines = attributes("fmtp");
-        let Some(fmtp) = lines.next() else { continue; };
+        // Safari may offer H265/90000 without fmtp. Apply the same
+        // conservative Main 3.1 defaults as a profile-less SRST offer.
+        let fmtp = lines.next().unwrap_or("");
         if lines.next().is_some() { continue; }
         let mut params = std::collections::HashMap::new();
         let mut valid = true;
@@ -671,6 +673,7 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
     let mut browser_ice = ice.to_vec();
     let mut server_ice = ice.to_vec();
     let key = turn::key_path();
+    let rtc_only = turn::rtc_only(key.is_some());
     if let Some(path) = &key {
         // Reuse only short-lived credentials within the same authenticated
         // session during rapid Safari tab returns, never the bearer token.
@@ -723,7 +726,7 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
     let mut websocket_only = false;
     let mut hevc_requested = false;
     let mut rtc_hevc_active = false;
-    send(&mut ws, json!({"ice":browser_ice,"rtcOnly":key.is_some(),"idleFpsSupported":cfg!(target_os = "macos"),"fieldProbeSupported":cfg!(target_os = "macos"),"inputFenceSupported":true,"latencyTraceSupported":cfg!(target_os = "macos")})).await?;
+    send(&mut ws, json!({"ice":browser_ice,"rtcOnly":rtc_only,"idleFpsSupported":cfg!(target_os = "macos"),"fieldProbeSupported":cfg!(target_os = "macos"),"inputFenceSupported":true,"latencyTraceSupported":cfg!(target_os = "macos")})).await?;
     let mut window = Instant::now();
     let mut count = 0;
     let mut last_level = Instant::now() - Duration::from_secs(5);
@@ -910,6 +913,7 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
                     continue
                 }
                 if v["fallback"] == true {
+                    ensure!(!rtc_only, "WebRTC required");
                     let state = match v["iceState"].as_str() {
                         Some(s @ ("new" | "checking" | "connected" | "completed" | "failed" | "disconnected" | "closed")) => s,
                         _ => "unknown",
@@ -1175,6 +1179,10 @@ mod tests {
     }
     #[test]
     fn hevc_offer_requires_compatible_profile_and_level() {
+        let mut safari = offer_for_hevc("tx-mode=SRST", 49);
+        safari.sdp = safari.sdp.replace("a=fmtp:49 tx-mode=SRST\r\n", "");
+        assert!(!safari.sdp.contains("a=fmtp:49"));
+        assert_eq!(select_rtc_codec(&safari, true), RtcVideoCodec::Hevc {payload:49, level:93});
         let good = "level-id=153;profile-id=1;tier-flag=0;tx-mode=SRST";
         assert_eq!(select_rtc_codec(&offer_for_hevc(good, 45), true),
             RtcVideoCodec::Hevc {payload:45, level:153});

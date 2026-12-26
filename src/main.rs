@@ -221,7 +221,7 @@ async fn socket(
     uri: axum::http::Uri,
 ) -> Result<Response, Code> {
     let s = session(&app, &h)?;
-    if uri.path() == "/video" && turn::key_path().is_some() {
+    if uri.path() == "/video" && turn::rtc_only(turn::key_path().is_some()) {
         return Err(Code::FORBIDDEN);
     }
     let control = uri.path() == "/control";

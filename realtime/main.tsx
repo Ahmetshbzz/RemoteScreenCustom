@@ -125,7 +125,7 @@ function Performance({ data, visible, dismiss }: {data:Metrics|null;visible:bool
         </button>
       </div>
       <div className="subtitle">
-        {data?.codec} {data?.resolution}
+        {data?.codec && "Aktif akış · "}{data?.codec} {data?.resolution}
       </div>
       <svg
         id="graph"
@@ -154,7 +154,7 @@ function Performance({ data, visible, dismiss }: {data:Metrics|null;visible:bool
         />
       </svg>
       <label className="quality">
-        Codec
+        Codec tercihi
         <select id="codec" defaultValue={readStreamPreference("codec")} onChange={event => {
           saveStreamPreference("codec", event.target.value);
           window.dispatchEvent(new Event("remote-codec-change"));
@@ -368,6 +368,8 @@ function App() {
     return () => clearTimeout(retry);
   }, []);
   function end(error = "") {
+    surface.current?.clearStill();
+    document.body.classList.remove("connected");
     setConnected(false);
     setMetrics(false);
     report(null);

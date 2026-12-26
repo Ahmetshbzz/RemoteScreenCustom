@@ -2,7 +2,7 @@
 const values = { codec: ["auto", "h264", "h265"], quality: ["auto", "5", "4", "3", "1", "0"], idleFps: ["4", "6", "8", "10"] };
 export type StreamKey = keyof typeof values;
 export function streamPreference(key: string, value: unknown): string {
-  return typeof value==="string" && Object.hasOwn(values,key) && values[key as StreamKey].includes(value) ? value : key === "idleFps" ? "4" : key === "codec" && value == null ? "h264" : "auto";
+  return typeof value==="string" && Object.hasOwn(values,key) && values[key as StreamKey].includes(value) ? value : key === "idleFps" ? "4" : key === "codec" && value == null ? "h265" : "auto";
 }
 export function readStreamPreference(key: StreamKey) {
   try { return streamPreference(key, localStorage.getItem("rs-stream-" + key)); }

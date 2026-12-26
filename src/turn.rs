@@ -3,6 +3,10 @@ use anyhow::{Result, ensure};
 use std::{os::unix::fs::PermissionsExt, path::Path, process::Stdio};
 use tokio::{io::AsyncWriteExt, process::Command};
 
+pub fn rtc_only(has_turn: bool) -> bool {
+    has_turn || std::env::var("RS_RTC_ONLY").as_deref() == Ok("1")
+}
+
 pub fn key_path() -> Option<std::path::PathBuf> {
     let path = std::path::PathBuf::from(std::env::var_os("RS_AUTH_FILE")?)
         .with_file_name("turn.secret");

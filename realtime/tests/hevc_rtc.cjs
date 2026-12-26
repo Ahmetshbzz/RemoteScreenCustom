@@ -57,9 +57,14 @@ let ws;
       window.RTCPeerConnection=class extends Native {constructor(...args){super(...args);window.fixturePeers.push(this);}
         async createOffer(...args){const offer=await super.createOffer(...args);
           if(${low}){offer.sdp=offer.sdp.replace(/level-id=180(?=;|\\r|\\n)/g,"level-id=93");}
+          if(${process.env.RS_TEST_HEVC_NO_FMTP==="1"}){
+            const lines=offer.sdp.split("\\r\\n");
+            const ids=lines.filter(l=>l.startsWith("a=rtpmap:")&&l.toUpperCase().endsWith(" H265/90000"))
+              .map(l=>l.split(" ")[0].split(":")[1]);
+            offer.sdp=lines.filter(l=>!ids.some(id=>l.startsWith("a=fmtp:"+id+" "))).join("\\r\\n");
+          }
           return offer;}};
       localStorage.setItem("rs-audio-speaker","off");
-      localStorage.setItem("rs-stream-codec","auto");
     `});
     await call("Page.navigate",{url:"http://127.0.0.1:"+port+"/"});
     await waitFor(()=>evaluate("Boolean(document.querySelector('#password'))"),10000);

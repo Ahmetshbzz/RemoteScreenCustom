@@ -5,7 +5,7 @@ import Foundation
   static func main() throws {
     let app = NSApplication.shared
     // Her GUI oturumunda sunucu ve ekran yakalama başlamadan gerçek Retina modunu hazırla.
-    prepareDisplayMode(ProcessInfo.processInfo.environment["RS_DISPLAY_MODE"] ?? "1920x1200")
+    prepareDisplayMode(ProcessInfo.processInfo.environment["RS_DISPLAY_MODE"] ?? "2048x1280")
     let home = FileManager.default.homeDirectoryForCurrentUser
     let directory = home.appendingPathComponent("Library/Application Support/RemoteScreenCustom")
     let server = Process()

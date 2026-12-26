@@ -4,7 +4,7 @@ import {streamPreference, readStreamPreference, saveStreamPreference, wantsHevc}
 test("codec and resolution preferences persist independently, invalid values default safely", () => {
   const stored = new Map();
   globalThis.localStorage = {getItem: key => stored.get(key), setItem: (key, value) => stored.set(key, value)};
-  assert.equal(readStreamPreference("codec"), "h264");
+  assert.equal(readStreamPreference("codec"), "h265");
   assert.equal(readStreamPreference("idleFps"), "4");
   saveStreamPreference("idleFps", "8");
   assert.equal(readStreamPreference("idleFps"), "8");
@@ -18,7 +18,7 @@ test("codec and resolution preferences persist independently, invalid values def
   assert.equal(readStreamPreference("quality"), "auto");
   assert.equal(readStreamPreference("codec"), "h264");
   delete globalThis.localStorage;
-  assert.equal(readStreamPreference("codec"), "h264");
+  assert.equal(readStreamPreference("codec"), "h265");
 });
 test("explicit AVC disables HEVC; HEVC failures still fall back", () => {
   assert.equal(wantsHevc("h264", false), false);

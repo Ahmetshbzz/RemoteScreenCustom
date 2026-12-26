@@ -1,20 +1,25 @@
 import CoreGraphics
 @main struct Check {
- static func main() {
-  let d=CGMainDisplayID(), opts=[kCGDisplayShowDuplicateLowResolutionModes as String:true] as CFDictionary
-  let modes=CGDisplayCopyAllDisplayModes(d,opts) as! [CGDisplayMode]
-  let expected=preferredDisplayMode(modes)
-  precondition(preferredDisplayMode([])==nil)
-  guard let expected else { print("SKIP 1920x1200 unavailable; display unchanged"); return }
-  precondition(expected.pixelWidth==1920 && expected.pixelHeight==1200)
-  let original=CGDisplayCopyDisplayMode(d)!.ioDisplayModeID
-  precondition(!prepareDisplayMode("keep"))
-  precondition(CGDisplayCopyDisplayMode(d)!.ioDisplayModeID==original)
-  let before=CGDisplayCopyDisplayMode(d)!
-  guard before.pixelWidth==1920 && before.pixelHeight==1200 else { print("SKIP active Retina mode not set; no display change"); return }
-  precondition(prepareDisplayMode("1920x1200"))
-  let m=CGDisplayCopyDisplayMode(d)!
-  precondition(m.pixelWidth==1920 && m.pixelHeight==1200)
-  print("PASS selected Retina mode logical \(expected.width)x\(expected.height), actual \(m.pixelWidth)x\(m.pixelHeight); keep and unavailable paths verified")
- }
+  static func main() {
+    let d = CGMainDisplayID()
+    let opts = [kCGDisplayShowDuplicateLowResolutionModes as String:true] as CFDictionary
+    let modes = CGDisplayCopyAllDisplayModes(d, opts) as! [CGDisplayMode]
+    let current = CGDisplayCopyDisplayMode(d)!
+    precondition(preferredDisplayMode([]) == nil)
+    precondition(preferredDisplayMode(modes, preference: "keep") == nil)
+    precondition(!prepareDisplayMode("keep"))
+    precondition(preferredDisplayMode(modes.filter { $0.pixelWidth == $0.width }) == nil)
+    if let legacy = preferredDisplayMode(modes, preference: "1920x1200") {
+      precondition(legacy.pixelWidth == 1920 && legacy.pixelHeight == 1200)
+    }
+    if let retina = preferredDisplayMode(modes) {
+      precondition(retina.width == 1024 && retina.height == 640)
+      precondition(retina.pixelWidth == 2048 && retina.pixelHeight == 1280)
+      if current.ioDisplayModeID == retina.ioDisplayModeID {
+        precondition(prepareDisplayMode("2048x1280"))
+      }
+    }
+    precondition(CGDisplayCopyDisplayMode(d)!.ioDisplayModeID == current.ioDisplayModeID)
+    print("PASS Retina selection, legacy, keep and unavailable modes")
+  }
 }

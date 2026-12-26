@@ -161,7 +161,7 @@ export function followSession({ open, report, end, dismiss }: {open:(report:Repo
     if (!wasPip && mobile && away && leftAt != null && lastTick - leftAt >= graceMs) {
       pause(true);
     }
-    const frozen = away && leftAt!=null && lastTick-leftAt>=300 && hiddenAt==null && !!dispose;
+    const frozen = away && leftAt!=null && hiddenAt==null && !!dispose;
     leftAt = null;
     away = false;
     if (hiddenAt != null || wasPip || frozen) {

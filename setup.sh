@@ -12,8 +12,8 @@ APP="$HOME_DIR/Applications/Remote Screen.app"
 AGENTS="$HOME_DIR/Library/LaunchAgents"
 MAC_PASSWORD="${RS_MAC_PASSWORD:-}"
 PANEL_PORT=8791
-DISPLAY_MODE="${RS_DISPLAY_MODE:-1920x1200}"
-case "$DISPLAY_MODE" in 1920x1200|keep) ;; *) echo "RS_DISPLAY_MODE must be 1920x1200 or keep." >&2; exit 1 ;; esac
+DISPLAY_MODE="${RS_DISPLAY_MODE:-2048x1280}"
+case "$DISPLAY_MODE" in 2048x1280|1920x1200|keep) ;; *) echo "RS_DISPLAY_MODE must be 2048x1280, 1920x1200 or keep." >&2; exit 1 ;; esac
 SIGN_IDENTITY="Remote Screen Local"
 PUBLIC_HOST="${RS_PUBLIC_HOST:-screen.example.com}"
 UID_NUM=$(id -u)
@@ -32,6 +32,41 @@ fi
 
 mkdir -p "$SUPPORT" "$HOME_DIR/Applications" "$AGENTS"
 chmod 700 "$SUPPORT"
+
+first_login_preferences() {
+  # Existing machines keep their language, keyboard and Dock settings.
+  if [ -f "$SUPPORT/auth.secret" ] || [ -f "$SUPPORT/desktop-ready" ]; then return; fi
+  log "Türkçe, Türkçe Q ve görünür Dock hazırlanıyor"
+  /usr/bin/swift "$ROOT/realtime/service/FirstLogin.swift"
+  local hidden
+  hidden=$(defaults read com.apple.dock autohide 2>/dev/null || echo 0)
+  defaults write com.apple.dock autohide -bool false
+  if [ "$hidden" != 0 ]; then killall -u "$USER_NAME" Dock 2>/dev/null || true; fi
+  touch "$SUPPORT/desktop-ready"
+}
+
+prepare_turn() {
+  local dest="$SUPPORT/turn.secret" source="${RS_TURN_FILE:-$SUPPORT/turn.secret}"
+  if [ -z "${RS_TURN_FILE:-}" ] && [ ! -e "$dest" ]; then
+    echo "TURN anahtarı yok. Yalnız doğrudan WebRTC kullanılabilir. Kısıtlı ağlar için RS_TURN_FILE ayarlayın." >&2
+    return
+  fi
+  python3 - "$source" "$dest" <<'PYTURN'
+import os, pathlib, re, sys, tempfile
+src, dst = map(pathlib.Path, sys.argv[1:])
+if not src.is_file() or src.is_symlink() or src.stat().st_size > 1024:
+    sys.exit("Invalid TURN file")
+data = src.read_bytes()
+if not re.fullmatch(rb"[a-zA-Z0-9]+\r?\n[a-zA-Z0-9_.=-]+(?:\r?\n)?", data):
+    sys.exit("Invalid TURN credentials")
+if src.resolve() == dst.resolve():
+    src.chmod(0o600)
+else:
+    with tempfile.NamedTemporaryFile(dir=dst.parent, delete=False) as temp:
+        temp.write(data)
+    os.replace(temp.name, dst)
+PYTURN
+}
 
 set_login_password() {
   log "Setting the Mac login password"
@@ -415,6 +450,8 @@ install_agents() {
 	<dict>
 		<key>RS_AUTH_FILE</key>
 		<string>$SUPPORT/auth.secret</string>
+		<key>RS_RTC_ONLY</key>
+		<string>1</string>
 		<key>RS_ICE</key>
 		<string>$ice</string>
 		<key>RS_ORIGIN</key>
@@ -654,10 +691,12 @@ health_check() {
   esac
 }
 
-set_login_password
 ensure_xcode
+first_login_preferences
+set_login_password
 ensure_homebrew
 ensure_toolchain
+prepare_turn
 install_blackhole
 install_chatgpt
 install_opencode

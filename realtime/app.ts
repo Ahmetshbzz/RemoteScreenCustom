@@ -310,28 +310,47 @@ export function bindSurface() {
   // A single in-memory frame, scoped to the still-open authenticated stream.
   // Never put screen content into a URL, storage, the network or the clipboard.
   const still = $("resumeFrame") as HTMLCanvasElement;
+  // iOS can retire the decoded surface before visibilitychange. Sample
+  // presented frames while visible, never read back pixels on every frame.
+  let cachedAt = -Infinity, expiry:Timer|undefined;
   function clearStill() {
+    clearTimeout(expiry);
+    cachedAt=-Infinity;
     still.hidden=true;
     still.width=still.height=0;
     frameWait.classList.toggle("refreshing",false);
   }
-  function saveStill() {
-    if (!still.hidden || !frameWait.hidden || !screenBox.naturalWidth || pictureInPictureOpen()) return;
+  function cacheFrame(force=false) {
+    if (!still.hidden || !frameWait.hidden || !screenBox.naturalWidth || document.hidden) return;
+    if (!force && performance.now()-cachedAt < (navigator.maxTouchPoints ? 800 : 2000)) return;
     const source=canvas.hidden?player:canvas;
     const width=canvas.hidden?player.videoWidth:canvas.width;
     const height=canvas.hidden?player.videoHeight:canvas.height;
     if (!width || !height || (canvas.hidden && player.readyState<2)) return;
     try {
-      still.width=width;still.height=height;
+      const scale=Math.min(1,1024/Math.max(width,height));
+      const w=Math.round(width*scale),h=Math.round(height*scale);
+      if (still.width!==w || still.height!==h) {
+        cachedAt=-Infinity;
+        still.width=w;still.height=h;
+      }
       const ctx=still.getContext("2d",{alpha:false});
-      if (!ctx) return clearStill();
-      ctx.drawImage(source,0,0,width,height);
-      still.hidden=false;
-      frameWait.classList.toggle("refreshing",true);
-    } catch {clearStill();}
+      if (!ctx) return;
+      ctx.drawImage(source,0,0,w,h);
+      cachedAt=performance.now();
+    } catch { /* Keep the previous usable frame. */ }
   }
-  function reset() {
-    clearStill();
+  function saveStill() {
+    if (!still.hidden) return;
+    if (!Number.isFinite(cachedAt)) cacheFrame(true);
+    if (!Number.isFinite(cachedAt)) return;
+    still.hidden=false;
+    frameWait.hidden=false;
+    frameWait.classList.toggle("refreshing",true);
+    expiry=setTimeout(clearStill,45000);
+  }
+  function reset(preserveStill=false) {
+    if (!preserveStill) clearStill();
     cancelFling();
     motion.cancel();
     endSpaceSwipe(false);
@@ -363,7 +382,8 @@ export function bindSurface() {
     $("zoom").classList.remove("active");
     $("zoomValue").textContent = "2×";
     setMode(mode);
-    document.body.classList.remove("connected", "immersive", "typing-open");
+    if (!preserveStill) document.body.classList.remove("connected");
+    document.body.classList.remove("immersive", "typing-open");
     $("typing").hidden = true;
     $("keyboard").classList.remove("active");
     $("text").blur();
@@ -380,10 +400,10 @@ export function bindSurface() {
     live=current;
     const dispose = (preserveView=false) => {
       if(live===current){
-        if(preserveView&&screenBox.naturalWidth)rememberView();
+        if(preserveView&&screenBox.naturalWidth){rememberView();saveStill();}
       }
       current.close();
-      if(live===current){live=null;reset();}
+      if(live===current){live=null;reset(preserveView && !still.hidden);}
     };
     dispose.suspend = current.suspend;
     dispose.wake = current.wake;
@@ -604,6 +624,7 @@ export function bindSurface() {
         clearTimeout(frameDeadline);
         report({ status: video ? "WS · Bağlı" : "RTC · Bağlı" });
       }
+      cacheFrame();
       frames++;
       lastPresentation=performance.now();
       if (!probe) return;
@@ -1238,7 +1259,7 @@ export function bindSurface() {
       if (closed || !frames || control.readyState !== 1) return false;
       // Picture in Picture keeps showing the Mac after Safari goes back.
       // Pausing or suspending here would freeze that window.
-      if (pictureInPictureOpen()) {clearStill();return true;}
+      if (pictureInPictureOpen()) return true;
       saveStill();
       suspended = true;
       routeFence.cancel();inputEcho.reset();latencyTrace.clear();
@@ -2141,8 +2162,9 @@ export function bindSurface() {
     passive: false,
   });
   $("viewport").addEventListener("touchcancel", cancelAll);
-  globalThis.addEventListener?.("blur", cancelAll);
+  globalThis.addEventListener?.("blur", () => {cacheFrame(true);cancelAll();});
   globalThis.addEventListener?.("pagehide", () => {
+    saveStill();
     rememberView();
     cancelAll();
   });
@@ -2154,8 +2176,7 @@ export function bindSurface() {
       enterPictureInPicture();
     } else {
       leavePictureInPicture();
-      // Safari can freeze before the delayed suspend handler runs.
-      if (frameWait.hidden && !still.hidden) clearStill();
+      // Only presented() may uncover the video after returning.
     }
   });
   function cancelPointer(e:PointerEvent) {
@@ -2836,6 +2857,7 @@ export function bindSurface() {
     open,
     prefs,
     forgetView,
+    clearStill,
     preference,
     shortcut,
     typeText,
