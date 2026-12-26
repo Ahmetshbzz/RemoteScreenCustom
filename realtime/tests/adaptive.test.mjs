@@ -87,3 +87,20 @@ test("pinching during recovery cannot bypass the automatic zoom bitrate guard",(
   q.budget=90;
   assert.equal(q.sharp(3200)?.level,5);
 });
+test("a clean Wi-Fi to cellular RTT step preserves text resolution and bitrate",()=>{
+  const q=new AdaptiveQuality();
+  q.observe(good,0);
+  for(const [i,rtt] of [245,258,236,247,244,240].entries())
+    assert.equal(q.observe({...good,rtt},(i+1)*1000),null);
+  assert.equal(q.rttFloor,240);
+  assert.equal(q.budget,100);
+  assert.equal(q.level,5);
+  assert.deepEqual(feed(q,{...good,rtt:245,drops:8},2,6000),[{budget:85}]);
+});
+test("slowly growing RTT cannot be relearned as a stable cellular route",()=>{
+  const q=new AdaptiveQuality();
+  q.observe(good,0);
+  for(let i=1;i<=12;i++)q.observe({...good,rtt:155+i*15},i*1000);
+  assert.equal(q.rttFloor,65);
+  assert.ok(q.budget<100);
+});

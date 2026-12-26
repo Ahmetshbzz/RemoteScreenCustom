@@ -31,9 +31,10 @@ export class AdaptiveQuality {
   good=0;
   holdUntil=0;
   rttFloor: number | undefined=undefined;
-  lastRtt: number | undefined=undefined;
+  plateau: number | undefined=undefined;
+  rising=false;
   stableHigh=0;
-  resetEvidence() { this.bad=this.good=this.stableHigh=0; this.rttFloor=this.lastRtt=undefined; }
+  resetEvidence() { this.rising=false;this.bad=this.good=this.stableHigh=0; this.rttFloor=this.plateau=undefined; }
   manual(level: number,now: number) {
     this.level=clamp(level,0,5);this.budget=100;
     this.resetEvidence();this.holdUntil=now+3000;
@@ -78,10 +79,30 @@ export class AdaptiveQuality {
     const drops=(s.drops??0)>=4;
     // A changed but now stable route (e.g. Wi-Fi to mobile) may have a
     // permanently higher baseline. Relearn it only with no other congestion.
-    this.stableHigh=delayGrowth&&!queue&&!jitter&&!fallingBehind&&!lossy&&!drops&&
-      rtt!==undefined&&this.lastRtt!==undefined&&Math.abs(rtt-this.lastRtt)<30?this.stableHigh+1:0;
-    this.lastRtt=rtt;
-    if(this.stableHigh>=8){this.rttFloor=rtt;delayGrowth=false;this.stableHigh=0;}
+    const clean= !queue&&!jitter&&!fallingBehind&&!lossy&&!drops &&
+      finite(s.fps)&&s.fps>0 && finite(s.sourceFps)&&s.sourceFps>0 && s.fps>=s.sourceFps*.85;
+    if (delayGrowth && clean && rtt!==undefined) {
+      // Compare against the start of the plateau. A gradual queue ramp
+      // can look stable when only consecutive samples are compared.
+      if (this.plateau===undefined || Math.abs(rtt-this.plateau)>=30) {
+        this.rising=this.plateau!==undefined && rtt>this.plateau;
+        this.plateau=rtt;
+        this.stableHigh=1;
+      } else {
+        this.stableHigh++;
+        if(this.stableHigh>=5) {
+          this.rising=false;
+          this.rttFloor=rtt;
+          this.plateau=undefined;
+          this.stableHigh=0;
+        }
+        delayGrowth=this.rising;
+      }
+    } else {
+      this.plateau=undefined;
+      this.rising=false;
+      this.stableHigh=0;
+    }
     const congested=Boolean(delayGrowth||queue||jitter||fallingBehind||lossy||drops);
     this.bad=congested?Math.min(30,this.bad+1):0;
     // Neither a paused stream nor a stale packet constitutes recovery proof.

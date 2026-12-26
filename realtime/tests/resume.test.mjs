@@ -199,17 +199,13 @@ test("mobile return after suspension verifies once and reopens only a valid sess
 });
 
 
-test("lower-rate idle media still detects a stalled decoder without reacting to true source idleness", async () => {
-  const { videoStallCount } = await import("../app.ts");
-  let stalls = 0;
-  for (let i = 1; i <= 4; i++) {
-    stalls = videoStallCount(stalls, 4, 0);
-    assert.equal(stalls, i);
-  }
-  assert.equal(videoStallCount(stalls, 4, 4), 0);
-  assert.equal(videoStallCount(stalls, 60, 60), 0);
-  assert.equal(videoStallCount(stalls, 0, 0), 0);
-  assert.equal(videoStallCount(stalls, NaN, 0), 0);
+test("presentation deadline repairs once, then reconnects even without source telemetry",async()=>{
+  const {frameRecovery}=await import("../app.ts");
+  for (const age of [0,250,1100,NaN,-1]) assert.equal(frameRecovery(age,false),"none");
+  assert.equal(frameRecovery(1200,false),"refresh");
+  assert.equal(frameRecovery(2300,true),"none");
+  assert.equal(frameRecovery(3500,true),"reconnect");
+  assert.equal(frameRecovery(5000,false),"refresh");
 });
 
 test("synchronous transport failure disposes the superseded open; transient retry preserves view",async()=>{

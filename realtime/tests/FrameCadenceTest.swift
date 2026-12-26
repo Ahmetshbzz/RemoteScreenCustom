@@ -8,7 +8,7 @@ import VideoToolbox
 @main struct FrameCadenceTest {
   static func main() throws {
     // Ayar değişikliklerinin gerçek zaman kapısına etkisini ve giriş önceliğini doğrula.
-    for fps in [4,6,8,10] {
+    for fps in [2,4,6,8,10] {
       var adjustable = FrameCadence()
       precondition(adjustable.setIdleFPS(fps))
       precondition(!adjustable.setIdleFPS(60) && adjustable.idleFPS == fps)
@@ -21,7 +21,26 @@ import VideoToolbox
       adjustable.resume(at: 100)
       precondition(adjustable.shouldRepeat(at: 100, force: true))
     }
-    print("PASS adjustable idle FPS 4/6/8/10, immediate input and suspend preserved")
+    var reader = FrameCadence()
+    precondition(reader.setIdleFPS(2))
+    var quiet = 0
+    for tick in 0..<720 {
+      let t = Double(tick) / 60
+      if reader.shouldSubmitSample(at: t, meaningful: false, force: false) {
+        reader.submitted(at: t, generation: reader.latestGeneration)
+        quiet += 1
+      }
+    }
+    precondition((23...24).contains(quiet))
+    for tick in 0..<120 {
+      let t = 12 + Double(tick) / 60
+      precondition(reader.shouldSubmitSample(at: t, meaningful: true, force: false))
+      reader.submitted(at: t, generation: reader.latestGeneration)
+    }
+    reader.willPostInput(at: 14, keyboard: true)
+    precondition(reader.shouldSubmitSample(at: 14.001, meaningful: false, force: false))
+    precondition(reader.shouldRepeat(at: 14.002, force: true))
+    print("PASS reading: \(quiet) frames/12s, motion 120/2s, immediate typing and IDR")
     // Teşhis yalnız monoton süreleri kullanır; olaydan önceki eski kareyi ve
     // iki saniyeden geç gelen sonucu kabul etmez. RTP PTS u32 taşar.
     var trace = CaptureLatencyTrace(id: 7, receivedAt: 10, postStartedAt: 10.001)

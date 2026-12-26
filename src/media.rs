@@ -682,7 +682,7 @@ const PERMISSION_ERROR: &str =
     "Mac ekran kaydı veya erişilebilirlik izni eksik. İzinleri kontrol edip paneli yeniden aç.";
 
 fn idle_fps(v: &Value) -> Option<u64> {
-    v.as_u64().filter(|fps| matches!(fps, 4 | 6 | 8 | 10))
+    v.as_u64().filter(|fps| matches!(fps, 2 | 4 | 6 | 8 | 10))
 }
 
 pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Result<()> {
@@ -1174,7 +1174,7 @@ mod tests {
     use super::*;
     #[test]
     fn idle_fps_accepts_only_supported_integer_rates() {
-        for fps in [4, 6, 8, 10] { assert_eq!(idle_fps(&json!(fps)), Some(fps)); }
+        for fps in [2, 4, 6, 8, 10] { assert_eq!(idle_fps(&json!(fps)), Some(fps)); }
         for invalid in [json!(0), json!(-4), json!(5), json!(60), json!(6.5), json!("8"), Value::Null] {
             assert_eq!(idle_fps(&invalid), None);
         }

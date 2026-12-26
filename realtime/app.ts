@@ -36,10 +36,12 @@ export async function post(path: string, data: unknown, signal?: AbortSignal) {
   const result:unknown=await res.json();return result;
 }
 ("use strict");
-// Source liveness and presented media are separate: an idle source is
-// healthy, but new source frames with no presentations require recovery.
-export function videoStallCount(previousStalls:number, sourceFPS:number, presentedFPS:number) {
-  return sourceFPS > 0 && presentedFPS === 0 ? previousStalls + 1 : 0;
+// Even a static desktop sends at least two frames/sec. A working control
+// heartbeat alone cannot prove that capture or presentation is still alive.
+export function frameRecovery(ageMs:number, repairing:boolean) {
+  if (!Number.isFinite(ageMs) || ageMs < 1200) return "none";
+  if (!repairing) return "refresh";
+  return ageMs >= 3500 ? "reconnect" : "none";
 }
 export function bindSurface() {
   const $ = <K extends keyof PanelElements>(id: K): PanelElements[K] => {
@@ -320,9 +322,9 @@ export function bindSurface() {
     still.width=still.height=0;
     frameWait.classList.toggle("refreshing",false);
   }
-  function cacheFrame(force=false) {
+  function cacheFrame(force=false, idle=false) {
     if (!still.hidden || !frameWait.hidden || !screenBox.naturalWidth || document.hidden) return;
-    if (!force && performance.now()-cachedAt < (navigator.maxTouchPoints ? 800 : 2000)) return;
+    if (!force && performance.now()-cachedAt < (idle ? 4000 : navigator.maxTouchPoints ? 800 : 2000)) return;
     const source=canvas.hidden?player:canvas;
     const width=canvas.hidden?player.videoWidth:canvas.width;
     const height=canvas.hidden?player.videoHeight:canvas.height;
@@ -450,8 +452,8 @@ export function bindSurface() {
       timeout:Timer|undefined,
       callback:number|undefined,
       closed = false,
-      stalls = 0;
-    let lastPresentation=performance.now(), checkedSequence:number|undefined, evidenceGeneration=0;
+      repairing = false;
+    let lastPresentation=performance.now(), evidenceGeneration=0;
     let frames = 0,
       bytes = 0,
       drops = 0,
@@ -490,13 +492,11 @@ export function bindSurface() {
     function resetEvidence() {
       evidenceGeneration++;
       lastPresentation=performance.now();
-      checkedSequence=stats?.seq;
       adaptive.resetEvidence();
       relativeDelay.reset();
       queueLag=lastArrival=lastWsIdle=jitterMs=mediaRTT=decoderInfo=trackId=pairId=inboundRtcCodec=undefined;
       mediaIcePath=dcIcePath=undefined;
       previous={time:performance.now(),frames,bytes,drops};
-      stalls=0;
     }
     requestSharp = () => {
       if ($("quality")?.value === "auto")
@@ -525,7 +525,11 @@ export function bindSurface() {
       stopPreview();
       pc?.close();
       if (decoder?.state === "configured") decoder.close();
-      if (callback) player.cancelVideoFrameCallback(callback);
+      if (callback!==undefined) player.cancelVideoFrameCallback(callback);
+      if ($("probe").onclick===armProbe) $("probe").onclick=null;
+      stopCanvasPictureInPicture();
+      if (quality.onchange===qualityChanged) quality.onchange=null;
+      if (idleFps?.onchange===sendIdleFps) idleFps.onchange=null;
       player.srcObject = null;
       canvas.width = 0;
       canvas.hidden = true;
@@ -536,10 +540,9 @@ export function bindSurface() {
       onError(message, temporary);
     }
     control.onclose = () => fail("Bağlantı kesildi. Yeniden bağlan.", true);
-    const probeCtx = document
-      .createElement("canvas")
-      .getContext("2d", { willReadFrequently: true });
+    let probeCtx:CanvasRenderingContext2D|null=null;
     const history: number[] = [];
+    let historyFrames=0, historyTime=performance.now();
     function pixel(point:Point) {
       const ctx = probeCtx;
       if(!ctx)return new Uint8ClampedArray(4);
@@ -558,13 +561,19 @@ export function bindSurface() {
       );
       return ctx.getImageData(0, 0, 1, 1).data;
     }
-    $("probe").onclick = () => {
+    $("probe").onclick = armProbe;
+    function armProbe() {
+      if (!probeCtx) {
+        const sample=document.createElement("canvas");
+        sample.width=sample.height=1;
+        probeCtx=sample.getContext("2d",{willReadFrequently:true});
+      }
       armed = true;
       latencyTrace.clear();
       hideMetrics();
       setMode(mode);
       feedback("Rengi değişen bir hedefe dokun");
-    };
+    }
     function quietInput(){return !document.hidden&&!suspended&&!pointers.size&&!gesture&&!selection&&flingTimer===null&&!composing&&!virtualDeleteHeld&&!physicalKeys.size&&performance.now()-lastInputAttempt>=120;}
     function tryInputUpgrade(){
       if(!inputFenceSupported||closed||wsOnly||rtcFallbackPending||route!==control||channel?.readyState!=="open"||!quietInput()||inputEcho.value(performance.now())===undefined||control.bufferedAmount>2048||channel.bufferedAmount>2048)return;
@@ -628,7 +637,10 @@ export function bindSurface() {
         clearTimeout(frameDeadline);
         report({ status: video ? "WS · Bağlı" : "RTC · Bağlı" });
       }
-      cacheFrame();
+      repairing=false;
+      const idle=(video ? lastWsIdle : stats?.idle)===true &&
+        performance.now()-lastInputAttempt>1500 && performance.now()-lastReply<2000;
+      cacheFrame(false,idle);
       if (gesture?.precision && aimContact && performance.now()-lastLensPaint >= 65)
         scheduleAim(gesture);
       frames++;
@@ -758,7 +770,7 @@ export function bindSurface() {
       clearTimeout(timeout);
       // Codec değişimi ve geçici RTC hatası ayrı, sınırlı yeniden denemelerdir.
       const recovery = rtcPolicy.failure({
-        available: rtcAvailable, attemptedHevc: rtcHevcAttempted, codec: rtcCodec,
+        available: rtcAvailable, attemptedHevc: rtcHevcAttempted, codec: rtcCodec, presented: rtcReady,
       });
       if (recovery !== "websocket") {
         rtcFallbackPending = true;
@@ -810,9 +822,23 @@ export function bindSurface() {
     const quality = $("quality");
     let qualityTimer:Timer|undefined;
     const idleFps = $("idleFps");
-    const sendIdleFps = () => {
-      if (idleFpsSupported && idleFps) signal({idleFps:Number(streamPreference("idleFps", idleFps.value))});
-    };
+    let quietSince:number|undefined, requestedIdle=0;
+    function updateIdleRate(now:number) {
+      if (!idleFpsSupported || !idleFps) return;
+      const setting=streamPreference("idleFps",idleFps.value);
+      // Only reduce duplicates after sustained quiet on a healthy RTC path.
+      // The capture helper independently bypasses this limit on real changes.
+      const quiet=setting==="auto" && rtcReady && !video && !wsOnly &&
+        frameWait.hidden && stats?.idle===true && now-lastReply<2000 &&
+        now-lastInputAttempt>1000 && now-lastPresentation<900 && !adaptive.bad &&
+        !probe && !armed && !keyboardOpen() && !pointers.size;
+      if (!quiet) quietSince=undefined;
+      else quietSince??=now;
+      const target=setting!=="auto" ? Number(setting)
+        : quietSince!==undefined && now-quietSince>=8000 ? 2 : 4;
+      if (target!==requestedIdle && signal({idleFps:target})) requestedIdle=target;
+    }
+    const sendIdleFps=()=>updateIdleRate(performance.now());
     if (idleFps) idleFps.onchange = sendIdleFps;
     const qualityChanged = () => {
       clearTimeout(qualityTimer);
@@ -1059,7 +1085,7 @@ export function bindSurface() {
         receiveFieldTap(m);
         return;
       }
-      if (m.idleFps!==undefined && [4,6,8,10].includes(m.idleFps)) idleFpsApplied = m.idleFps;
+      if (m.idleFps!==undefined && [2,4,6,8,10].includes(m.idleFps)) idleFpsApplied = m.idleFps;
       if (m.ice) {
         rtcOnly = m.rtcOnly === true;
         // Wait for the authenticated transport policy before opening /video.
@@ -1114,14 +1140,29 @@ export function bindSurface() {
     const fmt = (v:number|undefined) => (finite(v) ? v.toFixed(1) : "—");
     // A suspended WebKit peer can leave a stats request unresolved. Allow
     // a fresh sample after the deadline and discard late results.
-    let samplingSince:number|undefined;
+    let samplingSince:number|undefined, pendingStats=0;
+    let lastStatsAt=-Infinity;
+    // Keep the control heartbeat independent from costly ICE/decoder reports.
+    // Only coast after healthy samples at full quality, never during recovery.
+    function coast(now:number) {
+      return navigator.maxTouchPoints>0 && $("metrics").hidden && !video &&
+        stats?.idle===true && now-lastReply<2000 && now-lastInputAttempt>2000 &&
+        now-lastPresentation<600 && adaptive.good>=3 && adaptive.budget===100 &&
+        adaptive.level===5 && now-lastStatsAt<2700 && !probe && !armed;
+    }
     async function sample() {
       let total:number|undefined, count:number|undefined, lost:number|undefined, received:number|undefined, emitted:number|undefined, jitterTotal:number|undefined;
-      if (pc && !video && !wsOnly) {
+      if (pc && !video && !wsOnly && pendingStats<2) {
         const peer=pc,generation=evidenceGeneration,started=performance.now();
-        const report=await peer.getStats();
+        // Permit one replacement if WebKit abandons the first promise.
+        // Bound retained report continuations even if both never settle.
+        pendingStats++;
+        lastStatsAt=started;
+        let report:RTCStatsReport;
+        try { report=await peer.getStats(); }
+        finally { pendingStats--; }
         if (closed || suspended || video || wsOnly || pc!==peer ||
-            generation!==evidenceGeneration || performance.now()-started>1500) return;
+            repairing || generation!==evidenceGeneration || performance.now()-started>1500) return;
         let inbound:(RTCInboundRtpStreamStats & {powerEfficientDecoder?:boolean})|undefined, selected:RTCIceCandidatePairStats|undefined;
         report.forEach((s) => {
           if (s.type==="inbound-rtp" && (s.kind==="video" || s.mediaType==="video") &&
@@ -1176,8 +1217,6 @@ export function bindSurface() {
         ? Math.max(queueLag??0,lastWsIdle===false&&submitted.size>=4?time-(submitted.values().next().value??NaN):0)
         :undefined;
       const fresh=seconds>=.25 && seconds<=4 && sourceElapsed>0 && Number.isFinite(captureFPS);
-      history.push(Number.isFinite(fps)?fps:0);
-      if (history.length > 60) history.shift();
       if (stats && frames && !document.hidden && fresh) {
         if ($("quality").value==="auto") {
           applyQuality(adaptive.observe({fresh,zoomed:zoomScale>1,rtt:video?rtt:(mediaRTT??inputEcho.value(time)),fps,
@@ -1193,6 +1232,7 @@ export function bindSurface() {
             ? (video ? "WS" : "RTC") + " · " + Math.round(fps) + " fps"
             : permissionPending ? "Mac izinleri kontrol ediliyor…" : "Bağlanıyor…",
           history: [...history],
+          summary:{fps:fmt(fps),mbps:fmt(mbps),rtt:fmt(video?rtt:mediaRTT)},
           idleFpsSupported,
           codec: video
             ? "WebSocket" + (hevcActive ? " · HEVC / H.265" : " · H.264")
@@ -1244,23 +1284,38 @@ export function bindSurface() {
       if(control.readyState!==1)return;
       // Slow getStats must not accumulate promises or stop control keepalives.
       signal({ping:performance.now()});
+      if (document.hidden) return;
+      const now=performance.now(), elapsed=now-historyTime;
+      if (elapsed>0 && elapsed<2000 && frames>=historyFrames) {
+        history.push((frames-historyFrames)*1000/elapsed);
+        if (history.length>60) history.shift();
+      }
+      historyFrames=frames;
+      historyTime=now;
       pingInput();
-      // Source/presentation liveness is independent of getStats(), which
-      // some browsers resolve slowly or never resolve during a transition.
-      const sourceAdvanced=(positiveDelta(stats?.seq,checkedSequence)??NaN)>0;
-      checkedSequence=stats?.seq;
-      if(frames&&!document.hidden) {
-        stalls=videoStallCount(stalls,sourceAdvanced?1:0,performance.now()-lastPresentation>1500?0:1);
-        if(stalls===2)signal({idr:true});
-        if(stalls>=4){
-          stalls=0;
-          if(video)fail("Video akışı durdu",true);
-          else fallback();
+      // Check before sampling: Safari can lose its video callback or leave
+      // getStats pending while both the input and signaling paths still work.
+      if (frames && (frameWait.hidden || repairing)) {
+        const action=frameRecovery(performance.now()-lastPresentation,repairing);
+        if (action==="refresh") {
+          cancelAll();
+          if (closed) return;
+          repairing=true;
+          quietSince=undefined;
+          saveStill();
+          frameWait.hidden=false;
+          rearmVideo();
+          resume();
+          if (signal({idr:true})) report({status:"Görüntü yenileniyor…"});
           return;
         }
+        if (action==="reconnect") return fail("Video akışı durdu",true);
+        if (repairing) return;
       }
       const started=performance.now();
-      if (samplingSince !== undefined && started-samplingSince < 2000) return;
+      updateIdleRate(started);
+      if (samplingSince !== undefined && started-samplingSince < 3000) return;
+      if (coast(started)) return;
       samplingSince=started;
       sample().catch(()=>{
         if (!closed && samplingSince===started) feedback("Ölçüm alınamadı");
@@ -1278,6 +1333,7 @@ export function bindSurface() {
       if (pictureInPictureOpen()) return true;
       saveStill();
       suspended = true;
+      repairing = false;
       routeFence.cancel();inputEcho.reset();latencyTrace.clear();
       rtcPolicy.start();
       resetEvidence();
@@ -1294,6 +1350,12 @@ export function bindSurface() {
       signal({ suspend: true });
       return true;
     }
+    function rearmVideo() {
+      if (!video && player.srcObject && callback !== undefined) {
+        player.cancelVideoFrameCallback(callback);
+        callback = player.requestVideoFrameCallback(frame);
+      }
+    }
     function wake() {
       if (
         closed ||
@@ -1303,16 +1365,15 @@ export function bindSurface() {
       )
         return false;
       suspended = false;
+      repairing = false;
       samplingSince=undefined;
       resetEvidence();
       awaitFrame(2000);
       lastReply = performance.now();
-      // WebKit can discard a pending presentation callback while suspended.
-      if (!video && player.srcObject && callback !== undefined) {
-        player.cancelVideoFrameCallback(callback);
-        callback = player.requestVideoFrameCallback(frame);
-      }
+      rearmVideo();
+      quietSince=undefined;
       signal({ suspend: false });
+      sendIdleFps();
       signal({ ping: lastReply });
       resume();
       clearTimeout(watchdog);
@@ -1414,8 +1475,8 @@ export function bindSurface() {
     aimAnimation=undefined;aimContact=null;lensCorner=null;lastLensPaint=-Infinity;
     $("aimLens").hidden=true;$("aimMark").hidden=true;
     const lens=$("aimSample") as HTMLCanvasElement;
-    // Fotoğraf/saklama yok; yalnız aktif temasın geçici yerel görüntüsü.
-    lens.getContext?.("2d")?.clearRect(0,0,lens.width,lens.height);
+    // Release the Retina backing store when the lens disappears.
+    if (lens.width) lens.width=lens.height=0;
   }
   function showAim(g:Gesture,e:Cursor) {
     aimContact={clientX:e.clientX,clientY:e.clientY};

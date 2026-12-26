@@ -33,6 +33,18 @@ const password = require("node:fs").readFileSync(0,"utf8").trim();
         assert.equal(stage.height,viewport.height);
         assert.ok(header.x+header.width<=stage.x && tools.x>=stage.x+stage.width);
       }
+      await page.locator("#stats").tap();
+      await page.locator("#metrics summary").tap();
+      assert.ok(await page.locator("#metrics details").evaluate(el=>el.open));
+      await page.locator("#metrics").evaluate(el=>el.scrollTop=el.scrollHeight);
+      await page.locator("#dismiss").tap();
+      await page.locator("#stats").tap();
+      assert.ok(await page.locator("#metrics").evaluate(el=>el.scrollTop===0 && !el.querySelector("details").open));
+      if (await page.locator(".closeMetrics").isVisible()) {
+        await page.touchscreen.tap(6,Math.floor(viewport.height/2));
+        await page.locator("#metrics").waitFor({state:"hidden"});
+        assert.equal(await page.evaluate(()=>window.taps.length),0);
+      } else await page.locator("#dismiss").tap();
       await page.locator("#precision").click();
       const result=await page.evaluate(async()=>{
         const screen=document.querySelector("#screen");
@@ -55,6 +67,7 @@ const password = require("node:fs").readFileSync(0,"utf8").trim();
         const pixels=lens.width;
         if(pixels!==Math.round(lens.getBoundingClientRect().width*3))throw Error("Lens pixel density");
         fire("pointerup",16,h-16);
+        if(lens.width||lens.height)throw Error("Lens buffer still allocated");
         return {taps:window.taps,error};
       });
       assert.ok(result.error<1.5,JSON.stringify(result));

@@ -23,10 +23,10 @@ export class RtcRetryPolicy {
     const hasTurn = servers.some(s => [s.urls].flat().some(url => /^turns?:/.test(url)));
     return rtcOnly && this.retryUsed && hasTurn ? "relay" : "all";
   }
-  failure({ available, attemptedHevc, codec }: {available: boolean; attemptedHevc: boolean; codec?: string | undefined}) {
+  failure({ available, attemptedHevc, codec, presented }: {available: boolean; attemptedHevc: boolean; presented?:boolean; codec?: string | undefined}) {
     this.start();
     if (!available) return "websocket";
-    if (attemptedHevc && codec !== "h264" && !this.hevcBlocked) {
+    if (!presented && attemptedHevc && codec !== "h264" && !this.hevcBlocked) {
       this.hevcBlocked = true;
       return "avc-retry";
     }

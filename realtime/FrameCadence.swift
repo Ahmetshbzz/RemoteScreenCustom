@@ -6,7 +6,7 @@ struct FrameCadence {
   private var idleInterval: Double { 1.0 / Double(idleFPS) }
   @discardableResult
   mutating func setIdleFPS(_ value: Int) -> Bool {
-    guard [4, 6, 8, 10].contains(value) else { return false }
+    guard [2, 4, 6, 8, 10].contains(value) else { return false }
     idleFPS = value
     return true
   }

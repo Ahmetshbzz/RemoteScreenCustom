@@ -115,17 +115,32 @@ function Login({ onSuccess, message, canRemember }: {onSuccess:()=>void;message:
 }
 
 function Performance({ data, visible, dismiss, pixelZoom }: {pixelZoom:()=>void;data:Metrics|null;visible:boolean;dismiss:()=>void}) {
-  const history = data?.history || [];
+  const history = visible ? data?.history ?? [] : [];
+  const latest=history.at(-1);
+  const panel=useRef<HTMLElement>(null);
+  useLayoutEffect(()=>{
+    if (!visible || !panel.current) return;
+    panel.current.scrollTop=0;
+    const details=panel.current.querySelector("details");
+    if (details) details.open=false;
+  },[visible]);
   return (
-    <aside id="metrics" hidden={!visible} aria-label="Performans">
+    <aside ref={panel} id="metrics" hidden={!visible} aria-label="Performans"
+      onKeyDown={e=>{if(e.key==="Escape"){e.stopPropagation();dismiss();document.getElementById("stats")?.focus({preventScroll:true});}}}>
       <div className="metricTitle">
-        Performans
+        <div>Performans
+          <div className="subtitle">
+            {data?.codec ? <>{data.codec} <strong>{data.resolution}</strong></> : data?.status ?? "Bağlanıyor…"}
+          </div>
+        </div>
         <button id="dismiss" aria-label="Kapat" onClick={dismiss}>
           <X />
         </button>
       </div>
-      <div className="subtitle">
-        {data?.codec && "Aktif akış · "}{data?.codec} {data?.resolution}
+      <div className="streamSummary">
+        <div><span>Kare hızı</span><strong>{data?.summary?.fps ?? "—"}</strong> fps</div>
+        <div><span>Veri hızı</span><strong>{data?.summary?.mbps ?? "—"}</strong> Mb/s</div>
+        <div><span>Gidiş dönüş</span><strong>{data?.summary?.rtt ?? "—"}</strong> ms</div>
       </div>
       <svg
         id="graph"
@@ -138,6 +153,7 @@ function Performance({ data, visible, dismiss, pixelZoom }: {pixelZoom:()=>void;
           stroke="var(--line)"
           strokeDasharray="3 3"
         />
+        {latest!==undefined && <circle cx="298" cy={44-Math.min(latest,60)*.7} r="2" fill="currentColor" />}
         <polyline
           fill="none"
           stroke="currentColor"
@@ -166,9 +182,9 @@ function Performance({ data, visible, dismiss, pixelZoom }: {pixelZoom:()=>void;
         </select>
       </label>
       <label className="quality">
-        Görüntü
+        Çözünürlük
         <select id="quality" defaultValue={readStreamPreference("quality")} onChange={event => saveStreamPreference("quality", event.target.value)}>
-          <option value="auto">Otomatik · En çok 2048×1280</option>
+          <option value="auto">Otomatik · ≤2048×1280</option>
           <option value="5">2048×1280</option>
           <option value="4">1600×1000</option>
           <option value="3">1280×800</option>
@@ -179,25 +195,30 @@ function Performance({ data, visible, dismiss, pixelZoom }: {pixelZoom:()=>void;
       <label className="quality" style={{display: data?.idleFpsSupported ? undefined : "none"}}>
         Durgun FPS
         <select id="idleFps" defaultValue={readStreamPreference("idleFps")} onChange={event => saveStreamPreference("idleFps", event.target.value)}>
+          <option value="auto">Otomatik · 2–4 FPS</option>
           {[4,6,8,10].map(fps => <option key={fps} value={fps}>{fps} FPS</option>)}
         </select>
       </label>
-      <button id="pixelZoom" type="button" onClick={()=>{pixelZoom();dismiss();}}>
-        1:1 piksel · Yazıya odaklan
-      </button>
-      <div id="numbers">
-        {data?.rows?.map(([key, value]) => (
-          <div key={key}>
-            <span>{key} </span>
-            <b>{value}</b>
-            {"\n"}
-          </div>
-        ))}
+      <div className="metricActions">
+        <button id="pixelZoom" type="button" onClick={()=>{pixelZoom();dismiss();}}>
+          <ZoomIn size={17}/>1:1 piksel
+        </button>
+        <button id="probe">
+          <MousePointer2 size={16} />Tık gecikmesini ölç
+        </button>
       </div>
-      <button id="probe">
-        <MousePointer2 size={16} />
-        Tık gecikmesini ölç
-      </button>
+      <details>
+        <summary>Teknik ayrıntılar</summary>
+        <div id="numbers">
+          {data?.rows?.map(([key, value]) => (
+            <div key={key}>
+              <span>{key} </span>
+              <b>{value}</b>
+              {"\n"}
+            </div>
+          ))}
+        </div>
+      </details>
     </aside>
   );
 }
@@ -273,6 +294,7 @@ function Surface({ connected, metrics, toggle }: {connected:boolean|null;metrics
         <button id="releaseDrag" hidden type="button">
           Bırak
         </button>
+        {metrics && <button className="closeMetrics" onClick={toggle} aria-label="Ölçümü kapat" />}
         <div id="frameWait" role="status" aria-live="polite">
           <span aria-hidden="true" />
           Görüntü bekleniyor…
@@ -286,7 +308,7 @@ function Surface({ connected, metrics, toggle }: {connected:boolean|null;metrics
           </button>
         ))}
         <Fullscreen />
-        <button id="stats" aria-expanded={metrics} onClick={toggle}>
+        <button id="stats" aria-controls="metrics" aria-expanded={metrics} onClick={toggle}>
           <Activity />
           Ölçüm
         </button>
@@ -342,6 +364,21 @@ function App() {
     [message, setMessage] = useState(""),
     [metrics, setMetrics] = useState(false),
     [data, report] = useState<Metrics|null>(null);
+  const status=data?.status || "Bağlanıyor…";
+  const liveStatus=/^(RTC|WS) · (.+)$/.exec(status);
+  const dismiss = React.useCallback(() => setMetrics(false), []);
+  // FPS changes should not rerender file transfer, audio or clipboard tools.
+  const toolbar = React.useMemo(() => (
+    <>
+      <Tools
+        surface={surface}
+        closeStats={dismiss}
+      />
+      <FileTransfer closeStats={dismiss} />
+      <Speaker connected={true} />
+      <Microphone surface={surface} />
+    </>
+  ), [dismiss]);
   const toggle = React.useCallback(() => setMetrics((x) => !x), []);
   useLayoutEffect(() => {
     surface.current = bindSurface();
@@ -404,16 +441,10 @@ function App() {
         </Monitor>
         {connected && (
           <>
-            <span id="status" data-live={/^(RTC|WS) · /.test(data?.status ?? "")}>
-              {data?.status || "Bağlanıyor…"}
+            <span id="status" data-live={!!liveStatus}>
+              {liveStatus ? <span>{liveStatus[1]}<span className="separator"> · </span><span className="rate">{liveStatus[2]}</span></span> : status}
             </span>
-            <Tools
-              surface={surface}
-              closeStats={() => setMetrics(false)}
-            />{" "}
-            <FileTransfer closeStats={() => setMetrics(false)} />
-            <Speaker connected={connected} />
-            <Microphone surface={surface} />
+            {toolbar}
             <button id="logout" onClick={logout} aria-label="Çıkış">
               <LogOut size={19} />
             </button>

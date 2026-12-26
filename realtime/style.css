@@ -354,14 +354,14 @@ form [type="submit"] {
   z-index: 2;
   right: max(10px, env(safe-area-inset-right));
   top: calc(58px + env(safe-area-inset-top));
-  width: min(316px, 94vw);
+  width: min(380px, calc(100vw - 20px));
   max-height: calc(100% - 160px);
   overflow: auto;
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 20px;
   box-shadow: 0 10px 36px #0002;
-  padding: 7px 18px 16px;
+  padding: 0 16px 4px;
   font-variant-numeric: tabular-nums;
 }
 .metricTitle,
@@ -385,10 +385,78 @@ form [type="submit"] {
 #graph {
   height: 46px;
   width: 100%;
-  margin: 14px 0 6px;
+  margin: 10px 0 6px;
   color: var(--accent);
 }
-#pixelZoom { width: 100%; margin: 2px 0 8px; color: var(--accent); background: var(--soft); border-radius: 10px; font-size: 13px; }
+#metrics, .settings {
+  overscroll-behavior: contain;
+  scroll-padding-top: 68px;
+}
+#metrics .metricTitle, .settings .metricTitle {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  min-height: 54px;
+  background: var(--surface);
+}
+#metrics .metricTitle { min-height: 64px; border-bottom: 1px solid var(--line); }
+#metrics .subtitle { margin-top: 3px; font-weight: 400; letter-spacing: 0; }
+#metrics .subtitle strong { color: var(--text); font-weight: 550; margin-left: 4px; }
+.streamSummary {
+  display: grid;
+  grid-template-columns: repeat(3,minmax(0,1fr));
+  gap: 4px;
+  margin-top: 12px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.streamSummary span { display: block; margin-bottom: 3px; }
+.streamSummary strong { color: var(--text); font-size: 18px; font-weight: 600; letter-spacing: -.5px; }
+#metrics .quality { margin: 0; min-height: 44px; }
+#metrics .quality select {
+  min-height: 36px;
+  max-width: 69%;
+  padding: 4px;
+  background: transparent;
+  text-align: right;
+  text-align-last: right;
+}
+.metricActions { display: grid; grid-template-columns: 2fr 3fr; gap: 8px; margin: 10px 0; }
+.metricActions button {
+  min-height: 44px;
+  padding: 0 4px;
+  font-size: 13px;
+  color: var(--accent);
+  background: var(--soft);
+  border-radius: 10px;
+}
+#metrics summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 44px;
+  border-top: 1px solid var(--line);
+}
+#metrics summary::marker { color: var(--muted); }
+#numbers div { gap: 10px; padding: 5px 0; line-height: 1.45; }
+#numbers b { text-align: right; overflow-wrap: anywhere; }
+.closeMetrics { display: none; }
+@media (pointer: coarse) {
+  .closeMetrics {
+    display: block;
+    position: absolute;
+    inset: 0;
+    z-index: 5;
+    border-radius: 0;
+    background: #0002;
+    touch-action: none;
+  }
+}
+@media (max-width: 365px) {
+  #metrics { padding-inline: 10px; }
+  .streamSummary strong { font-size: 16px; }
+  .metricActions button, #metrics .quality { font-size: 12px; }
+}
 #numbers {
   font-size: 13px;
   line-height: 2;
@@ -399,10 +467,7 @@ form [type="submit"] {
 #numbers b {
   font-weight: 550;
 }
-#probe {
-  width: 100%;
-  margin-top: 12px;
-}
+#metrics #probe { background: var(--bg); color: var(--text); }
 @media (orientation: landscape) and (max-height: 540px) {
   .mark {
     display: none;
@@ -432,20 +497,22 @@ form [type="submit"] {
   #metrics {
     top: 42px;
     max-height: calc(100% - 94px);
-    padding: 2px 14px 8px;
+    padding: 0 14px 4px;
   }
+  #metrics .metricTitle { min-height: 54px; }
+  #metrics .quality { min-height: 38px; }
+  #metrics .streamSummary { margin-top: 6px; }
+  #metrics .metricActions { margin: 5px 0; }
+  #metrics summary { line-height: 38px; }
   #graph {
     height: 24px;
     margin: 6px 0 0;
   }
-#numbers {
+  #numbers {
     font-size: 12px;
     line-height: 1.5;
   }
-  #probe {
-    min-height: 34px;
-    margin-top: 5px;
-  }
+
 }
 @media (max-height: 430px) {
   .typing-open header,
@@ -627,7 +694,7 @@ div.micError button:last-child {
   width: min(100%, 362px);
   max-height: 100%;
   overflow: auto;
-  padding: 5px 16px 15px;
+  padding: 0 16px 15px;
   color: var(--text);
   background: var(--surface);
   border: 1px solid var(--line);
@@ -655,11 +722,12 @@ div.micError button:last-child {
   accent-color: var(--accent);
 }
 .settings input[type="checkbox"] {
-  width: 20px;
-  height: 20px;
+  width: 22px;
+  height: 22px;
+  margin-left: auto;
 }
 .settings .quality {
-  min-height: 34px;
+  min-height: 40px;
   margin: 4px 0;
 }
 .clipActions,
@@ -669,6 +737,7 @@ div.micError button:last-child {
   gap: 5px;
 }
 .shortcuts {
+  margin-bottom: 6px;
   grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 .clipActions button,
@@ -752,8 +821,6 @@ div.micError button:last-child {
 }
 #frameWait {
   z-index: 1;
-  -webkit-backdrop-filter: blur(8px);
-  backdrop-filter: blur(8px);
   position: absolute;
   inset: 0;
   display: flex;
@@ -761,7 +828,7 @@ div.micError button:last-child {
   justify-content: center;
   gap: 10px;
   pointer-events: none;
-  background: rgba(3, 4, 6, 0.86);
+  background: #030406;
   color: #e2e7eb;
   font-size: 13px;
   letter-spacing: -0.15px;
@@ -990,22 +1057,17 @@ div.micError button:last-child {
   inset: 8px 8px auto auto;
   width: 24px;
   height: 24px;
-  border-radius: 50%;
-  background: #111a;
+  background: transparent;
   font-size: 0;
   gap: 0;
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
 }
 #frameWait.refreshing span { width: 14px; height: 14px; }
 
 /* Keep connection state distinct even before the first frame arrives. */
 .connected #status {
-  background: var(--surface);
-  border: 1px solid var(--line);
-  padding: 6px 9px;
-  border-radius: 16px;
   font-weight: 500;
+  min-width: 0;
+  margin-right: 4px;
 }
 .connected #status[data-live="false"]::before { background: #e3a442; }
 .connected #status::before { flex: none; }
@@ -1051,12 +1113,14 @@ div.micError button:last-child {
     font-size: 10px;
     line-height: 1.35;
     gap: 3px;
-    padding: 6px 4px;
-    width: 52px;
-    border-radius: 12px;
+    padding: 6px 0;
+    width: 58px;
+    text-wrap: balance;
     margin: 0 auto auto;
     overflow-wrap: anywhere;
   }
+  .connected:not(.typing-open) #status .separator { display: none; }
+  .connected:not(.typing-open) #status .rate { display: block; }
   .connected:not(.typing-open) main { display: flex; grid-area: 2 / 2; }
   .connected:not(.typing-open) #remote:not([hidden]) { flex-direction: row; }
   .connected:not(.typing-open) .controls {

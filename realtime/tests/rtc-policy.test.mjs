@@ -45,3 +45,9 @@ test("RTC-only retry uses a relay when available and still works with STUN alone
   policy.retryDirect();
   assert.equal(policy.transport(servers,true),"all");
 });
+test("a dropped transport after successful HEVC playback does not blacklist HEVC",()=>{
+  const p=new RtcRetryPolicy();
+  assert.equal(p.failure({available:true,attemptedHevc:true,codec:"h265",presented:true}),"rtc-retry");
+  assert.equal(p.hevcBlocked,false);
+  assert.equal(p.failure({available:true,attemptedHevc:true,codec:"h265",presented:false}),"avc-retry");
+});

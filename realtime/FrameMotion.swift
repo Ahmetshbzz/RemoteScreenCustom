@@ -69,7 +69,7 @@ final class FrameMotion {
       }
     }
     // Small isolated changes (clock, caret, noise) are still sent by the
-    // 4 Hz full-frame heartbeat. Input makes even those changes immediate.
+    // idle full-frame heartbeat. Input makes even those changes immediate.
     let meaningful = first || altered >= max(6, (count + 499) / 500)
     if meaningful {
       swap(&reference, &samples)

@@ -26,3 +26,19 @@ test("explicit AVC disables HEVC; HEVC failures still fall back", () => {
   assert.equal(wantsHevc("h265", false), true);
   assert.equal(wantsHevc("auto", false), true);
 });
+test("touch devices default to adaptive idle but keep an explicit fixed rate",t=>{
+  const stored=new Map();
+  const original=Object.getOwnPropertyDescriptor(navigator,"maxTouchPoints");
+  t.after(()=>{
+    if(original)Object.defineProperty(navigator,"maxTouchPoints",original);
+    else delete navigator.maxTouchPoints;
+    delete globalThis.localStorage;
+  });
+  Object.defineProperty(navigator,"maxTouchPoints",{value:5,configurable:true});
+  globalThis.localStorage={getItem:k=>stored.get(k),setItem:(k,v)=>stored.set(k,v)};
+  assert.equal(readStreamPreference("idleFps"),"auto");
+  saveStreamPreference("idleFps","4");
+  assert.equal(readStreamPreference("idleFps"),"4");
+  saveStreamPreference("idleFps","auto");
+  assert.equal(readStreamPreference("idleFps"),"auto");
+});

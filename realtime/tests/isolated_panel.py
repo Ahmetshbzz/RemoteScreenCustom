@@ -64,7 +64,7 @@ def control():
         elif line.strip()=="avc": hevc_enabled=False
         elif line.strip().startswith("idle-fps:"):
             rate=int(line.strip().split(":",1)[1])
-            if rate in (4,6,8,10):
+            if rate in (2,4,6,8,10):
                 idle_fps=rate
                 print('event:'+json.dumps({"idleFps":rate}),file=sys.stderr,flush=True)
         elif line.startswith("{"):
@@ -142,7 +142,7 @@ while True:
             sock.bind(("127.0.0.1",0)); port=sock.getsockname()[1]
         env={**os.environ,"RS_TEST_PORT":str(port)}
         server_env={"PATH":os.environ["PATH"],"HOME":str(base),"RS_PORT":str(port),"RS_AUTH_FILE":str(auth)}
-        if os.environ.get("RS_TEST_ONLY") == "warm_resume.cjs":
+        if os.environ.get("RS_TEST_ONLY") in ("warm_resume.cjs","mobile_idle.cjs","rtc-long.cjs"):
             server_env["RS_RTC_ONLY"]="1"
         (base/"Desktop").mkdir()
         if os.environ.get("RS_TEST_FILE_UPLOAD") == "1":
@@ -159,13 +159,13 @@ while True:
                         break
                     except OSError: time.sleep(.1)
                 else: raise RuntimeError("isolated server did not start")
-                scenarios=[("warm_resume.cjs","chromium"),("warm_resume.cjs","webkit"),("precision.cjs","webkit"),("precision.cjs","chromium"),("file_upload.cjs","chromium"),("clipboard_migration.cjs","webkit"),("field_keyboard.cjs","webkit"),("field_keyboard.cjs","chromium"),("transport.cjs","chromium"),("input_route.cjs","chromium"),("desktop.cjs","webkit"),("desktop.cjs","chromium"),("microphone.cjs","webkit"),("speaker.cjs","chromium"),("speaker.cjs","webkit"),
+                scenarios=[("mobile_idle.cjs","webkit"),("mobile_idle.cjs","chromium"),("warm_resume.cjs","chromium"),("warm_resume.cjs","webkit"),("precision.cjs","webkit"),("precision.cjs","chromium"),("file_upload.cjs","chromium"),("clipboard_migration.cjs","webkit"),("field_keyboard.cjs","webkit"),("field_keyboard.cjs","chromium"),("transport.cjs","chromium"),("input_route.cjs","chromium"),("desktop.cjs","webkit"),("desktop.cjs","chromium"),("microphone.cjs","webkit"),("speaker.cjs","chromium"),("speaker.cjs","webkit"),
                     ("network.cjs","chromium"),("network.cjs","webkit"),
                     ("latency.cjs","chromium"),("rtc-long.cjs","chromium"),("hevc_rtc.cjs","chromium")]
                 only=os.environ.get("RS_TEST_ONLY")
                 for name,engine in scenarios:
                     if only and name!=only:continue
-                    if name in ("hevc_rtc.cjs","field_keyboard.cjs","file_upload.cjs","clipboard_migration.cjs","input_route.cjs") and not only:continue
+                    if name in ("mobile_idle.cjs","hevc_rtc.cjs","field_keyboard.cjs","file_upload.cjs","clipboard_migration.cjs","input_route.cjs") and not only:continue
                     if name=="rtc-long.cjs" and not only and os.environ.get("RS_TEST_LONG")!="1":continue
                     if os.environ.get("RS_TEST_ENGINE") not in (None,engine):continue
                     env["ENGINE"]=engine
