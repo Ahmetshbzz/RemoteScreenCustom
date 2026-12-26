@@ -388,6 +388,7 @@ form [type="submit"] {
   margin: 14px 0 6px;
   color: var(--accent);
 }
+#pixelZoom { width: 100%; margin: 2px 0 8px; color: var(--accent); background: var(--soft); border-radius: 10px; font-size: 13px; }
 #numbers {
   font-size: 13px;
   line-height: 2;
@@ -437,7 +438,7 @@ form [type="submit"] {
     height: 24px;
     margin: 6px 0 0;
   }
-  #numbers {
+#numbers {
     font-size: 12px;
     line-height: 1.5;
   }
@@ -545,6 +546,8 @@ form [type="submit"] {
   margin: 4px 0 8px;
 }
 .quality select {
+  max-width: 65%;
+  min-width: 0;
   color: var(--accent);
   font: inherit;
   border: 0;

@@ -10,6 +10,7 @@ assert(Number.isInteger(port)&&port>1024&&port<65536);
 const password=fs.readFileSync(0,"utf8").trim();
 assert(/^[a-f0-9]{40}$/.test(password));
 const low=process.env.RS_TEST_HEVC_LEVEL93==="1";
+const detail=process.env.RS_TEST_DETAIL==="1";
 const reject=process.env.RS_TEST_HEVC_REJECT==="1";
 const switchCodec=process.env.RS_TEST_CODEC_SWITCH==="1";
 const adjustIdle=process.env.RS_TEST_IDLE_FPS==="1";
@@ -51,7 +52,9 @@ let ws;
       return result.result?.value;
     };
     await call("Page.enable");
+    if(detail) await call("Emulation.setDeviceMetricsOverride",{width:440,height:850,deviceScaleFactor:3,mobile:true});
     await call("Page.addScriptToEvaluateOnNewDocument",{source:`
+      if(${low&&!detail})localStorage.setItem("rs-stream-codec","hevc-low");
       window.fixturePeers=[];
       const Native=window.RTCPeerConnection;
       window.RTCPeerConnection=class extends Native {constructor(...args){super(...args);window.fixturePeers.push(this);}
@@ -78,20 +81,28 @@ let ws;
         label:document.querySelector("#metrics .subtitle")?.textContent,width:player?.videoWidth,height:player?.videoHeight,
         mime:inbound&&report.get(inbound.codecId)?.mimeType,decoded:inbound?.framesDecoded??0};
     })()`);
-    const wanted=reject?"video/h264":"video/h265";
+    const wanted=reject||detail?"video/h264":"video/h265";
     let last;
     let seen;
     try {
       seen=await waitFor(async()=>{
         last=await status();
         return last?.mime?.toLowerCase()===wanted&&last.decoded>0&&last.width>0&&last.status?.startsWith("RTC")&&
-          last.label?.includes(reject?"H.264":"H.265")&&last;
+          last.label?.includes(reject||detail?"H.264":"H.265")&&last;
       },40000);
     } catch (e) { console.error("Last isolated state",last); throw e; }
     assert.equal(seen.connections,reject?2:1,JSON.stringify(seen));
-    assert.equal(seen.width,reject?1280:low?1200:1920);
-    assert.equal(seen.height,reject?800:low?750:1200);
+    assert.equal(seen.width,reject?1280:low&&!detail?1200:2048);
+    assert.equal(seen.height,reject?800:low&&!detail?750:1280);
     console.log("PASS actual Chrome codec and decode",JSON.stringify(seen));
+    if(detail) {
+      const pixels=await evaluate(`(()=>{
+        document.querySelector("#pixelZoom").click();
+        return document.querySelector("#screen").getBoundingClientRect().width*devicePixelRatio;
+      })()`);
+      assert.ok(Math.abs(pixels-2048)<1, String(pixels));
+      console.log("PASS Retina 1:1 physical width",pixels);
+    }
     if(process.env.RS_TEST_FILE_UPLOAD==="1"){
       await call("Page.setInterceptFileChooserDialog",{enabled:true});
       const button=await evaluate(`(()=>{const r=document.querySelector('#fileTransfer').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()`);
@@ -137,12 +148,12 @@ let ws;
     }
     if(switchCodec){
       await evaluate(`document.querySelector('#metrics').hidden=false; const c=document.querySelector('#codec'); c.value='h264'; c.dispatchEvent(new Event('change',{bubbles:true})); true`);
-      const avc=await waitFor(async()=>{let x=await status();return x?.mime?.toLowerCase()==="video/h264"&&x.decoded>0&&x.width===1920&&x.height===1200&&x.status?.startsWith("RTC")&&x;},40000);
+      const avc=await waitFor(async()=>{let x=await status();return x?.mime?.toLowerCase()==="video/h264"&&x.decoded>0&&x.width===2048&&x.height===1280&&x.status?.startsWith("RTC")&&x;},40000);
       assert.equal(avc.connections,2);
       assert.equal(await evaluate(`localStorage.getItem('rs-stream-codec')`),"h264");
       await evaluate(`const q=document.querySelector('#quality');q.value='5';q.dispatchEvent(new Event('change',{bubbles:true}));true`);
       assert.equal(await evaluate(`localStorage.getItem('rs-stream-quality')`),"5");
-      console.log("PASS manual H.264 and 1920×1200 decode",JSON.stringify(avc));
+      console.log("PASS manual H.264 and 2048×1280 decode",JSON.stringify(avc));
     }
   } finally {
     ws?.close();

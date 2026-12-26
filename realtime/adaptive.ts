@@ -2,8 +2,8 @@
 // görüntüler tıkanıklığı gösterir. Durağan 4 Hz akış düşük sunum FPS'i
 // yüzünden cezalandırılmaz. Tüm kararlar yeni ölçümlere dayanır.
 const finite = (n: unknown): n is number => typeof n === "number" && Number.isFinite(n);
-export interface QualitySample { fresh: boolean; rtt?: number | undefined; queueMs?: number | undefined; jitterMs?: number | undefined; sourceFps?: number | undefined; lost?: number | undefined; lossRatio?: number | undefined; drops?: number | undefined; fps?: number | undefined; idle?: boolean | undefined; }
-export const nominalMbps = [2,3.5,5.5,7,9.5,13];
+export interface QualitySample { zoomed?: boolean; fresh: boolean; rtt?: number | undefined; queueMs?: number | undefined; jitterMs?: number | undefined; sourceFps?: number | undefined; lost?: number | undefined; lossRatio?: number | undefined; drops?: number | undefined; fps?: number | undefined; idle?: boolean | undefined; }
+export const nominalMbps = [2,3.5,5.5,7,9.5,18];
 const clamp = (n: number, min: number, max: number) => Math.min(max, Math.max(min, n));
 export class RelativeDelay {
   floor: number | undefined = undefined;
@@ -91,7 +91,10 @@ export class AdaptiveQuality {
     if(now<this.holdUntil)return null;
     if(this.bad>=2&&this.budget>45)return this.changeBudget(this.budget-15,now);
     if(this.bad>=5&&this.level>0)return this.changeLevel(this.level-1,now);
-    const recovery=s.idle===true?8:3;
+    // While reading, spend recovered bandwidth on resolution first.
+    if(s.zoomed && this.good>=3 && this.level<5 && this.budget>=86)
+      return this.changeLevel(this.level+1,now);
+    const recovery=s.idle===true && !s.zoomed ? 8 : 3;
     if(this.good>=recovery&&this.budget<100)return this.changeBudget(this.budget+10,now);
     if(this.good>=(s.idle===true?12:6)&&this.level<5)return this.changeLevel(this.level+1,now);
     return null;

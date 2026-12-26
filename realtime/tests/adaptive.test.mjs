@@ -64,3 +64,17 @@ test("motion with both jitter and presentation loss lowers budget before resolut
   for(const sample of [{...delayed,idle:true},{...delayed,fps:60},{...delayed,jitterMs:25}])
     assert.deepEqual(feed(new AdaptiveQuality(),sample,10),[]);
 });
+
+test("zoomed reading restores native resolution after healthy samples, not during loss",()=>{
+  const q=new AdaptiveQuality();
+  q.level=4;
+  const reading={...good,idle:true,fps:4,sourceFps:4,zoomed:true};
+  feed(q,{...reading,lost:10,lossRatio:.1},2);
+  assert.equal(q.level,4);
+  feed(q,reading,3,2000);
+  assert.equal(q.level,4);
+  const before=nominalMbps[4]*q.budget;
+  feed(q,reading,3,5000);
+  assert.equal(q.level,5);
+  assert.ok(nominalMbps[5]*q.budget<=before);
+});

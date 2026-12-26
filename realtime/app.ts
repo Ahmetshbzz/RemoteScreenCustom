@@ -726,6 +726,7 @@ export function bindSurface() {
       offered = signal({
         offer, trickle:true,
         preferHevc: rtcHevcAttempted,
+        preferDetail: codecPreference !== "hevc-low",
         hevcCapability: supported.some(c => c.mimeType.toLowerCase() === "video/h265"),
         hevcBlocked: rtcPolicy.hevcBlocked,
       });
@@ -736,8 +737,8 @@ export function bindSurface() {
       try {
         const support = await VideoDecoder.isConfigSupported({
           codec: hevcCodec,
-          codedWidth: 1920,
-          codedHeight: 1200,
+          codedWidth: 2048,
+          codedHeight: 1280,
           optimizeForLatency: true,
           hardwareAcceleration: "prefer-hardware",
         });
@@ -1169,7 +1170,7 @@ export function bindSurface() {
       if (history.length > 60) history.shift();
       if (stats && frames && !document.hidden && fresh) {
         if ($("quality").value==="auto") {
-          applyQuality(adaptive.observe({fresh,rtt:video?rtt:(mediaRTT??inputEcho.value(time)),fps,
+          applyQuality(adaptive.observe({fresh,zoomed:zoomScale>1,rtt:video?rtt:(mediaRTT??inputEcho.value(time)),fps,
             sourceFps:captureFPS,idle:stats.idle,queueMs,jitterMs,lost:lostDelta,
             lossRatio,drops:dropDelta},time));
         }
@@ -1193,7 +1194,7 @@ export function bindSurface() {
             "×" +
             (screenBox.naturalHeight || 0),
           rows: [
-            ["Codec tercihi", codecPreference === "auto" ? "Otomatik" : codecPreference === "h265" && (video ? !hevcActive : (inboundRtcCodec ?? rtcCodec) === "h264") ? "H.265 · H.264 yedeği" : codecPreference === "h265" ? "H.265" : "H.264"],
+            ["Codec tercihi", codecPreference === "auto" ? "Otomatik" : codecPreference !== "h264" && (video ? !hevcActive : (inboundRtcCodec ?? rtcCodec) === "h264") ? "H.265 · H.264 yedeği" : codecPreference !== "h264" ? "H.265" : "H.264"],
             ...(rtcCodec === "h265" && !video && (rtcHevcLevel??NaN) < 150 ? [["HEVC profil sınırı", "1200×750 · 30 FPS"]] : []),
             ["Bit hızı hedefi", "%" + adaptive.budget],
             ["Mac kodlayıcı",stats? (stats.hw?"Donanım":"Yazılım"):"—"],
@@ -2342,6 +2343,18 @@ export function bindSurface() {
     setPrecision(enabled);
     if(enabled)feedback("İnce ayar için az, karşı köşeye ulaşmak için uzun sürükle. Bırakınca tıklar.");
   };
+  function pixelZoom() {
+    const viewport=$("viewport");
+    const {naturalWidth:w,naturalHeight:h}=screenBox;
+    if (!frameWait.hidden || !w || !h) return;
+    const density=(globalThis.devicePixelRatio || 1)*(globalThis.visualViewport?.scale || 1);
+    const fit=Math.min(viewport.clientWidth/w,viewport.clientHeight/h);
+    if (!fit) return;
+    const scale=1/(fit*density);
+    applyZoom(scale);
+    recordCenter();
+    if (scale<1) feedback("Akış ekran boyutundan küçük. Tam görünüm seçildi.");
+  }
   $("zoom").onclick = () => {
     applyZoom(zoomScale > 1 ? 1 : 2);
     recordCenter();
@@ -2858,6 +2871,7 @@ export function bindSurface() {
     prefs,
     forgetView,
     clearStill,
+    pixelZoom,
     preference,
     shortcut,
     typeText,

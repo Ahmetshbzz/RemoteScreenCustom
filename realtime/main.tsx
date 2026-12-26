@@ -114,7 +114,7 @@ function Login({ onSuccess, message, canRemember }: {onSuccess:()=>void;message:
   );
 }
 
-function Performance({ data, visible, dismiss }: {data:Metrics|null;visible:boolean;dismiss:()=>void}) {
+function Performance({ data, visible, dismiss, pixelZoom }: {pixelZoom:()=>void;data:Metrics|null;visible:boolean;dismiss:()=>void}) {
   const history = data?.history || [];
   return (
     <aside id="metrics" hidden={!visible} aria-label="Performans">
@@ -161,14 +161,15 @@ function Performance({ data, visible, dismiss }: {data:Metrics|null;visible:bool
         }}>
           <option value="auto">Otomatik</option>
           <option value="h264">H.264 · AVC</option>
-          <option value="h265">H.265 · HEVC</option>
+          <option value="h265">H.265 · Netlik öncelikli</option>
+          <option value="hevc-low">H.265 · Düşük profil dahil</option>
         </select>
       </label>
       <label className="quality">
         Görüntü
         <select id="quality" defaultValue={readStreamPreference("quality")} onChange={event => saveStreamPreference("quality", event.target.value)}>
-          <option value="auto">Otomatik · En çok 1920×1200</option>
-          <option value="5">1920×1200</option>
+          <option value="auto">Otomatik · En çok 2048×1280</option>
+          <option value="5">2048×1280</option>
           <option value="4">1600×1000</option>
           <option value="3">1280×800</option>
           <option value="1">1024×640</option>
@@ -181,6 +182,9 @@ function Performance({ data, visible, dismiss }: {data:Metrics|null;visible:bool
           {[4,6,8,10].map(fps => <option key={fps} value={fps}>{fps} FPS</option>)}
         </select>
       </label>
+      <button id="pixelZoom" type="button" onClick={()=>{pixelZoom();dismiss();}}>
+        1:1 piksel · Yazıya odaklan
+      </button>
       <div id="numbers">
         {data?.rows?.map(([key, value]) => (
           <div key={key}>
@@ -434,6 +438,7 @@ function App() {
         <Performance
           data={data}
           visible={metrics}
+          pixelZoom={() => surface.current?.pixelZoom()}
           dismiss={() => setMetrics(false)}
         />
       </main>

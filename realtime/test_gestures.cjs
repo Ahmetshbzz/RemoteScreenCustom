@@ -973,3 +973,12 @@ vm.runInContext("applyZoom(3);recordCenter();forgetView();rememberView()",sandbo
 assert.equal(storedView.has("rs-resume-view"),false);
 assert.equal(persistentView.has("rs-resume-view"),false);
 console.log("PASS: zoom scale, screen position, repeated reload, browser reopen, fit reset and logout");
+
+sandbox.devicePixelRatio=3;
+elem("frameWait").hidden=true;
+elem("screen").naturalWidth=2048;
+elem("screen").naturalHeight=1280;
+vm.runInContext("applyZoom(1);pixelZoom()",sandbox);
+assert.ok(Math.abs(parseFloat(elem("screen").style.width)*3-2048)<0.01);
+assert.ok(Math.abs(parseFloat(elem("screen").style.height)*3-1280)<0.01);
+console.log("PASS pixel zoom maps the decoded stream onto a 3x screen");

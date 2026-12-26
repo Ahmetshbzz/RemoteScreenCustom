@@ -10,10 +10,10 @@ import VideoToolbox
     let hardware = CommandLine.arguments.contains("--hardware")
     let low = CommandLine.arguments.contains("--level93")
     let full = hevc || CommandLine.arguments.contains("--full")
-    let width = low ? 1200 : full ? 1920 : 1280, height = low ? 750 : full ? 1200 : 800
+    let width = low ? 1200 : full ? 2048 : 1280, height = low ? 750 : full ? 1280 : 800
     let encoder: VTCompressionSession
     do {
-      encoder = try Capture.encoder(width, height, low ? 30 : 60, low ? 4_500_000 : hevc ? 9_750_000 : 2_000_000, hardware, hevc: hevc)
+      encoder = try Capture.encoder(width, height, low ? 30 : 60, low ? 4_500_000 : hevc ? 13_500_000 : full ? 18_000_000 : 2_000_000, hardware, hevc: hevc)
     } catch {
       FileHandle.standardError.write(Data("Requested synthetic encoder unavailable\n".utf8))
       exit(77)

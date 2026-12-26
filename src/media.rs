@@ -245,12 +245,14 @@ impl RtcVideoCodec {
         }
     }
 }
-fn select_rtc_codec(remote: &RTCSessionDescription, prefer_hevc: bool) -> RtcVideoCodec {
+fn select_rtc_codec(remote: &RTCSessionDescription, prefer_hevc: bool, prefer_detail: bool) -> RtcVideoCodec {
     if !prefer_hevc { return RtcVideoCodec::Avc; }
     let Ok(sdp) = remote.unmarshal() else { return RtcVideoCodec::Avc; };
     let Some(video) = sdp.media_descriptions.iter().find(|m| m.media_name.media == "video"
         && m.media_name.port.value != 0 && !m.has_attribute("inactive") && !m.has_attribute("sendonly"))
     else { return RtcVideoCodec::Avc; };
+    let mut avc = false;
+    let mut low_hevc = None;
     // Yalnız etkin m=video satırındaki payload kimlikleri kabul edilir.
     for pt in &video.media_name.formats {
         let Ok(payload) = pt.parse::<u8>() else { continue; };
@@ -262,7 +264,10 @@ fn select_rtc_codec(remote: &RTCSessionDescription, prefer_hevc: bool) -> RtcVid
                 (id == pt).then_some(value.trim())
             });
         let mut maps = attributes("rtpmap");
-        if !maps.next().is_some_and(|x| x.eq_ignore_ascii_case("H265/90000")) || maps.next().is_some() { continue; }
+        let Some(mapping) = maps.next() else { continue; };
+        if maps.next().is_some() { continue; }
+        if mapping.eq_ignore_ascii_case("H264/90000") { avc = true; continue; }
+        if !mapping.eq_ignore_ascii_case("H265/90000") { continue; }
         let mut lines = attributes("fmtp");
         // Safari may offer H265/90000 without fmtp. Apply the same
         // conservative Main 3.1 defaults as a profile-less SRST offer.
@@ -292,10 +297,13 @@ fn select_rtc_codec(remote: &RTCSessionDescription, prefer_hevc: bool) -> RtcVid
             && params.get("tx-mode").is_none_or(|v| v.eq_ignore_ascii_case("SRST"))
             && params.get("sprop-max-don-diff").is_none_or(|v| *v == "0")
         {
-            return RtcVideoCodec::Hevc { payload, level };
+            let codec = RtcVideoCodec::Hevc { payload, level };
+            // Continue scanning for full-resolution HEVC before falling back to AVC.
+            if !prefer_detail || level >= 150 { return codec; }
+            low_hevc.get_or_insert(codec);
         }
     }
-    RtcVideoCodec::Avc
+    if avc { RtcVideoCodec::Avc } else { low_hevc.unwrap_or(RtcVideoCodec::Avc) }
 }
 // Yalnız codec bilgisi: SDP, ICE adresleri, SDP kimlikleri ve sırlar loglanmaz.
 fn hevc_offer_summary(remote: &RTCSessionDescription) -> Vec<(Option<u8>, Option<u8>, Option<u8>, Option<u8>, bool)> {
@@ -386,6 +394,7 @@ fn input_control_id(value: &Value, key: &str) -> Option<u64> {
 async fn rtc(
     offer: Value,
     prefer_hevc: bool,
+    prefer_detail: bool,
     ice: Vec<RTCIceServer>,
     mut candidates: mpsc::Receiver<RTCIceCandidateInit>,
     trickle: bool,
@@ -395,7 +404,7 @@ async fn rtc(
     latency:Arc<LatencyTrace>,
 ) -> Result<()> {
     let remote: RTCSessionDescription = serde_json::from_value(offer)?;
-    let codec = select_rtc_codec(&remote, prefer_hevc && cfg!(target_os = "macos"));
+    let codec = select_rtc_codec(&remote, prefer_hevc && cfg!(target_os = "macos"), prefer_detail);
     eprintln!("[rtc] preferred_hevc={prefer_hevc} selected={} offered_hevc_profile_level_maxrecv_tier_srst={:?}", codec.name(), hevc_offer_summary(&remote));
     let mut engine = MediaEngine::default();
     let parameters = codec.parameters();
@@ -683,7 +692,13 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
         let credentials = if let Some(relay) = cached {
             Ok(relay)
         } else {
-            let result = turn::credentials(path).await;
+            // One bounded retry for transient TURN API failures, without
+            // extending the original four-second connection budget.
+            let result = match timeout(Duration::from_secs(2), turn::credentials(path)).await {
+                Ok(Ok(server)) => Ok(server),
+                _ => timeout(Duration::from_secs(2), turn::credentials(path)).await
+                    .map_err(anyhow::Error::from).and_then(|result| result),
+            };
             if let Ok(relay) = &result {
                 *s.turn_cache.lock().unwrap() = Some((Instant::now(),relay.clone()));
             }
@@ -908,7 +923,7 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
                 if v["offer"].is_object() {
                     if !websocket_only && let Some(candidates) = candidate_rx.take() {
                         eprintln!("[rtc] browser_hevc_capability={} hevc_blocked={} prefer_hevc={}", v["hevcCapability"] == true, v["hevcBlocked"] == true, v["preferHevc"] == true);
-                        stream.spawn(rtc(v["offer"].clone(),v["preferHevc"] == true,server_ice.clone(),candidates,v["trickle"] == true,s.frames.subscribe(),tx.clone(),commands.clone(),latency.clone()));
+                        stream.spawn(rtc(v["offer"].clone(),v["preferHevc"] == true,v["preferDetail"] != false,server_ice.clone(),candidates,v["trickle"] == true,s.frames.subscribe(),tx.clone(),commands.clone(),latency.clone()));
                     }
                     continue
                 }
@@ -1182,15 +1197,19 @@ mod tests {
         let mut safari = offer_for_hevc("tx-mode=SRST", 49);
         safari.sdp = safari.sdp.replace("a=fmtp:49 tx-mode=SRST\r\n", "");
         assert!(!safari.sdp.contains("a=fmtp:49"));
-        assert_eq!(select_rtc_codec(&safari, true), RtcVideoCodec::Hevc {payload:49, level:93});
+        assert_eq!(select_rtc_codec(&safari,true,true),RtcVideoCodec::Avc);
+        assert_eq!(select_rtc_codec(&safari,true,false),RtcVideoCodec::Hevc{payload:49,level:93});
+        assert_eq!(select_rtc_codec(&offer_for_hevc("level-id=153",49),true,true),RtcVideoCodec::Hevc{payload:49,level:153});
+        safari.sdp = safari.sdp.replace("SAVPF 49 102", "SAVPF 49");
+        assert_eq!(select_rtc_codec(&safari,true,true),RtcVideoCodec::Hevc{payload:49,level:93});
         let good = "level-id=153;profile-id=1;tier-flag=0;tx-mode=SRST";
-        assert_eq!(select_rtc_codec(&offer_for_hevc(good, 45), true),
+        assert_eq!(select_rtc_codec(&offer_for_hevc(good, 45), true, false),
             RtcVideoCodec::Hevc {payload:45, level:153});
-        assert_eq!(select_rtc_codec(&offer_for_hevc(good, 45), false), RtcVideoCodec::Avc);
+        assert_eq!(select_rtc_codec(&offer_for_hevc(good, 45), false, false), RtcVideoCodec::Avc);
         for fmtp in ["level-id=93;tx-mode=SRST", "tx-mode=SRST"] {
-            assert_eq!(select_rtc_codec(&offer_for_hevc(fmtp,49),true),RtcVideoCodec::Hevc{payload:49,level:93});
+            assert_eq!(select_rtc_codec(&offer_for_hevc(fmtp,49),true,false),RtcVideoCodec::Hevc{payload:49,level:93});
         }
-        assert_eq!(select_rtc_codec(&offer_for_hevc("level-id=93;max-recv-level-id=153",49),true),RtcVideoCodec::Hevc{payload:49,level:93});
+        assert_eq!(select_rtc_codec(&offer_for_hevc("level-id=93;max-recv-level-id=153",49),true,false),RtcVideoCodec::Hevc{payload:49,level:93});
         for bad in [
             "level-id=90;profile-id=1;tier-flag=0;tx-mode=SRST",
             "level-id=153;max-recv-level-id=93",
@@ -1201,7 +1220,7 @@ mod tests {
             "level-id=153;level-id=90",
             "profile-id=1;profile-space=1",
         ] {
-            assert_eq!(select_rtc_codec(&offer_for_hevc(bad, 45), true), RtcVideoCodec::Avc, "{bad}");
+            assert_eq!(select_rtc_codec(&offer_for_hevc(bad, 45), true, false), RtcVideoCodec::Avc, "{bad}");
         }
     }
     #[test]
@@ -1353,7 +1372,7 @@ mod tests {
             let (answer_tx,mut answer_rx)=mpsc::channel(16);
             let (commands_tx,mut commands_rx)=mpsc::channel(16);
             let server_needs_relay = !server_ice.is_empty();
-            let task=tokio::spawn(rtc(offer,prefer_hevc,server_ice,candidates,!prefer_hevc,frames_rx,answer_tx,commands_tx,Arc::new(LatencyTrace::default())));
+            let task=tokio::spawn(rtc(offer,prefer_hevc,true,server_ice,candidates,!prefer_hevc,frames_rx,answer_tx,commands_tx,Arc::new(LatencyTrace::default())));
             let message=timeout(Duration::from_secs(8),answer_rx.recv()).await?.unwrap();
             assert_eq!(message["rtcCodec"],codec.name());
             let answer:RTCSessionDescription=serde_json::from_value(message["answer"].clone())?;

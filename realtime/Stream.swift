@@ -177,7 +177,8 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
     VTSessionSetProperty(
       vt, key: kVTCompressionPropertyKey_MaxFrameDelayCount, value: 1 as CFNumber)
     VTSessionSetProperty(
-      vt, key: kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality, value: kCFBooleanTrue)
+      vt, key: kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality,
+      value: hw && width >= 1920 ? kCFBooleanFalse : kCFBooleanTrue)
     try check(VTCompressionSessionPrepareToEncodeFrames(vt))
     return vt
   }
@@ -185,7 +186,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
     // Real display updates retain 60 Hz; idle duplicate frame pacing is independent.
     var (w, h, fps, rate) = [
       (768, 480, 60, 2_000_000), (1024, 640, 60, 3_500_000), (1280, 800, 60, 5_500_000),
-      (1280, 800, 60, 7_000_000), (1600, 1000, 60, 9_500_000), (1920, 1200, 60, 13_000_000),
+      (1280, 800, 60, 7_000_000), (1600, 1000, 60, 9_500_000), (2048, 1280, 60, 18_000_000),
     ][level]
     if wantsHEVC && hevcLevel93 {
       // Main tier 3.1: çözünürlük ve gerçek kare hızı birlikte sınırlanır.

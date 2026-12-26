@@ -25,7 +25,8 @@ def run():
         binary=Path(os.environ.get("RS_TEST_BINARY",str(ROOT/"target/release/remote-screen")))
         shutil.copy2(binary, base/"bin/remote-screen")
         # No captured pixels: this file is built from SyntheticFrame.swift.
-        shutil.copy2(ROOT/"target/synthetic.packet",base/"synthetic.packet")
+        full = os.environ.get("RS_TEST_DETAIL") == "1" or os.environ.get("RS_TEST_CODEC_SWITCH") == "1"
+        shutil.copy2(ROOT/("target/native-avc.packet" if full else "target/synthetic.packet"),base/"synthetic.packet")
         alternate=ROOT/"target/synthetic-motion.packet"
         if alternate.exists():shutil.copy2(alternate,base/"synthetic-motion.packet")
         if os.environ.get("RS_TEST_ONLY") == "field_keyboard.cjs": (base/"field-mode").touch()
