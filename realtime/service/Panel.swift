@@ -8,8 +8,15 @@ import Foundation
     prepareDisplayMode(ProcessInfo.processInfo.environment["RS_DISPLAY_MODE"] ?? "2048x1280")
     let home = FileManager.default.homeDirectoryForCurrentUser
     let directory = home.appendingPathComponent("Library/Application Support/RemoteScreenCustom")
+    let serverURL = directory.appendingPathComponent("bin/remote-screen")
+    // Screen Recording permission changes can quit the panel and leave the old server holding the port.
+    let leftovers = Process()
+    leftovers.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
+    leftovers.arguments = ["-f", serverURL.path]
+    try? leftovers.run()
+    leftovers.waitUntilExit()
     let server = Process()
-    server.executableURL = directory.appendingPathComponent("bin/remote-screen")
+    server.executableURL = serverURL
     server.currentDirectoryURL = directory
     server.terminationHandler = { process in exit(process.terminationStatus) }
     try server.run()

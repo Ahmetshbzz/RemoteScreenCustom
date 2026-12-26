@@ -13,7 +13,6 @@ rand="0.9"
 subtle="2"
 pbkdf2="0.12"
 sha2="0.10"
-rpassword="7"
 
 [dev-dependencies]
 tower={version="0.5",features=["util"]}

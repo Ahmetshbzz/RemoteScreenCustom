@@ -13,7 +13,7 @@ Yalnızca paneli derleyip yerelde açmak için Swift ve ScreenCaptureKit içeren
 
 Derleme React/TypeScript panelini `tsc --noEmit` ile strict denetler, ardından esbuild ile tarayıcının çalıştıracağı JavaScript paketini ve ses worklet varlıklarını yerelde oluşturup Rust ikilisine gömer. Panel çalışma sırasında CDN kullanmaz. Kaynak değiştiğinde yeniden derleyin. İlk çalıştırmada yapı eksikse Start.command derlemeyi de başlatır. Sunucu ve yardımcı programın target içindeki göreli konumlarını koruyun.
 
-En az 16 karakterlik benzersiz bir geçici parola girin. Parola terminalde görünmez. Yerel adres http://127.0.0.1:8790 yalnızca aynı Mac’te açılır. macOS Ekran Kaydı ve Erişilebilirlik izinlerini denetler. İzin yoksa canlı oturum başlamaz. Terminalde Ctrl+C sunucuyu durdurur.
+Panel parolası `909090` olur. Yerel adres http://127.0.0.1:8790 yalnızca aynı Mac’te açılır. macOS Ekran Kaydı ve Erişilebilirlik izinlerini denetler. İzin yoksa canlı oturum başlamaz. Terminalde Ctrl+C sunucuyu durdurur.
 
 Mevcut tünelin portunu korumak için sunucuyu boş ve eşleşen bir portta RS_PORT ortam değişkeniyle başlatabilirsiniz. Sunucu her durumda yalnızca loopback üzerinde dinler.
 

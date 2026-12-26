@@ -183,8 +183,10 @@ install_chatgpt() {
     exit 1
   fi
   # First launch copies Codex Computer Use and Skydive into ~/.codex.
+  # A freshly installed cask is often missing from Launch Services, so open the bundle path.
+  /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f /Applications/ChatGPT.app >/dev/null 2>&1 || true
   if ! pgrep -x ChatGPT >/dev/null 2>&1; then
-    open -a ChatGPT
+    open /Applications/ChatGPT.app
   fi
   local i=0
   while [ "$i" -lt 30 ]; do
@@ -234,8 +236,8 @@ install_opencode() {
         echo "Sign in to GitHub to retrieve the Open Design key automatically."
         gh auth login --hostname github.com --git-protocol https --web
       else
-        echo "Sign in to GitHub CLI before running setup; no Open Design key needs to be entered." >&2
-        return 1
+        echo "GitHub CLI is not signed in; continuing without the Open Design key." >&2
+        return 0
       fi
     fi
     local key_tmp
@@ -247,7 +249,7 @@ install_opencode() {
     else
       rm -f "$key_tmp"
       echo "Could not retrieve the Open Design key. Check GitHub account and repository access." >&2
-      return 1
+      return 0
     fi
   fi
   if [ -n "${OPENDESIGN_API_KEY:-}" ]; then
@@ -343,14 +345,21 @@ ensure_signing_identity() {
     -addext "extendedKeyUsage=codeSigning" >/dev/null 2>&1
   local p12_pass
   p12_pass=$(openssl rand -hex 16)
-  openssl pkcs12 -export -inkey "$sign_dir/key.pem" -in "$sign_dir/cert.pem" \
-    -out "$sign_dir/identity.p12" -passout "pass:$p12_pass" -name "$SIGN_IDENTITY" >/dev/null 2>&1
+  # OpenSSL 3+ defaults are rejected by macOS `security import` (MAC verification failed).
+  if ! openssl pkcs12 -export -inkey "$sign_dir/key.pem" -in "$sign_dir/cert.pem" \
+    -out "$sign_dir/identity.p12" -passout "pass:$p12_pass" -name "$SIGN_IDENTITY" \
+    -legacy >/dev/null 2>&1; then
+    openssl pkcs12 -export -inkey "$sign_dir/key.pem" -in "$sign_dir/cert.pem" \
+      -out "$sign_dir/identity.p12" -passout "pass:$p12_pass" -name "$SIGN_IDENTITY" \
+      -certpbe PBE-SHA1-3DES -keypbe PBE-SHA1-3DES -macalg sha1 >/dev/null 2>&1
+  fi
   chmod 600 "$sign_dir/key.pem" "$sign_dir/cert.pem" "$sign_dir/identity.p12"
   security import "$sign_dir/identity.p12" -k "$HOME_DIR/Library/Keychains/login.keychain-db" \
     -P "$p12_pass" -T /usr/bin/codesign -T /usr/bin/security >/dev/null
   security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$MAC_PASSWORD" \
     "$HOME_DIR/Library/Keychains/login.keychain-db" >/dev/null 2>&1 || true
-  sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain "$sign_dir/cert.pem" >/dev/null 2>&1 || true
+  # System trust can stall on a GUI certificate dialog; keep setup moving.
+  perl -e 'alarm 20; exec @ARGV' sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain "$sign_dir/cert.pem" >/dev/null 2>&1 || true
   if ! security find-identity -v -p codesigning 2>/dev/null | grep -F "$SIGN_IDENTITY" >/dev/null; then
     echo "Could not create the code-signing identity. Builds will use an ad-hoc signature." >&2
   fi
@@ -380,18 +389,12 @@ write_auth() {
   log "Preparing the panel password"
   local secret="$SUPPORT/auth.secret"
   local printed="$SUPPORT/panel-password"
-  if [ -f "$secret" ]; then
-    echo "Keeping the existing panel password."
-    return
-  fi
-  local password="${RS_PANEL_PASSWORD:-}"
+  local password="${RS_PANEL_PASSWORD:-909090}"
   if [ -z "$password" ]; then
-    password=$(python3 -c 'import secrets,string; a=string.ascii_letters+string.digits; print("".join(secrets.choice(a) for _ in range(20)))')
-  fi
-  if [ "${#password}" -lt 16 ]; then
-    echo "Panel password must be at least 16 characters." >&2
+    echo "Panel password must not be empty." >&2
     exit 1
   fi
+  rm -f "$secret" "$SUPPORT/auth.secret.device.secret"
   python3 - "$password" "$secret" <<'PY'
 import hashlib, os, sys
 password, path = sys.argv[1], sys.argv[2]
