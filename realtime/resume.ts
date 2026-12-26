@@ -11,7 +11,7 @@ export function followSession({ open, report, end, dismiss }: {open:(report:Repo
   // Keep a short switch fast, but give Safari a fresh media connection
   // after longer suspensions without navigating or reloading the document.
   const mobile = navigator.maxTouchPoints > 0;
-  const graceMs = mobile ? 6000 : 12000;
+  const graceMs = mobile ? 30000 : 12000;
   let grace:Timer|undefined, hiddenAt:number|null=null, leftAt:number|null=null, pipWait:Timer|undefined, pendingTimeout:Timer|undefined;
   let pipHeld=false;
   let lastTick = Date.now();
@@ -161,10 +161,11 @@ export function followSession({ open, report, end, dismiss }: {open:(report:Repo
     if (!wasPip && mobile && away && leftAt != null && lastTick - leftAt >= graceMs) {
       pause(true);
     }
+    const frozen = away && leftAt!=null && lastTick-leftAt>=300 && hiddenAt==null && !!dispose;
     leftAt = null;
     away = false;
-    if (hiddenAt != null || wasPip) {
-      const recent = wasPip || Date.now() - (hiddenAt??NaN) < graceMs;
+    if (hiddenAt != null || wasPip || frozen) {
+      const recent = wasPip || frozen || Date.now() - (hiddenAt??NaN) < graceMs;
       hiddenAt = null;
       try {
         if (recent && dispose?.wake?.()) return;
@@ -181,7 +182,7 @@ export function followSession({ open, report, end, dismiss }: {open:(report:Repo
   const heartbeat = mobile && setInterval(() => {
     const now = Date.now();
     if (!document.hidden) {
-      if (!away && dispose && now - lastTick >= graceMs) {
+      if (!away && dispose && now - lastTick >= 4500) {
         away = true;
         leftAt = lastTick;
       }
@@ -191,7 +192,13 @@ export function followSession({ open, report, end, dismiss }: {open:(report:Repo
   }, 1000);
   const listeners: [EventTarget,string,EventListener][] = [
     [document, "visibilitychange", visibility],
-    [window, "pagehide", hide],
+    [window, "pagehide", e => {
+      // A real unload must release the single control slot immediately.
+      if ((e as PageTransitionEvent).persisted===false && !pictureInPictureOpen()) {
+        away=true;
+        pause(true);
+      } else hide();
+    }],
     [window, "pageshow", show],
     [window, "focus", () => { if (!document.hidden && away) show(); }],
     [window, "offline", () => reconnect()],

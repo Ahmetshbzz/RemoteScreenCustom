@@ -44,6 +44,8 @@ struct Session {
     born: Instant,
     active: Mutex<Instant>,
     revoked: watch::Sender<bool>,
+    turn_cache: Mutex<Option<(Instant, RTCIceServer)>>,
+    standby: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
     control: Arc<Semaphore>,
     video: Arc<Semaphore>,
     mic: Arc<Semaphore>,
@@ -61,6 +63,8 @@ impl Session {
             born: Instant::now(),
             active: Mutex::new(Instant::now()),
             revoked: watch::channel(false).0,
+            turn_cache: Mutex::new(None),
+            standby: Mutex::new(None),
             control: Arc::new(Semaphore::new(1)),
             video: Arc::new(Semaphore::new(1)),
             mic: Arc::new(Semaphore::new(1)),
@@ -223,7 +227,7 @@ async fn socket(
     let control = uri.path() == "/control";
     let mic = uri.path() == "/mic";
     let speaker = uri.path() == "/audio";
-    let permit = if mic {
+    let slot = if mic {
         &s.mic
     } else if speaker {
         &s.speaker
@@ -232,9 +236,19 @@ async fn socket(
     } else {
         &s.video
     }
-    .clone()
-    .try_acquire_owned()
-    .map_err(|_| Code::CONFLICT)?;
+    .clone();
+    let permit = match slot.clone().try_acquire_owned() {
+        Ok(permit) => permit,
+        Err(_) if control => {
+            // Safari may discard a suspended tab without closing its socket.
+            // Only the same authenticated session can reclaim a paused slot.
+            let old = s.standby.lock().unwrap().take().ok_or(Code::CONFLICT)?;
+            let _ = old.send(());
+            tokio::time::timeout(Duration::from_millis(750), slot.acquire_owned())
+                .await.map_err(|_| Code::CONFLICT)?.map_err(|_| Code::CONFLICT)?
+        }
+        Err(_) => return Err(Code::CONFLICT),
+    };
     Ok(ws
         .max_message_size(65536)
         .max_frame_size(65536)
@@ -251,6 +265,7 @@ async fn socket(
                         if result.is_err() {eprintln!("Control stream ended")}
                     }
                 }
+                s.standby.lock().unwrap().take();
                 s.frames.send_replace(None);
             } else {
                 tokio::select! {
@@ -387,7 +402,15 @@ async fn main() -> anyhow::Result<()> {
     let routes = Router::new()
         .route(
             "/",
-            get(|| async { axum::response::Html(include_str!("../realtime/index.html")) }),
+            get(|State(app): State<App>, h: HeaderMap| async move {
+                let html = include_str!("../realtime/index.html");
+                axum::response::Html(if session(&app, &h).is_ok() {
+                    let remember = u8::from(app.device_file.is_some());
+                    html.replacen("<html ", &format!("<html data-session=\"active\" data-remember=\"{remember}\" "), 1)
+                } else {
+                    html.to_owned()
+                })
+            }),
         )
         .route(
             "/app.js",

@@ -455,7 +455,7 @@ form [type="submit"] {
 #screen {
   position: relative;
 }
-#canvas {
+#canvas, #resumeFrame {
   position: absolute;
   inset: 0;
   background: #030406;
@@ -981,3 +981,16 @@ div.micError button:last-child {
 .aimCross::before {width: 18px;height: 1px;}
 .aimCross::after {width: 1px;height: 18px;}
 #aimMark {border:1px solid currentColor;border-radius:50%;box-sizing:border-box;}
+
+#frameWait.refreshing {
+  inset: 8px 8px auto auto;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: #111a;
+  font-size: 0;
+  gap: 0;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+#frameWait.refreshing span { width: 14px; height: 14px; }

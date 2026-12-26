@@ -6,7 +6,7 @@ import type { FieldRect, Point } from "./fieldKeyboard.ts";
 import type { InputCommand } from "./desktop.ts";
 type Geometry = {left:number;top:number;width:number;height:number};
 type Mode = "tap"|"right"|"drag";
-type Gesture = {id:number;type:string;mode:Mode;geometry:Geometry;point:Point;current?:Point|undefined;x:number;y:number;downAt:number;sentAt:number;sentX:number;sentY:number;zoom:boolean;scrolling:boolean;scrollHistory?:{x:number;y:number;at:number}[]|undefined;scrollBlocked?:boolean|undefined;dragging?:boolean|undefined;moved?:boolean|undefined;hold?:Timer|null|undefined;canPan?:boolean|undefined;pan?:boolean|undefined;keepAlive?:Timer|undefined;fieldProbeID?:number|undefined;probedFieldType?:number|undefined;probedFieldRect?:FieldRect|undefined;precision?:boolean|undefined;aimLocked?:boolean;aimBounds?:Geometry;horizontal?:boolean|undefined;kind?:string|undefined};
+type Gesture = {id:number;type:string;mode:Mode;geometry:Geometry;point:Point;current?:Point|undefined;x:number;y:number;downAt:number;sentAt:number;sentX:number;sentY:number;zoom:boolean;scrolling:boolean;scrollHistory?:{x:number;y:number;at:number}[]|undefined;scrollBlocked?:boolean|undefined;dragging?:boolean|undefined;moved?:boolean|undefined;hold?:Timer|null|undefined;canPan?:boolean|undefined;pan?:boolean|undefined;keepAlive?:Timer|undefined;fieldProbeID?:number|undefined;probedFieldType?:number|undefined;probedFieldRect?:FieldRect|undefined;precision?:boolean|undefined;aimLocked?:boolean;aimBounds?:Geometry;wordAnchor?:Point;horizontal?:boolean|undefined;kind?:string|undefined};
 type Pair = {distance:number;mid:Cursor};
 type Pinch = {triggered?:boolean|undefined;moved:boolean;aimed:Gesture|null;start:Cursor;prev:Cursor;started:number;first:Point[];sentAt:number;distance:number;scale:number;anchor:Point|null;kind?:string|undefined;horizontal?:boolean|undefined};
 type SpaceSwipe = {count:number;start:Cursor;native:boolean;lifting?:boolean|undefined;key?:string|null|undefined};
@@ -307,7 +307,31 @@ export function bindSurface() {
     fieldChanged();
   }
   const frameWait = $("frameWait");
+  // A single in-memory frame, scoped to the still-open authenticated stream.
+  // Never put screen content into a URL, storage, the network or the clipboard.
+  const still = $("resumeFrame") as HTMLCanvasElement;
+  function clearStill() {
+    still.hidden=true;
+    still.width=still.height=0;
+    frameWait.classList.toggle("refreshing",false);
+  }
+  function saveStill() {
+    if (!still.hidden || !frameWait.hidden || !screenBox.naturalWidth || pictureInPictureOpen()) return;
+    const source=canvas.hidden?player:canvas;
+    const width=canvas.hidden?player.videoWidth:canvas.width;
+    const height=canvas.hidden?player.videoHeight:canvas.height;
+    if (!width || !height || (canvas.hidden && player.readyState<2)) return;
+    try {
+      still.width=width;still.height=height;
+      const ctx=still.getContext("2d",{alpha:false});
+      if (!ctx) return clearStill();
+      ctx.drawImage(source,0,0,width,height);
+      still.hidden=false;
+      frameWait.classList.toggle("refreshing",true);
+    } catch {clearStill();}
+  }
   function reset() {
+    clearStill();
     cancelFling();
     motion.cancel();
     endSpaceSwipe(false);
@@ -346,6 +370,7 @@ export function bindSurface() {
     resetTextBuffer();
   }
   function forgetView() {
+    clearStill();
     viewEnabled = false;
     viewCenter = null;
     clearStoredView();
@@ -389,7 +414,7 @@ export function bindSurface() {
       clearTimeout(refreshTimer);
       refreshTimer = setTimeout(() => {
         if (!closed && !suspended && !frameWait.hidden) signal({ idr: true });
-      }, 1200);
+      }, still.hidden ? 1200 : 250);
       frameDeadline = setTimeout(() => fail("Görüntü alınamadı", true), permissionPending ? Math.max(ms, 35000) : ms);
     }
     awaitFrame(15000);
@@ -570,6 +595,7 @@ export function bindSurface() {
     }
     function presented(display:number,meta?:FrameLatencyMetadata) {
       if (closed || suspended || document.hidden) return;
+      if (!still.hidden) clearStill();
       if (!frameWait.hidden) {
         permissionPending = false;
         frameWait.hidden = true;
@@ -1212,7 +1238,8 @@ export function bindSurface() {
       if (closed || !frames || control.readyState !== 1) return false;
       // Picture in Picture keeps showing the Mac after Safari goes back.
       // Pausing or suspending here would freeze that window.
-      if (pictureInPictureOpen()) return true;
+      if (pictureInPictureOpen()) {clearStill();return true;}
+      saveStill();
       suspended = true;
       routeFence.cancel();inputEcho.reset();latencyTrace.clear();
       rtcPolicy.start();
@@ -1225,7 +1252,7 @@ export function bindSurface() {
       fields = [];
       tapID++;
       if (keyboardOpen() || autoKeyboard.state==="pending") toggleTyping(false);
-      if (player.srcObject) player.pause();
+      // Leave the receiver attached. The Mac suspends capture and forces an IDR on wake.
       signal({ suspend: true });
       return true;
     }
@@ -1239,7 +1266,7 @@ export function bindSurface() {
         return false;
       suspended = false;
       resetEvidence();
-      awaitFrame(3500);
+      awaitFrame(2000);
       lastReply = performance.now();
       signal({ suspend: false });
       signal({ ping: lastReply });
@@ -1509,11 +1536,31 @@ export function bindSurface() {
     },
     true,
   );
+  function startWordDrag(g:Gesture) {
+    const anchor=g.wordAnchor;
+    if (!anchor || g.dragging || gesture!==g || document.hidden || blockSingle || pointers.size>1) return;
+    clearHold(g);
+    priorTap=null;
+    if (send({kind:"dragStart",clicks:2,...anchor}) === false) return cancelAll();
+    g.point=anchor;
+    g.mode="drag";
+    g.dragging=true;
+    g.keepAlive=setInterval(()=>{
+      if (document.hidden || send({kind:"dragHold"})===false) cancelAll();
+    },1000);
+  }
   function armHold(g:Gesture) {
     if (g.mode !== "tap" || g.type !== "touch") return;
     if (selection) {
       g.mode = "drag";
       g.dragging = true;
+      return;
+    }
+    if (priorTap?.type==="touch" && g.downAt-priorTap.time<=420 &&
+        Math.hypot((g.point.x-priorTap.point.x)*g.geometry.width,
+                   (g.point.y-priorTap.point.y)*g.geometry.height)<=14) {
+      g.wordAnchor=priorTap.point;
+      g.hold=setTimeout(()=>startWordDrag(g),180);
       return;
     }
     g.hold = setTimeout(() => {
@@ -1965,6 +2012,11 @@ export function bindSurface() {
       if (!geometryStable(g.geometry,imageGeometry())) return cancelAll();
       if (!precisionSwipe(g,e)) {showAim(g,e);return;}
     }
+    if (g.wordAnchor && !g.dragging) {
+      if (Math.hypot(e.clientX-g.x,e.clientY-g.y)<5) return;
+      startWordDrag(g);
+      if (!g.dragging) return;
+    }
     if (
       g.hold &&
       !g.dragging &&
@@ -2096,10 +2148,15 @@ export function bindSurface() {
   });
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) {
+      saveStill();
       rememberView();
       cancelAll();
       enterPictureInPicture();
-    } else leavePictureInPicture();
+    } else {
+      leavePictureInPicture();
+      // Safari can freeze before the delayed suspend handler runs.
+      if (frameWait.hidden && !still.hidden) clearStill();
+    }
   });
   function cancelPointer(e:PointerEvent) {
     if (!pointers.has(e.pointerId)) return;
@@ -2151,6 +2208,10 @@ export function bindSurface() {
         gesture=null;hideAim();return;
       }
     }
+    if (g.wordAnchor && !g.dragging && Math.hypot(e.clientX-g.x,e.clientY-g.y)>=5) {
+      startWordDrag(g);
+      if (!g.dragging) return;
+    }
     if (g.precision) precisionSwipe(g,e);
     if (!g.precision && scrollGesture(e, true)) {
       if (!g.pan) startFling(g);
@@ -2178,7 +2239,7 @@ export function bindSurface() {
       return;
     }
     if (g.dragging) {
-      finishDrag(g, end);
+      finishDrag(g, g.wordAnchor && Math.hypot(e.clientX-g.x,e.clientY-g.y)<5 ? g.wordAnchor : end);
       return;
     }
     if (!end) return;

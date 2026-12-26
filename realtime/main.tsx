@@ -260,6 +260,7 @@ function Surface({ connected, metrics, toggle }: {connected:boolean|null;metrics
               {...{autoPictureInPicture:true}}
             />
             <canvas id="canvas" hidden />
+            <canvas id="resumeFrame" hidden aria-hidden="true" />
           </div>
         </div>
         <span id="rightFeedback" aria-hidden="true" />
@@ -357,7 +358,13 @@ function App() {
       setMessage("Bağlantı bekleniyor…");
       retry = setTimeout(verify, 1500);
     }
-    verify();
+    // The no-store document already checked this cookie. WebSocket upgrades
+    // still verify it independently, including revocations during page load.
+    if (document.documentElement.dataset.session==="active") {
+      allowRemember(document.documentElement.dataset.remember==="1");
+      setConnected(true);
+    }
+    else verify();
     return () => clearTimeout(retry);
   }, []);
   function end(error = "") {

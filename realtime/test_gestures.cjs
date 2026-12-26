@@ -882,6 +882,25 @@ fire("pointerup", 187, 151);
 assert.equal(sends[1].clicks, 2);
 assert.equal(sends[1].x, sends[0].x);
 assert.equal(sends[1].y, sends[0].y);
+for(const finish of ["pointerup","pointercancel"]) {
+  sends=[];
+  vm.runInContext("cancelAll()",sandbox);
+  fire("pointerdown",185,150); fire("pointerup",185,150);
+  fire("pointerdown",187,151); fire("pointermove",190,175);
+  fire("pointermove",240,180);
+  fire(finish,255,185);
+  assert.deepEqual(sends.map(s=>s.kind),["tap","dragStart","dragMove","dragMove","dragEnd"]);
+  assert.equal(sends[1].clicks,2);
+  assert.equal(sends[1].x,sends[0].x);
+  assert.equal(sends[1].y,sends[0].y);
+  assert.equal(repeat,null);
+}
+sends=[];
+fire("pointerdown",185,150);fire("pointerup",185,150);
+fire("pointerdown",185,150);timer();repeat();fire("pointerup",185,150);
+assert.deepEqual(sends.map(s=>s.kind),["tap","dragStart","dragHold","dragEnd"]);
+assert.equal(sends[1].clicks,2);
+console.log("PASS double-tap drag: word selection, hold, release and cancellation");
 sends = [];
 fire("pointerdown", 140, 150);
 now += 80;

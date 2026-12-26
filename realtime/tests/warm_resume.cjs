@@ -1,0 +1,60 @@
+// Only synthetic screen content from isolated_panel.py. No real user input.
+const {chromium,webkit}=require("playwright");
+const assert=require("node:assert/strict");
+const password=require("node:fs").readFileSync(0,"utf8").trim();
+(async()=>{
+  const engine=process.env.ENGINE==="webkit"?webkit:chromium;
+  const browser=await engine.launch({executablePath:engine===webkit?process.env.WEBKIT_PATH:process.env.CHROMIUM_PATH});
+  try {
+    const context=await browser.newContext({viewport:{width:390,height:844},hasTouch:true,isMobile:true});
+    const page=await context.newPage();
+    const errors=[];
+    page.on("pageerror",e=>errors.push(e.message));
+    let controls=0,checks=0;
+    page.on("websocket",socket=>{if(socket.url().endsWith("/control"))controls++;});
+    page.on("request",req=>{if(req.url().endsWith("/api/status"))checks++;});
+    await page.addInitScript(()=>{
+      Object.defineProperty(document,"pictureInPictureEnabled",{value:false});
+      HTMLVideoElement.prototype.webkitSupportsPresentationMode=()=>false;
+      window.setHidden=hidden=>{
+        Object.defineProperty(document,"hidden",{value:hidden,configurable:true});
+        document.dispatchEvent(new Event("visibilitychange"));
+      };
+    });
+    const origin="http://127.0.0.1:"+process.env.RS_TEST_PORT;
+    await page.goto(origin);
+    await page.fill("#password",password);
+    await page.locator("form").evaluate(form=>form.requestSubmit());
+    const live=target=>target.waitForFunction(()=>document.querySelector("#frameWait")?.hidden &&
+      document.querySelector("#resumeFrame")?.hidden && document.querySelector("#screen").naturalWidth>0,{},{timeout:40000});
+    await live(page);
+    const before=controls;
+    for(let i=0;i<2;i++){
+      await page.evaluate(()=>setHidden(true));
+      await page.waitForTimeout(500);
+      assert.ok(await page.evaluate(()=>!resumeFrame.hidden && resumeFrame.width>0 &&
+        frameWait.classList.contains("refreshing") && !frameWait.hidden));
+      const start=Date.now();
+      await page.evaluate(()=>setHidden(false));
+      await live(page);
+      assert.equal(await page.evaluate(()=>resumeFrame.width),0);
+      assert.equal(controls,before);
+      console.log(process.env.ENGINE,"warm frame in",Date.now()-start,"ms, no new control socket");
+    }
+    // A newly opened page with the same cookie can reclaim a suspended slot.
+    await page.evaluate(()=>setHidden(true));
+    await page.waitForTimeout(500);
+    const next=await page.context().newPage();
+    let queries=0;
+    next.on("request",req=>{if(req.url().endsWith("/api/status"))queries++;});
+    await next.goto(origin);
+    assert.equal(await next.evaluate(()=>document.documentElement.dataset.session),"active");
+    await live(next);
+    assert.equal(queries,0);
+    assert.equal(checks,1);
+    assert.deepEqual(errors,[]);
+    await next.locator("#logout").evaluate(el=>el.click());
+    await next.waitForSelector("#password");
+    console.log("PASS",process.env.ENGINE,"standby handoff, authenticated first load, logout");
+  } finally {await browser.close();}
+})().catch(e=>{console.error(e);process.exitCode=1;});

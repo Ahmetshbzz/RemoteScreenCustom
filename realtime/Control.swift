@@ -32,11 +32,13 @@ final class Input {
   }
   private let keyboard = Keyboard()
   var dragging: CGPoint?
+  private var dragClicks: Int64 = 1
   func release() {
     releaseStuckModifiers()
     guard let p = dragging else { return }
     dragging = nil
-    postMouse(.leftMouseUp, at: p, button: .left)
+    postMouse(.leftMouseUp, at: p, button: .left, clicks: dragClicks)
+    dragClicks = 1
   }
   private func postMouse(_ type: CGEventType, at point: CGPoint, button: CGMouseButton, clicks: Int64 = 1) {
     let source = CGEventSource(stateID: .hidSystemState)
@@ -167,11 +169,15 @@ final class Input {
       } else if kind == "dragStart" {
         release()
         dragging = point
-        postMouse(.leftMouseDown, at: point, button: .left)
+        dragClicks = req["clicks"] as? Int == 2 ? 2 : 1
+        beforeInput(now(), .tap)
+        postMouse(.leftMouseDown, at: point, button: .left, clicks: dragClicks)
       } else if kind == "dragMove" || kind == "dragEnd" {
         if dragging != nil {
-          dragging = point
-          postMouse(.leftMouseDragged, at: point, button: .left)
+          if dragging != point {
+            dragging = point
+            postMouse(.leftMouseDragged, at: point, button: .left, clicks: dragClicks)
+          }
           if kind == "dragEnd" { invalidateFieldMap(); release() }
         }
       } else {

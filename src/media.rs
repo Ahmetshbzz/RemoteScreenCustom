@@ -594,7 +594,8 @@ fn valid_input(v: &Value) -> bool {
     };
     if v.get("latencyProbe").is_some() && (v["kind"]!="tap" || !bounded("latencyProbe",1,2_147_483_647)){return false;}
     match v["kind"].as_str() {
-        Some("move" | "right" | "dragStart" | "dragMove" | "dragEnd") => point(),
+        Some("move" | "right" | "dragMove" | "dragEnd") => point(),
+        Some("dragStart") => point() && (v.get("clicks").is_none() || bounded("clicks",1,2)),
         Some("tap") => point() && (v.get("tapID").is_none() || bounded("tapID", 1, 2_147_483_647)),
         Some("scroll") => {
             point()
@@ -671,7 +672,21 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
     let mut server_ice = ice.to_vec();
     let key = turn::key_path();
     if let Some(path) = &key {
-        match turn::credentials(path).await {
+        // Reuse only short-lived credentials within the same authenticated
+        // session during rapid Safari tab returns, never the bearer token.
+        let cached = s.turn_cache.lock().unwrap().as_ref()
+            .filter(|(at,_)| at.elapsed() < Duration::from_secs(90))
+            .map(|(_,relay)| relay.clone());
+        let credentials = if let Some(relay) = cached {
+            Ok(relay)
+        } else {
+            let result = turn::credentials(path).await;
+            if let Ok(relay) = &result {
+                *s.turn_cache.lock().unwrap() = Some((Instant::now(),relay.clone()));
+            }
+            result
+        };
+        match credentials {
             Ok(relay) => {
                 browser_ice.push(relay.clone());
                 let udp = turn::udp_only(relay);
@@ -718,12 +733,15 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
     let mut field_taps = [0_u32; 3];
     let mut keyboard_diag_start = Instant::now();
     let mut keyboard_diag_count = 0_u8;
+    let (handoff_tx, mut handoff_rx) = tokio::sync::oneshot::channel();
+    let mut handoff = Some(handoff_tx);
     let mut heartbeat = Instant::now();
     let mut timer = tokio::time::interval(Duration::from_millis(250));
     loop {
         let mut arrival=Instant::now();
         let mut input_route="ws";
         let v = tokio::select! {
+            _ = &mut handoff_rx => break,
             Ok(Some(line)) = events.next_line() => {
                 if let Some(payload) = line.strip_prefix("event:")
                     && let Ok(value) = serde_json::from_str::<Value>(payload)
@@ -793,7 +811,8 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
             }
             _ = timer.tick() => {
                 latency.expire();
-                ensure!(heartbeat.elapsed().as_secs() < 20);
+                let limit = if paused.load(std::sync::atomic::Ordering::Relaxed) { 35 } else { 20 };
+                ensure!(heartbeat.elapsed().as_secs() < limit);
                 if drag.is_some_and(|t| t.elapsed().as_secs()>=3) {
                     input.write_all(b"release\n").await?;
                     drag=None;
@@ -908,7 +927,16 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
                     continue
                 }
                 if let Some(hidden)=v["suspend"].as_bool(){
-                    if hidden { drag = None;latency.clear(); }
+                    if hidden {
+                        drag = None;
+                        latency.clear();
+                        if let Some(sender) = handoff.take() {
+                            *s.standby.lock().unwrap() = Some(sender);
+                        }
+                    } else if handoff.is_none() {
+                        handoff = s.standby.lock().unwrap().take();
+                        if handoff.is_none() { break; }
+                    }
                     paused.store(hidden,std::sync::atomic::Ordering::Relaxed);
                     heartbeat=Instant::now();
                     input.write_all(if hidden{b"suspend\n".as_slice()}else{b"resume\n".as_slice()}).await?;
@@ -1403,6 +1431,7 @@ mod tests {
         }
         for v in [
             json!({"kind":"dragStart","x":0.5,"y":0.5}),
+            json!({"kind":"dragStart","x":0.5,"y":0.5,"clicks":2}),
             json!({"kind":"fieldProbe","x":0.5,"y":0.5,"probeID":7}),
             json!({"kind":"dragEnd","x":0.5,"y":0.5}),
             json!({"kind":"move","x":0,"y":1}),

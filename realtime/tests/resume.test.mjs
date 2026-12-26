@@ -179,7 +179,7 @@ test("mobile return after suspension verifies once and reopens only a valid sess
         document.hidden = true;
         document.dispatchEvent(new Event("visibilitychange"));
         await new Promise((resolve) => setTimeout(resolve, 350));
-        time += 7000;
+        time += 31000;
         document.hidden = false;
         document.dispatchEvent(new Event("visibilitychange"));
         window.dispatchEvent(new Event("pageshow"));
@@ -280,4 +280,34 @@ test("intentional codec switch reconnects preserving zoom and metrics", async ()
   await new Promise(resolve=>setTimeout(resolve,400));
   assert.deepEqual([opens, dismissed, preserved],[2,0,true]);
   stop();
+});
+
+test("mobile tab can reuse its live connection after 15 seconds and releases it on unload",async()=>{
+  const prior=Object.getOwnPropertyDescriptor(navigator,"maxTouchPoints");
+  Object.defineProperty(navigator,"maxTouchPoints",{value:5,configurable:true});
+  const original=Date.now;
+  let now=original(),opens=0,wakes=0,closed=0;
+  Date.now=()=>now;
+  globalThis.window=new EventTarget();
+  globalThis.document=Object.assign(new EventTarget(),{body:{classList:{add(){}}},hidden:false});
+  const stop=followSession({
+    open(){opens++;const d=()=>closed++;d.suspend=()=>true;d.wake=()=>{wakes++;return true;};return d;},
+    report(){},dismiss(){},end(){assert.fail();}
+  });
+  try {
+    document.hidden=true;
+    document.dispatchEvent(new Event("visibilitychange"));
+    await new Promise(resolve=>setTimeout(resolve,350));
+    now+=15000;
+    document.hidden=false;
+    document.dispatchEvent(new Event("visibilitychange"));
+    window.dispatchEvent(new Event("pageshow"));
+    assert.deepEqual([opens,wakes,closed],[1,1,0]);
+    window.dispatchEvent(Object.assign(new Event("pagehide"),{persisted:false}));
+    assert.equal(closed,1);
+  } finally {
+    stop();Date.now=original;
+    if(prior)Object.defineProperty(navigator,"maxTouchPoints",prior);
+    else delete navigator.maxTouchPoints;
+  }
 });
