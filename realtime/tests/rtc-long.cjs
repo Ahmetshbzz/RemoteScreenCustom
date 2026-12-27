@@ -81,12 +81,14 @@ const duration=Number(process.env.RS_LONG_SECONDS||120);
     const pids=processInfo.map(p=>p.id);
     let rss=0;
     try{rss=cp.execFileSync("ps",["-p",pids.join(","),"-o","rss="],{encoding:"utf8"}).trim().split(/\s+/).reduce((sum,v)=>sum+Number(v||0),0)/1024;}catch{}
+    await page.locator("#stats").evaluate(el=>el.click());
     const status=await page.evaluate(()=>{
       const metric=name=>[...document.querySelectorAll("#numbers>div")].find(d=>d.querySelector("span")?.textContent.includes(name))?.querySelector("b")?.textContent;
       return {status:document.querySelector("#status").textContent,peers:labOpenPeers.size,
         sockets:[...labActiveSockets].filter(s=>s.readyState===1).length,presented:labPresented,
         decoderInfo:metric("Telefon çözücü"),encoderInfo:metric("Mac kodlayıcı")};
     });
+    await page.locator("#dismiss").evaluate(el=>el.click());
     return {t:Date.now(),heap_mib:m.JSHeapUsedSize/1048576,nodes:dom.nodes,listeners:dom.jsEventListeners,
       renderer_task_seconds:m.TaskDuration,script_seconds:m.ScriptDuration,host_rss_mib:rss,
       host_cpu:Object.fromEntries(processInfo.map(p=>[p.id,p.cpuTime])),...status};

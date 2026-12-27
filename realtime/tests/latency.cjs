@@ -29,10 +29,12 @@ const password=require("node:fs").readFileSync(0,"utf8").trim();
       // Performance rows publish at 1 Hz; wait for this probe's value rather
       // than accidentally reading the preceding sample's row.
       await page.waitForTimeout(1200);
+      await page.click("#stats");
       const value=await page.evaluate(()=>{
         const row=[...document.querySelectorAll("#numbers>div")].find(d=>d.querySelector("span")?.textContent.includes("Tık → renk"));
         return parseFloat(row.querySelector("b").textContent);
       });
+      await page.click("#dismiss");
       assert(value>0&&value<2000);results.push(value);
       // Wait until the old feedback timer cannot be mistaken for a new probe.
       await page.waitForTimeout(320);

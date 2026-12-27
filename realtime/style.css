@@ -411,6 +411,14 @@ form [type="submit"] {
   color: var(--muted);
 }
 .streamSummary span { display: block; margin-bottom: 3px; }
+.streamSummary small { font-size: .92em; }
+#metrics .codecNote {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--muted);
+  margin: -2px 0 6px;
+  text-wrap: pretty;
+}
 .streamSummary strong { color: var(--text); font-size: 18px; font-weight: 600; letter-spacing: -.5px; }
 #metrics .quality { margin: 0; min-height: 44px; }
 #metrics .quality select {

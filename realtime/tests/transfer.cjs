@@ -46,11 +46,12 @@ const sample = "Türkçe İı şçğ\n✅";
         value: { query: async () => ({ state: "granted" }) },
       });
     }, sample);
-    await page.goto("http://127.0.0.1:8896/");
+    await page.goto("http://127.0.0.1:"+(process.env.RS_TEST_PORT||8896)+"/");
     await page.fill("#password", password);
     const click = (selector) =>
       page.locator(selector).evaluate((el) => el.click());
     await page.locator("form").evaluate((el) => el.requestSubmit());
+    await click("#stats");
     await page.waitForFunction(
       () =>
         window.recovered &&
@@ -59,6 +60,7 @@ const sample = "Türkçe İı şçğ\n✅";
           .querySelector("#metrics .subtitle")
           ?.textContent.includes("H.264"),
     );
+    await click("#dismiss");
     console.log("PASS HEVC decoder rejection recovers to live AVC");
     await click("#keyboard");
     await click("#pastePhone");
@@ -73,7 +75,7 @@ const sample = "Türkçe İı şçğ\n✅";
     await page.evaluate(() => {
       window.deny = true;
     });
-    await click(".settings .clipActions button:nth-child(2)");
+    await page.getByRole("button",{name:"Mac’e yapıştır",exact:true}).click();
     await page.waitForSelector(".manualPaste textarea");
     await page.evaluate((value) => {
       const event = new Event("paste", { bubbles: true, cancelable: true });

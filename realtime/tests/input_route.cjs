@@ -35,6 +35,7 @@ const password=require("node:fs").readFileSync(0,"utf8").trim();
   await page.waitForFunction(()=>routeMessages.some(v=>v.kind==="text"&&v.text==="b"&&v.route==="WS"));
   await page.waitForTimeout(380);await page.keyboard.press("c");
   await page.waitForFunction(()=>routeMessages.some(v=>v.kind==="text"&&v.text==="c"&&v.route==="WS"));
+  await page.locator("#stats").evaluate(el=>el.click());
   await page.waitForFunction(()=>Array.from(document.querySelectorAll("#numbers>div")).some(row=>row.querySelector("span")?.textContent.trim()==="Giriş"&&row.querySelector("b")?.textContent.startsWith("DataChannel")),{},{timeout:10000});
   await page.keyboard.press("d");await page.waitForFunction(()=>routeMessages.some(v=>v.kind==="text"&&v.text==="d"&&v.route==="DC"));
   const result=await page.evaluate(()=>{

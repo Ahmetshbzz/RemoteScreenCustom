@@ -30,3 +30,12 @@ test("ICE selection prefers actual transport and only exposes candidate enums",(
  assert.equal(icePath({candidateType:"srflx",protocol:"udp",address:"SECRET",url:"SECRET"},{candidateType:"relay",protocol:"udp",relayProtocol:"tls",username:"SECRET"}),"srflx/udp ↔ relay/udp (TURN tls)");
  assert.equal(icePath({type:"unexpected-secret",protocol:"SECRET"},{type:"host",protocol:"udp"}),"—/— ↔ host/udp");
 });
+
+test("RTT summary prefers the live video route and labels alternate clocks",async()=>{
+ const {roundTrip}=await import("../inputRoute.ts");
+ assert.deepEqual(roundTrip(200,80,60),{source:"ICE",ms:200});
+ assert.deepEqual(roundTrip(undefined,120,60),{source:"DC",ms:120});
+ assert.deepEqual(roundTrip(NaN,-1,90),{source:"WS",ms:90});
+ assert.deepEqual(roundTrip(0,42,80),{source:"ICE",ms:0});
+ assert.equal(roundTrip(undefined,Infinity,undefined),undefined);
+});

@@ -116,7 +116,14 @@ function Login({ onSuccess, message, canRemember }: {onSuccess:()=>void;message:
   );
 }
 
-function Performance({ data, visible, dismiss, pixelZoom }: {pixelZoom:()=>void;data:Metrics|null;visible:boolean;dismiss:()=>void}) {
+const Performance = React.memo(function Performance({ data, visible, dismiss, pixelZoom }: {pixelZoom:()=>void;data:Metrics|null;visible:boolean;dismiss:()=>void}) {
+  // Keep native selects and PiP listeners mounted, but do not read storage
+  // or reconcile graph points and diagnostics on every hidden status update.
+  const [defaults] = useState(()=>({
+    codec:readStreamPreference("codec"),
+    quality:readStreamPreference("quality"),
+    idleFps:readStreamPreference("idleFps"),
+  }));
   const history = visible ? data?.history ?? [] : [];
   const latest=history.at(-1);
   const panel=useRef<HTMLElement>(null);
@@ -140,9 +147,12 @@ function Performance({ data, visible, dismiss, pixelZoom }: {pixelZoom:()=>void;
         </button>
       </div>
       <div className="streamSummary">
-        <div><span>Kare hızı</span><strong>{data?.summary?.fps ?? "—"}</strong> fps</div>
+        <div><span>{data?.summary?.idle ? "Durgun ekran" : "Kare hızı"}</span><strong>{data?.summary?.fps ?? "—"}</strong> fps</div>
         <div><span>Veri hızı</span><strong>{data?.summary?.mbps ?? "—"}</strong> Mb/s</div>
-        <div><span>Gidiş dönüş</span><strong>{data?.summary?.rtt ?? "—"}</strong> ms</div>
+        <div data-source={data?.summary?.source}>
+          <span>Gidiş dönüş{data?.summary?.source && <small> · {data.summary.source}</small>}</span>
+          <strong>{data?.summary?.rtt ?? "—"}</strong> ms
+        </div>
       </div>
       <svg
         id="graph"
@@ -173,7 +183,7 @@ function Performance({ data, visible, dismiss, pixelZoom }: {pixelZoom:()=>void;
       </svg>
       <label className="quality">
         Codec tercihi
-        <select id="codec" defaultValue={readStreamPreference("codec")} onChange={event => {
+        <select id="codec" defaultValue={defaults.codec} onChange={event => {
           saveStreamPreference("codec", event.target.value);
           window.dispatchEvent(new Event("remote-codec-change"));
         }}>
@@ -183,9 +193,10 @@ function Performance({ data, visible, dismiss, pixelZoom }: {pixelZoom:()=>void;
           <option value="hevc-low">H.265 · Düşük profil dahil</option>
         </select>
       </label>
+      {data?.codecNote && <p className="codecNote">{data.codecNote}</p>}
       <label className="quality">
         Çözünürlük
-        <select id="quality" defaultValue={readStreamPreference("quality")} onChange={event => saveStreamPreference("quality", event.target.value)}>
+        <select id="quality" defaultValue={defaults.quality} onChange={event => saveStreamPreference("quality", event.target.value)}>
           <option value="auto">Otomatik · ≤2048×1280</option>
           <option value="5">2048×1280</option>
           <option value="4">1600×1000</option>
@@ -196,7 +207,7 @@ function Performance({ data, visible, dismiss, pixelZoom }: {pixelZoom:()=>void;
       </label>
       <label className="quality" style={{display: data?.idleFpsSupported ? undefined : "none"}}>
         Durgun FPS
-        <select id="idleFps" defaultValue={readStreamPreference("idleFps")} onChange={event => saveStreamPreference("idleFps", event.target.value)}>
+        <select id="idleFps" defaultValue={defaults.idleFps} onChange={event => saveStreamPreference("idleFps", event.target.value)}>
           <option value="auto">Otomatik · 2–4 FPS</option>
           {[4,6,8,10].map(fps => <option key={fps} value={fps}>{fps} FPS</option>)}
         </select>
@@ -224,7 +235,7 @@ function Performance({ data, visible, dismiss, pixelZoom }: {pixelZoom:()=>void;
       </details>
     </aside>
   );
-}
+});
 
 const actions: [string,LucideIcon,string][] = [
   ["keyboard", Keyboard, "Klavye"],
@@ -410,6 +421,8 @@ function App() {
     </>
   ), [dismiss]);
   const toggle = React.useCallback(() => setMetrics((x) => !x), []);
+  const dismissMetrics = React.useCallback(()=>setMetrics(false),[]);
+  const pixelZoom = React.useCallback(()=>surface.current?.pixelZoom(),[]);
   useLayoutEffect(() => {
     surface.current = bindSurface();
     let retry:Timer|undefined;
@@ -520,10 +533,10 @@ function App() {
         )}
         <Controls connected={connected} metrics={metrics} toggle={toggle} desktop={desktop} />
         <Performance
-          data={data}
+          data={metrics ? data : null}
           visible={metrics}
-          pixelZoom={() => surface.current?.pixelZoom()}
-          dismiss={() => setMetrics(false)}
+          pixelZoom={pixelZoom}
+          dismiss={dismissMetrics}
         />
       </main>
     </>

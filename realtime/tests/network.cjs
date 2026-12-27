@@ -71,6 +71,7 @@ const engine=process.env.ENGINE==="webkit"?webkit:chromium;
       })));throw error;
     }
     await page.waitForTimeout(6500);
+    await page.locator("#stats").evaluate(el=>el.click());
     const queueMetric=()=>page.evaluate(()=>{
       const row=[...document.querySelectorAll("#numbers>div")].find(d=>d.querySelector("span")?.textContent.includes("Ek video kuyruğu"));
       return row?.querySelector("b")?.textContent;
@@ -104,6 +105,7 @@ const engine=process.env.ENGINE==="webkit"?webkit:chromium;
     }
     const recovered=await page.evaluate(()=>labQuality.filter(c=>c.budget!=null).at(-1).budget);
     const recoveredQueue=await queueMetric();
+    await page.click("#dismiss");
     await page.click("#zoom");
     const wasZoomed=await page.evaluate(()=>document.querySelector("#viewport").classList.contains("zoom"));
     assert(wasZoomed);

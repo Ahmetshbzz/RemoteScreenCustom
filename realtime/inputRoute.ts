@@ -75,3 +75,14 @@ export function selectedIcePair(report:RTCStatsReport,transportId?:string):RTCIc
   if(selected.size===1)return selected.values().next().value;
   if(selected.size===0&&nominated.length===1)return nominated[0];
 }
+
+// ICE measures the video route. DC echoes measure input; WS only measures
+// signaling on RTC sessions. Never feed a signaling RTT into video adaptation.
+export type RttSource = "ICE" | "DC" | "WS";
+export function roundTrip(ice:number|undefined,dc:number|undefined,ws:number|undefined):
+  {source:RttSource; ms:number}|undefined {
+  const valid=(n:number|undefined):n is number=>n!==undefined && Number.isFinite(n) && n>=0;
+  if (valid(ice)) return {source:"ICE",ms:ice};
+  if (valid(dc)) return {source:"DC",ms:dc};
+  if (valid(ws)) return {source:"WS",ms:ws};
+}

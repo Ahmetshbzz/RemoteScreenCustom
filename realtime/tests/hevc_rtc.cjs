@@ -72,6 +72,8 @@ let ws;
     await call("Page.navigate",{url:"http://127.0.0.1:"+port+"/"});
     await waitFor(()=>evaluate("Boolean(document.querySelector('#password'))"),10000);
     await evaluate(`document.querySelector("#password").value=${JSON.stringify(password)};document.querySelector("form").requestSubmit();true`);
+    await waitFor(()=>evaluate("Boolean(document.querySelector('#stats'))"),10000);
+    await evaluate("document.querySelector('#stats').click()");
     const status=async()=>evaluate(`(async()=>{
       const player=document.querySelector("#player");
       const peer=window.fixturePeers.at(-1);
@@ -98,6 +100,7 @@ let ws;
     if(process.env.RS_TEST_DISPLAY_RESTORE==="1"){
       await waitFor(()=>evaluate(`document.querySelector("#numbers").textContent.includes("Mac ekranı 2048×1280")`),5000);
       assert.equal(await evaluate(`document.querySelector("#numbers").textContent.includes("H.265 sınırı 1200×750")`),detail);
+      assert.equal(await evaluate(`Boolean(document.querySelector("#metrics .codecNote")?.textContent.includes("1200×750"))`),detail);
       console.log("PASS verified source pixels and profile fallback diagnostics");
     }
     if(detail) {
@@ -109,6 +112,7 @@ let ws;
       console.log("PASS Retina 1:1 physical width",pixels);
     }
     if(process.env.RS_TEST_FILE_UPLOAD==="1"){
+      await evaluate("document.querySelector('#dismiss').click()");
       await call("Page.setInterceptFileChooserDialog",{enabled:true});
       await evaluate(`document.querySelector('#desktopMenu[aria-expanded="false"]')?.click()`);
       await waitFor(()=>evaluate(`document.querySelector('#fileTransfer').getBoundingClientRect().width>0`),3000);
@@ -143,6 +147,7 @@ let ws;
       console.log("PASS native file input -> authenticated upload without reconnect; toast auto-dismisses and does not intercept desktop clicks");
     }
     if(adjustIdle){
+      await evaluate("if(document.querySelector('#metrics').hidden) document.querySelector('#stats').click()");
       await evaluate(`const select=document.querySelector('#idleFps');select.value='10';select.dispatchEvent(new Event('change',{bubbles:true}));true`);
       await waitFor(()=>evaluate(`document.querySelector('#numbers').textContent.includes('Durgun · 10 FPS hedefi')`),10000);
       assert.equal(await evaluate(`localStorage.getItem('rs-stream-idleFps')`),"10");
@@ -154,7 +159,7 @@ let ws;
       console.log("PASS 10 and 4 FPS controls acknowledged without RTC reconnect");
     }
     if(switchCodec){
-      await evaluate(`document.querySelector('#metrics').hidden=false; const c=document.querySelector('#codec'); c.value='h264'; c.dispatchEvent(new Event('change',{bubbles:true})); true`);
+      await evaluate(`if(document.querySelector('#metrics').hidden) document.querySelector('#stats').click(); const c=document.querySelector('#codec'); c.value='h264'; c.dispatchEvent(new Event('change',{bubbles:true})); true`);
       const avc=await waitFor(async()=>{let x=await status();return x?.mime?.toLowerCase()==="video/h264"&&x.decoded>0&&x.width===2048&&x.height===1280&&x.status?.startsWith("RTC")&&x;},40000);
       assert.equal(avc.connections,2);
       assert.equal(await evaluate(`localStorage.getItem('rs-stream-codec')`),"h264");

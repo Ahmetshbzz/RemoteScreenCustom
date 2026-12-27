@@ -10,14 +10,14 @@ type Gesture = {id:number;type:string;mode:Mode;geometry:Geometry;point:Point;cu
 type Pair = {distance:number;mid:Cursor};
 type Pinch = {triggered?:boolean|undefined;moved:boolean;aimed:Gesture|null;start:Cursor;prev:Cursor;started:number;first:Point[];sentAt:number;distance:number;scale:number;anchor:Point|null;kind?:string|undefined;horizontal?:boolean|undefined};
 type SpaceSwipe = {count:number;start:Cursor;native:boolean;lifting?:boolean|undefined;key?:string|null|undefined};
-type Previous = {time:number;frames:number;bytes:number;drops:number;total?:number|undefined;count?:number|undefined;lost?:number|undefined;received?:number|undefined;emitted?:number|undefined;jitterTotal?:number|undefined;seq?:number|undefined;sourceTime?:number|undefined};
+type Previous = {time:number;frames:number;bytes:number|undefined;drops:number;total?:number|undefined;count?:number|undefined;lost?:number|undefined;received?:number|undefined;emitted?:number|undefined;jitterTotal?:number|undefined;seq?:number|undefined;sourceTime?:number|undefined};
 type FieldMessage={fieldType?:number|undefined;fieldTap?:number|undefined;fieldProbe?:number|undefined;fieldRect?:unknown};
 import { desktopKey, desktopMotion } from "./desktop.ts";
 import { AutoKeyboardState, fieldContains, targetForTouch, validFieldRect } from "./fieldKeyboard.ts";
 import { AdaptiveQuality, IdlePresentation, RelativeDelay, positiveDelta } from "./adaptive.ts";
 import { DecoderPolicy } from "./decoderPolicy.ts";
 import { RtcRetryPolicy } from "./rtcPolicy.ts";
-import { InputRouteFence, InputEcho, selectedIcePair, icePath } from "./inputRoute.ts";
+import { InputRouteFence, InputEcho, selectedIcePair, icePath, roundTrip } from "./inputRoute.ts";
 import { LatencyTrace } from "./latencyTrace.ts";
 import type { FrameLatencyMetadata } from "./latencyTrace.ts";
 import { streamPreference, wantsHevc } from "./streamPreference.ts";
@@ -391,6 +391,10 @@ export function bindSurface() {
     rtcPolicy.start();
     const url =
       (location.protocol === "https:" ? "wss://" : "ws://") + location.host;
+    // One monotonic clock, no device timestamps or screen contents.
+    const openedAt = performance.now();
+    let policyAt:number|undefined, answerAt:number|undefined, firstFrameAt:number|undefined;
+    let returningAt:number|undefined, returnMs:number|undefined;
     const control = new WebSocket(url + "/control");
     let lastReply = performance.now();
     let rtcOnly = false, wsOnly = false,
@@ -602,6 +606,12 @@ export function bindSurface() {
       if (closed || suspended || document.hidden) return;
       if (!still.hidden) clearStill();
       if (!frameWait.hidden) {
+        const now=performance.now();
+        firstFrameAt ??= now;
+        if (returningAt!==undefined) {
+          returnMs=now-returningAt;
+          returningAt=undefined;
+        }
         frameWait.classList.toggle("refreshing",false);
         permissionPending = false;
         frameWait.hidden = true;
@@ -1061,6 +1071,7 @@ export function bindSurface() {
       }
       if (m.idleFps!==undefined && [2,4,6,8,10].includes(m.idleFps)) idleFpsApplied = m.idleFps;
       if (m.ice) {
+        policyAt ??= performance.now();
         displayPixels=m.displayPixels?.replace("x","×");
         rtcOnly = m.rtcOnly === true;
         // Wait for the authenticated transport policy before opening /video.
@@ -1078,6 +1089,7 @@ export function bindSurface() {
         }
       }
       if (m.answer && pc && !wsOnly && !rtcFallbackPending) {
+        answerAt ??= performance.now();
         try {
           answerReady = pc.setRemoteDescription(m.answer);
           await answerReady;
@@ -1129,33 +1141,37 @@ export function bindSurface() {
         (quality.value!=="auto" || (adaptive.level===5 && adaptive.good>=3)) &&
         now-lastStatsAt<2700 && !probe && !armed;
     }
-    async function sample() {
+    async function sample(started:number) {
       let total:number|undefined, count:number|undefined, lost:number|undefined, received:number|undefined, emitted:number|undefined, jitterTotal:number|undefined;
       let receivedReport=false;
       if (pc && !video && !wsOnly && pendingStats<2) {
-        const peer=pc,generation=evidenceGeneration,started=performance.now();
+        const peer=pc,generation=evidenceGeneration;
         // Permit one replacement if WebKit abandons the first promise.
         // Bound retained report continuations even if both never settle.
         pendingStats++;
-        let report:RTCStatsReport;
+        let report:RTCStatsReport|undefined;
         try { report=await peer.getStats(); }
+        catch { /* The presentation clock and authenticated echoes remain usable. */ }
         finally { pendingStats--; }
-        if (closed || suspended || video || wsOnly || pc!==peer ||
-            repairing || generation!==evidenceGeneration || performance.now()-started>1500) return;
+        if (closed || suspended || video || wsOnly || pc!==peer || samplingSince!==started ||
+            repairing || generation!==evidenceGeneration) return;
+        if (performance.now()-started>1500) report=undefined;
         let inbound:(RTCInboundRtpStreamStats & {powerEfficientDecoder?:boolean})|undefined, selected:RTCIceCandidatePairStats|undefined;
-        report.forEach((s) => {
+        report?.forEach((s) => {
           if (s.type==="inbound-rtp" && (s.kind==="video" || s.mediaType==="video") &&
               (!inbound || (s.bytesReceived??0)>(inbound.bytesReceived??0))) inbound=s;
 
         });
-        selected=selectedIcePair(report,inbound?.transportId);
+        if (report) selected=selectedIcePair(report,inbound?.transportId);
         if (inbound) {
           if (trackId!==undefined && trackId!==inbound.id) resetEvidence();
           // WebKit may return a cached report while the control pong advances.
           // Never treat frozen loss counters as fresh recovery evidence.
           receivedReport=!finite(inbound.timestamp) || lastInboundAt===undefined || inbound.timestamp>lastInboundAt;
-          lastInboundAt=inbound.timestamp;
-          if (receivedReport) lastStatsAt=started;
+        }
+        if (inbound && report && receivedReport) {
+          if (finite(inbound.timestamp)) lastInboundAt=inbound.timestamp;
+          lastStatsAt=started;
           trackId=inbound.id;
           const mime = inbound.codecId===undefined?undefined:report.get(inbound.codecId)?.mimeType?.toLowerCase();
           if (mime === "video/h265") inboundRtcCodec = "h265";
@@ -1175,25 +1191,33 @@ export function bindSurface() {
           decoderInfo=typeof inbound.powerEfficientDecoder==="boolean"
             ? (inbound.powerEfficientDecoder?"Verimli çözücü bildiriliyor":"Verimli çözücü bildirilmiyor")
             : (typeof inbound.decoderImplementation==="string"?inbound.decoderImplementation.slice(0,80):undefined);
-        } else {
-          decode=jitterMs=decoderInfo=undefined;
         }
-        if (selected) {
+        if (selected && report && receivedReport) {
           if (pairId!==undefined && pairId!==selected.id) {
             adaptive.resetEvidence();
             idlePresentation.reset();
             quietReports=0;
           }
           pairId=selected.id;
-          mediaRTT=finite(selected.currentRoundTripTime)?selected.currentRoundTripTime*1000:undefined;
+          mediaRTT=finite(selected.currentRoundTripTime) && selected.currentRoundTripTime>=0?selected.currentRoundTripTime*1000:undefined;
           mediaIcePath=icePath(report.get(selected.localCandidateId),report.get(selected.remoteCandidateId));
         } else {mediaRTT=undefined;mediaIcePath=undefined;}
         try{const pair=peer.sctp?.transport?.iceTransport?.getSelectedCandidatePair?.();dcIcePath=icePath(pair?.local,pair?.remote);}catch{dcIcePath=undefined;}
       }
+      if (!video && !receivedReport) {
+        decode=jitterMs=decoderInfo=mediaRTT=mediaIcePath=undefined;
+      }
       const time=performance.now(),seconds=(time-previous.time)/1000;
       if(seconds<=0)return;
       const fps=(positiveDelta(frames,previous.frames)??NaN)/seconds;
-      const mbps=(positiveDelta(bytes,previous.bytes)??NaN)*8/seconds/1e6;
+      const validCounters=!!video || receivedReport;
+      // Do not turn frozen counters into a zero bitrate followed by a spike.
+      const mbps=validCounters ? (positiveDelta(bytes,previous.bytes)??NaN)*8/seconds/1e6 : undefined;
+      const wsMs=time-lastReply<=3500 ? rtt : undefined;
+      const dcMs=video ? undefined : inputEcho.value(time);
+      const iceMs=!video && receivedReport ? mediaRTT : undefined;
+      const latency=roundTrip(iceMs,dcMs,wsMs);
+      const mediaLatency=video || latency?.source!=="WS" ? latency : undefined;
       const sourceElapsed=positiveDelta(stats?.time,previous.sourceTime)??NaN;
       const captureFPS=sourceElapsed>0?(positiveDelta(stats?.seq,previous.seq)??NaN)*1000/sourceElapsed:undefined;
       const dropDelta=positiveDelta(drops,previous.drops);
@@ -1213,12 +1237,12 @@ export function bindSurface() {
       if (!fresh) adaptive.breakStreak();
       if (stats && frames && !document.hidden && fresh) {
         if ($("quality").value==="auto") {
-          applyQuality(adaptive.observe({fresh,zoomed:zoomScale>1,rtt:video?rtt:(mediaRTT??inputEcho.value(time)),fps:deliveryFPS,
+          applyQuality(adaptive.observe({fresh,zoomed:zoomScale>1,rtt:mediaLatency?.ms,rttSource:mediaLatency?.source,fps:deliveryFPS,
             sourceFps:captureFPS,idle:stats.idle,queueMs,jitterMs,lost:lostDelta,
             lossRatio,drops:dropDelta},time));
         }
       }
-      previous={time,frames,bytes,drops,total,count,lost,received,emitted,jitterTotal,
+      previous={time,frames,bytes:validCounters?bytes:undefined,drops,total,count,lost,received,emitted,jitterTotal,
         seq:stats?.seq,sourceTime:stats?.time};
       if (!closed)
         report({
@@ -1226,7 +1250,10 @@ export function bindSurface() {
             ? (video ? "WS" : "RTC") + " · " + Math.round(fps) + " fps"
             : permissionPending ? "Mac izinleri kontrol ediliyor…" : "Bağlanıyor…",
           history: [...history],
-          summary:{fps:fmt(fps),mbps:fmt(mbps),rtt:fmt(video?rtt:mediaRTT)},
+          summary:{fps:fmt(fps),mbps:fmt(mbps),rtt:fmt(latency?.ms),source:latency?.source,idle:stats?.idle},
+          codecNote: !video && detailFallback && (inboundRtcCodec ?? rtcCodec)==="h264"
+            ? "H.265 bu bağlantıda 1200×750 ile sınırlı. Netliği korumak için H.264 kullanılıyor."
+            : undefined,
           idleFpsSupported,
           codec: video
             ? "WebSocket" + (hevcActive ? " · HEVC / H.265" : " · H.264")
@@ -1239,6 +1266,10 @@ export function bindSurface() {
             (screenBox.naturalHeight || 0),
           rows: [
             ...(displayPixels ? [["Mac ekranı",displayPixels]] : []),
+            ...(firstFrameAt!==undefined ? [["İlk canlı kare",fmt(firstFrameAt-openedAt)+" ms"]] : []),
+            ...(!video && policyAt!==undefined && answerAt!==undefined && firstFrameAt!==undefined && firstFrameAt>=answerAt
+              ? [["Hazırlık / SDP / görüntü",[policyAt-openedAt,answerAt-policyAt,firstFrameAt-answerAt].map(fmt).join(" / ")+" ms"]] : []),
+            ...(returnMs!==undefined ? [["Sekmeye dönüş",fmt(returnMs)+" ms"]] : []),
             ...(!video && detailFallback && (inboundRtcCodec ?? rtcCodec)==="h264"
               ? [["H.264 nedeni","H.265 sınırı 1200×750"]] : []),
             ["Codec tercihi", codecPreference === "auto" ? "Otomatik" : codecPreference !== "h264" && (video ? !hevcActive : (inboundRtcCodec ?? rtcCodec) === "h264") ? "H.265 · H.264 yedeği" : codecPreference !== "h264" ? "H.265" : "H.264"],
@@ -1260,7 +1291,7 @@ export function bindSurface() {
             ["Kodlanan / sunum", fmt(captureFPS) + " / " + fmt(fps) + " fps"],
             [
               "RTT WS / DC / ICE",
-              fmt(rtt) + " / " + fmt(inputEcho.value(time)) + " / " + fmt(video ? NaN : mediaRTT) + " ms",
+              fmt(wsMs) + " / " + fmt(dcMs) + " / " + fmt(iceMs) + " ms",
             ],
             ...(mediaIcePath ? [["Görüntü ICE yolu",mediaIcePath]] : []),
             ...(dcIcePath ? [["DataChannel ICE yolu",dcIcePath]] : []),
@@ -1322,7 +1353,7 @@ export function bindSurface() {
       }
       if (resting) return;
       samplingSince=started;
-      sample().catch(()=>{
+      sample(started).catch(()=>{
         if (!closed && samplingSince===started) {
           adaptive.breakStreak();
           idlePresentation.reset();
@@ -1382,6 +1413,7 @@ export function bindSurface() {
       samplingSince=undefined;
       resetEvidence();
       if (!document.hidden) {
+        returningAt=performance.now();
         // A continuing PiP stream or very brief switch has no encoder to
         // restart. Wait for one presented frame before accepting input.
         if (continuous) {
@@ -1398,6 +1430,7 @@ export function bindSurface() {
       if (wasSuspended) signal({ suspend: false });
       else if (!continuous) signal({ idr:true });
       sendIdleFps();
+      rtt = undefined;
       wakePing = lastReply;
       // A thrown send already triggered fail() and a new generation. If the
       // socket merely stopped being open, let the owner replace it instead.

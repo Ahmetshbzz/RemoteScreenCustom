@@ -1,8 +1,9 @@
+import type { RttSource } from "./inputRoute.ts";
 // Otomatik kalite: gecikmenin kendisi değil, artışı, kayıp ve biriken
 // görüntüler tıkanıklığı gösterir. Durağan 4 Hz akış düşük sunum FPS'i
 // yüzünden cezalandırılmaz. Tüm kararlar yeni ölçümlere dayanır.
 const finite = (n: unknown): n is number => typeof n === "number" && Number.isFinite(n);
-export interface QualitySample { zoomed?: boolean; fresh: boolean; rtt?: number | undefined; queueMs?: number | undefined; jitterMs?: number | undefined; sourceFps?: number | undefined; lost?: number | undefined; lossRatio?: number | undefined; drops?: number | undefined; fps?: number | undefined; idle?: boolean | undefined; }
+export interface QualitySample { zoomed?: boolean; fresh: boolean; rtt?: number | undefined; rttSource?: RttSource | undefined; queueMs?: number | undefined; jitterMs?: number | undefined; sourceFps?: number | undefined; lost?: number | undefined; lossRatio?: number | undefined; drops?: number | undefined; fps?: number | undefined; idle?: boolean | undefined; }
 export const nominalMbps = [2,3.5,5.5,7,9.5,18];
 const clamp = (n: number, min: number, max: number) => Math.min(max, Math.max(min, n));
 export class RelativeDelay {
@@ -52,6 +53,7 @@ export class AdaptiveQuality {
   good=0;
   holdUntil=0;
   rttFloor: number | undefined=undefined;
+  private rttSource:RttSource|undefined;
   plateau: number | undefined=undefined;
   rising=false;
   stableHigh=0;
@@ -92,6 +94,14 @@ export class AdaptiveQuality {
       return null;
     }
     const rtt=finite(s.rtt) && s.rtt>=0?s.rtt:undefined;
+    // Switching from ICE to an application echo can add a fixed offset.
+    // Rebase only the delay signal, preserving loss and drop evidence.
+    if (rtt!==undefined && s.rttSource!==this.rttSource) {
+      this.rttSource=s.rttSource;
+      this.rttFloor=this.plateau=undefined;
+      this.stableHigh=0;
+      this.rising=false;
+    }
     if(rtt!==undefined && (this.rttFloor===undefined || rtt<this.rttFloor))this.rttFloor=rtt;
     let delayGrowth=rtt!==undefined && this.rttFloor!==undefined &&
       rtt-this.rttFloor>Math.max(80,this.rttFloor*.6);

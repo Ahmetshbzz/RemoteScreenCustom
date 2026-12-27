@@ -497,6 +497,8 @@ async fn rtc(
     };
     tx.send(json!({"answer":description,"rtcCodec":codec.name(),"detailFallback":detail_fallback,"rtcHevcLevel":match codec { RtcVideoCodec::Hevc {level,..}=>Some(level), _=>None }}))
         .await?;
+    let answered = Instant::now();
+    let mut first_write = true;
     let mut c = Continuity::default();
     let mut clock = RtpClock {
         previous: None,
@@ -520,8 +522,9 @@ async fn rtc(
                 }
             }
             _ = state_changed.notified() => {}
-            // Keep a timer for bounded keyframe retries on a silent stream.
-            _ = interval.tick() => {}
+            // Frame, RTCP and state events drive a healthy stream. Only poll
+            // during negotiation or while waiting for a recovery keyframe.
+            _ = interval.tick(), if !connected || c.waiting => {}
             packets = sender.read_rtcp() => {
                 if packets?.0.iter().any(|p| p.as_any().is::<PictureLossIndication>()) {
                     c.waiting = true;
@@ -561,6 +564,10 @@ async fn rtc(
                         }
                         Ok::<(), anyhow::Error>(())
                     }).await??;
+                    if first_write && count > 0 {
+                        first_write = false;
+                        eprintln!("[rtc] offer_to_first_rtp_ms={}", offered.elapsed().as_millis());
+                    }
                     latency.frame(&f,timestamp,write_started,c.skipped);
                 }
             }
@@ -568,7 +575,8 @@ async fn rtc(
         match pc.connection_state() {
             RTCPeerConnectionState::Connected if !connected => {
                 connected = true;
-                eprintln!("[rtc] connected codec={} offer_to_connected_ms={}", codec.name(), offered.elapsed().as_millis());
+                eprintln!("[rtc] connected codec={} offer_to_connected_ms={} answer_ready_ms={}",
+                    codec.name(), offered.elapsed().as_millis(), answered.duration_since(offered).as_millis());
                 c.waiting = true;
             }
             RTCPeerConnectionState::Failed | RTCPeerConnectionState::Closed => break,
@@ -702,7 +710,12 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
     let preparing = Instant::now();
     let (display_pixels, relay) = tokio::join!(display::prepare(), async {
         match &key {
-            Some(path) => turn::cached(s, path).await,
+            Some(path) => {
+                let start = Instant::now();
+                let relay = turn::cached(s, path).await;
+                eprintln!("[rtc] turn_wait_ms={}", start.elapsed().as_millis());
+                relay
+            }
             None => None,
         }
     });

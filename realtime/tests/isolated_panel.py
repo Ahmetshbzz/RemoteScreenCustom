@@ -30,7 +30,7 @@ def run():
         alternate=ROOT/"target/synthetic-motion.packet"
         if alternate.exists():shutil.copy2(alternate,base/"synthetic-motion.packet")
         if os.environ.get("RS_TEST_ONLY") == "field_keyboard.cjs": (base/"field-mode").touch()
-        if os.environ.get("RS_TEST_ONLY") == "hevc_rtc.cjs":
+        if os.environ.get("RS_TEST_ONLY") in ("hevc_rtc.cjs","transfer.cjs"):
             shutil.copy2(ROOT/("target/hevc-level93.packet" if os.environ.get("RS_TEST_HEVC_LEVEL93") == "1" else "target/hevc-hardware.packet"),base/"synthetic-hevc.packet")
             if os.environ.get("RS_TEST_HEVC_REJECT") == "1": (base/"reject-hevc").touch()
         helper(base/"capture", """
@@ -162,7 +162,7 @@ if state.read_text()=="x":
 else:
     print("2048x1280")
 """)
-        if os.environ.get("RS_TEST_ONLY") in ("warm_resume.cjs","mobile_idle.cjs","rtc-long.cjs","picture.cjs","rtc_recovery.cjs"):
+        if os.environ.get("RS_TEST_ONLY") in ("metrics.cjs","warm_resume.cjs","mobile_idle.cjs","rtc-long.cjs","picture.cjs","rtc_recovery.cjs"):
             server_env["RS_RTC_ONLY"]="1"
         (base/"Desktop").mkdir()
         if os.environ.get("RS_TEST_FILE_UPLOAD") == "1":
@@ -186,13 +186,13 @@ else:
                     (base/"http-ready").touch()
                     print("HTTP ready after",round((time.monotonic()-started)*1000),"ms",flush=True)
                     assert not (base/"blocked").exists(), "display initialization blocked HTTP"
-                scenarios=[("rtc_recovery.cjs","webkit"),("rtc_recovery.cjs","chromium"),("picture.cjs","webkit"),("picture.cjs","chromium"),("mobile_idle.cjs","webkit"),("mobile_idle.cjs","chromium"),("warm_resume.cjs","chromium"),("warm_resume.cjs","webkit"),("precision.cjs","webkit"),("precision.cjs","chromium"),("file_upload.cjs","chromium"),("clipboard_migration.cjs","webkit"),("field_keyboard.cjs","webkit"),("field_keyboard.cjs","chromium"),("transport.cjs","chromium"),("input_route.cjs","chromium"),("desktop.cjs","webkit"),("desktop.cjs","chromium"),("microphone.cjs","webkit"),("speaker.cjs","chromium"),("speaker.cjs","webkit"),
+                scenarios=[("transfer.cjs","webkit"),("metrics.cjs","webkit"),("metrics.cjs","chromium"),("rtc_recovery.cjs","webkit"),("rtc_recovery.cjs","chromium"),("picture.cjs","webkit"),("picture.cjs","chromium"),("mobile_idle.cjs","webkit"),("mobile_idle.cjs","chromium"),("warm_resume.cjs","chromium"),("warm_resume.cjs","webkit"),("precision.cjs","webkit"),("precision.cjs","chromium"),("file_upload.cjs","chromium"),("clipboard_migration.cjs","webkit"),("field_keyboard.cjs","webkit"),("field_keyboard.cjs","chromium"),("transport.cjs","chromium"),("input_route.cjs","chromium"),("desktop.cjs","webkit"),("desktop.cjs","chromium"),("microphone.cjs","webkit"),("speaker.cjs","chromium"),("speaker.cjs","webkit"),
                     ("network.cjs","chromium"),("network.cjs","webkit"),
                     ("latency.cjs","chromium"),("rtc-long.cjs","chromium"),("hevc_rtc.cjs","chromium")]
                 only=os.environ.get("RS_TEST_ONLY")
                 for name,engine in scenarios:
                     if only and name!=only:continue
-                    if name in ("rtc_recovery.cjs","picture.cjs","mobile_idle.cjs","hevc_rtc.cjs","field_keyboard.cjs","file_upload.cjs","clipboard_migration.cjs","input_route.cjs") and not only:continue
+                    if name in ("transfer.cjs","metrics.cjs","rtc_recovery.cjs","picture.cjs","mobile_idle.cjs","hevc_rtc.cjs","field_keyboard.cjs","file_upload.cjs","clipboard_migration.cjs","input_route.cjs") and not only:continue
                     if name=="rtc-long.cjs" and not only and os.environ.get("RS_TEST_LONG")!="1":continue
                     if os.environ.get("RS_TEST_ENGINE") not in (None,engine):continue
                     env["ENGINE"]=engine

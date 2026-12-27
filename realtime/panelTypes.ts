@@ -1,7 +1,8 @@
+import type { RttSource } from "./inputRoute.ts";
 import type { InputCommand } from "./desktop.ts";
 export type Timer = ReturnType<typeof setTimeout>;
 export type Cursor = {clientX:number;clientY:number};
-export type Metrics = {status:string; presented?:boolean; summary?:{fps:string; mbps:string; rtt:string}; history?: number[]|undefined; idleFpsSupported?:boolean|undefined; codec?:string|undefined; resolution?:string|undefined; rows?:string[][]|undefined};
+export type Metrics = {status:string; presented?:boolean; summary?:{fps:string; mbps:string; rtt:string; source?:RttSource|undefined; idle?:boolean|undefined}; codecNote?:string|undefined; history?: number[]|undefined; idleFpsSupported?:boolean|undefined; codec?:string|undefined; resolution?:string|undefined; rows?:string[][]|undefined};
 export type Report = (data:Metrics)=>void;
 export type Failure = (reason:string, temporary?: boolean)=>void;
 export type Disposer = ((preserveView?:boolean)=>void)&{suspend?:()=>boolean;wake?:()=>boolean};

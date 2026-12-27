@@ -151,3 +151,17 @@ test("idle frame boundaries average out, sustained deficits and stalls remain vi
   observed.reset();
   assert.equal(observed.observe(true,3,4,1),3);
 });
+
+test("ICE and DC offsets do not masquerade as a growing video queue",()=>{
+  const q=new AdaptiveQuality();
+  q.observe({...good,rttSource:"ICE",rtt:20},0);
+  for (let i=1;i<=12;i++) {
+    const dc=i%2===1;
+    assert.equal(q.observe({...good,rttSource:dc?"DC":"ICE",rtt:dc?210:20},i*1000),null);
+    assert.equal(q.bad,0);
+    assert.equal(q.rttFloor,dc?210:20);
+  }
+  // A source switch must not zero out genuine loss evidence.
+  q.observe({...good,rttSource:"DC",lost:12,lossRatio:.1},13000);
+  assert.deepEqual(q.observe({...good,rttSource:"ICE",lost:10,lossRatio:.1},14000),{budget:85});
+});
