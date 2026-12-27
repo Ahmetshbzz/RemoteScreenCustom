@@ -30,5 +30,12 @@ plist="$AGENTS/local.remotescreencustom.panel.plist"
 plutil -lint "$plist"
 test "$(plutil -extract EnvironmentVariables.RS_RTC_ONLY raw "$plist")" = 1
 test "$(plutil -extract EnvironmentVariables.RS_DISPLAY_MODE raw "$plist")" = 2048x1280
+DISPLAY_MODE=keep install_agents
+test "$(plutil -extract EnvironmentVariables.RS_DISPLAY_MODE raw "$plist")" = keep
+swiftc -O realtime/service/DisplayMode.swift realtime/service/DisplayTool.swift -o "$tmp/display-mode"
+before=$("$tmp/display-mode" keep)
+[[ "$before" =~ ^[0-9]+x[0-9]+$ ]]
+if "$tmp/display-mode" invalid; then exit 1; fi
+test "$("$tmp/display-mode" keep)" = "$before"
 swift realtime/service/FirstLogin.swift --check
 echo "PASS fresh install defaults"

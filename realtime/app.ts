@@ -439,6 +439,7 @@ export function bindSurface() {
     let answerReady:Promise<void>|undefined;
     let rtcHevcAttempted = false, rtcFallbackPending = false, rtcAvailable = false;
     let rtcCodec:string|undefined, inboundRtcCodec:string|undefined, rtcHevcLevel:number|undefined;
+    let displayPixels:string|undefined, detailFallback=false;
     let idleFpsSupported = false, idleFpsApplied = 4;
     let previous:Previous = { time: performance.now(), frames, bytes, drops };
     let sentLevel=5, sentBudget=100;
@@ -1052,6 +1053,7 @@ export function bindSurface() {
       }
       if (m.idleFps!==undefined && [2,4,6,8,10].includes(m.idleFps)) idleFpsApplied = m.idleFps;
       if (m.ice) {
+        displayPixels=m.displayPixels?.replace("x","×");
         rtcOnly = m.rtcOnly === true;
         // Wait for the authenticated transport policy before opening /video.
         if (!rtcOnly && globalThis.VideoDecoder) startPreview();
@@ -1073,6 +1075,7 @@ export function bindSurface() {
           await answerReady;
           if (!closed && !wsOnly) {
             rtcCodec = m.rtcCodec === "h265" ? "h265" : "h264";
+            detailFallback=m.detailFallback===true && rtcCodec==="h264";
             rtcHevcLevel = rtcCodec === "h265" ? m.rtcHevcLevel : undefined;
           }
         } catch {
@@ -1209,6 +1212,9 @@ export function bindSurface() {
             "×" +
             (screenBox.naturalHeight || 0),
           rows: [
+            ...(displayPixels ? [["Mac ekranı",displayPixels]] : []),
+            ...(!video && detailFallback && (inboundRtcCodec ?? rtcCodec)==="h264"
+              ? [["H.264 nedeni","H.265 sınırı 1200×750"]] : []),
             ["Codec tercihi", codecPreference === "auto" ? "Otomatik" : codecPreference !== "h264" && (video ? !hevcActive : (inboundRtcCodec ?? rtcCodec) === "h264") ? "H.265 · H.264 yedeği" : codecPreference !== "h264" ? "H.265" : "H.264"],
             ...(rtcCodec === "h265" && !video && (rtcHevcLevel??NaN) < 150 ? [["HEVC profil sınırı", "1200×750 · 30 FPS"]] : []),
             ["Bit hızı hedefi", "%" + adaptive.budget],
@@ -1233,7 +1239,7 @@ export function bindSurface() {
             ...(mediaIcePath ? [["Görüntü ICE yolu",mediaIcePath]] : []),
             ...(dcIcePath ? [["DataChannel ICE yolu",dcIcePath]] : []),
             ["Düşen kaynak / alıcı", (stats?.drops ?? "—") + " / " + drops],
-            ["Yakalama yaşı", fmt((stats?.capture || NaN) / 1000) + " ms"],
+            ["Yakalama yaşı", stats?.capture===0 && stats.idle ? "Tekrar karesi" : fmt((stats?.capture ?? NaN) / 1000) + " ms"],
             [
               "Kodlama / çözme",
               fmt((stats?.encode??NaN) / 1000) + " / " + fmt(decode) + " ms",

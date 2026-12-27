@@ -1,6 +1,7 @@
 use axum::serve::ListenerExt;
 mod clipboard;
 mod device;
+mod display;
 mod media;
 mod turn;
 mod upload;
@@ -499,6 +500,9 @@ async fn main() -> anyhow::Result<()> {
         .layer(middleware::from_fn_with_state(state.clone(), guard))
         .with_state(state);
     let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).await?;
+    // Login may precede the virtual display becoming available. A second
+    // check before capture also covers older installed panel launchers.
+    display::prepare().await;
     eprintln!("Listening on loopback port {port}");
     axum::serve(
         listener.tap_io(|s| {

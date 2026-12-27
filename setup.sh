@@ -379,8 +379,11 @@ build_and_deploy() {
   log "Building Remote Screen"
   cd "$ROOT"
   ./build.sh
+  swiftc -O realtime/service/DisplayMode.swift realtime/service/DisplayTool.swift -o target/display-mode
   RS_MAC_PASSWORD="$MAC_PASSWORD" "$ROOT/realtime/service/build-app.sh"
   mkdir -p "$SUPPORT/bin"
+  install -m 700 "$ROOT/target/display-mode" "$SUPPORT/display-mode.new"
+  mv -f "$SUPPORT/display-mode.new" "$SUPPORT/display-mode"
   # Replace by rename so a running panel binary is not overwritten in place.
   cp "$ROOT/target/release/remote-screen" "$SUPPORT/bin/remote-screen.new"
   cp "$ROOT/target/capture" "$SUPPORT/capture.new"
@@ -392,7 +395,7 @@ build_and_deploy() {
   mv -f "$SUPPORT/receiver.new" "$SUPPORT/receiver"
   mv -f "$SUPPORT/speaker.new" "$SUPPORT/speaker"
   chmod 700 "$SUPPORT/bin/remote-screen" "$SUPPORT/capture" "$SUPPORT/receiver" "$SUPPORT/speaker" "$SUPPORT/watchdog.sh"
-  RS_MAC_PASSWORD="$MAC_PASSWORD" "$ROOT/realtime/service/sign.sh" "$SUPPORT/bin/remote-screen" "$SUPPORT/capture" "$SUPPORT/receiver" "$SUPPORT/speaker" "$APP"
+  RS_MAC_PASSWORD="$MAC_PASSWORD" "$ROOT/realtime/service/sign.sh" "$SUPPORT/bin/remote-screen" "$SUPPORT/display-mode" "$SUPPORT/capture" "$SUPPORT/receiver" "$SUPPORT/speaker" "$APP"
 }
 
 write_auth() {

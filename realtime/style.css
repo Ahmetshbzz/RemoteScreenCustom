@@ -1166,6 +1166,17 @@ div.micError button:last-child {
 }
 #pictureMode:hover { background: var(--soft); }
 .pictureError { display: block; color: var(--error); font-size: 12px; margin-bottom: 8px; }
+/* Replace the decorative monitor on phones. The image keeps its full area. */
+.connected:not(.desktop) header:has(#pictureQuick) > svg { display: none; }
+#pictureQuick { order: -1; flex-shrink: 0; min-width: 40px; padding: 0; }
+#pictureQuick[aria-pressed="true"] { color: var(--accent); background: var(--soft); }
+.desktop #pictureQuick { display: none !important; }
+@media (max-width: 359px) {
+  .connected header:has(#pictureQuick) { gap: 1px; padding-inline: 4px; }
+  .connected header:has(#pictureQuick) > button { padding-inline: 4px; }
+  .connected header:has(#pictureQuick) .rate,
+  .connected header:has(#pictureQuick) .separator { display: none; }
+}
 
 /* The stream includes the host cursor. Keep the local one in margins, on
    overlays and while the host is not presenting a live frame. */

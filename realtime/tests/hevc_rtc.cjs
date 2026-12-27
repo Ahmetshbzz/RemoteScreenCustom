@@ -95,6 +95,11 @@ let ws;
     assert.equal(seen.width,reject?1280:low&&!detail?1200:2048);
     assert.equal(seen.height,reject?800:low&&!detail?750:1280);
     console.log("PASS actual Chrome codec and decode",JSON.stringify(seen));
+    if(process.env.RS_TEST_DISPLAY_RESTORE==="1"){
+      await waitFor(()=>evaluate(`document.querySelector("#numbers").textContent.includes("Mac ekranı 2048×1280")`),5000);
+      assert.equal(await evaluate(`document.querySelector("#numbers").textContent.includes("H.265 sınırı 1200×750")`),detail);
+      console.log("PASS verified source pixels and profile fallback diagnostics");
+    }
     if(detail) {
       const pixels=await evaluate(`(()=>{
         document.querySelector("#pixelZoom").click();

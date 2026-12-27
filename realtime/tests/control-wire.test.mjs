@@ -1,6 +1,11 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {decodeControlMessage} from '../controlWire.ts';
+test("source display and HEVC resolution fallback are independent of negotiated video size",()=>{
+  const message={displayPixels:"2048x1280",rtcCodec:"h264",detailFallback:true};
+  assert.deepEqual(decodeControlMessage(JSON.stringify(message)),message);
+  assert.deepEqual(decodeControlMessage('{"displayPixels":"0x1","detailFallback":"true"}'),{});
+});
 test('valid control and RTC messages preserve the existing wire contract',()=>{
  const message={rtcOnly:true,ice:[{urls:['stun:example.test'],username:'',credential:''}],answer:{type:'answer',sdp:'v=0'},fieldTap:1,fieldType:1,fieldRect:[.1,.2,.3,.4,1],fields:[[.2,.3,.4,.5,0]],stats:{hw:1,idle:false,seq:42},pong:23.5};
  const result=decodeControlMessage(JSON.stringify(message));

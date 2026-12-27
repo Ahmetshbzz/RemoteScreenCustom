@@ -51,13 +51,19 @@ Durgun görüntüde otomatik tekrar hedefi 2–4 FPS’dir (sabit 4–10 FPS se�
 | 1024×640 | 60 | 3,5 |
 | 768×480 | 60 | 2 |
 
+## Yeniden başlatma ve görüntü boyutu
+
+`setup.sh` yerel ekran yardımcısını kurar ve panelin LaunchAgent dosyasına varsayılan olarak `RS_DISPLAY_MODE=2048x1280` yazar. Sunucu başlarken ve her yetkili görüntü bağlantısında Mac’in ekranı kontrol edilir. Böylece giriş sırasında henüz hazır olmayan sanal ekran ilk bağlantıda tekrar denenir. Bu seçenek desteklenen makinelerde 1024×640 çalışma alanını 2048×1280 piksel olarak kullanır. Ekranı elle yönetmek için kurulumda `RS_DISPLAY_MODE=keep` seçilebilir.
+
+**Ölçüm → Teknik ayrıntılar → Mac ekranı** bağlantı kurulurken ölçülen piksel boyutunu gösterir. Üstteki çözünürlük ise tarayıcının o sırada aldığı videoya aittir. Netlik tercihinde daha düşük bir H.265 çözünürlüğünden kaçınmak için H.264 seçilirse nedeni aynı bölümde görünür.
+
 ## Bilgisayardan kullanım
 
 Üst ortadaki ok tam ekran, yakınlaştırma, görüntü, pano, dosya ve ses denetimlerini açar. Görüntü üzerinde yalnızca Mac’in imleci görünür. Menüde ve görüntünün dışındaki boşluklarda yerel imleç görünür. Klavyeyi Mac’e yönlendirmek için görüntüye tıklayın. **Shift + Esc** ile yerel imleci ve klavye odağını geri alın. Tekrar tıklayınca denetim Mac’e geçer.
 
 ## Resim içinde resim
 
-WebRTC görüntüsü açıldıktan sonra Safari’yi arka plana almadan önce **Ölçüm → Resim içinde resim** seçeneğine dokunun. Bilgisayarda aynı seçenek **Performans ve görüntü** altında bulunur. Tarayıcı destek bildirmiyorsa düğme görünmez. Otomatik açılma tarayıcıya bağlıdır.
+WebRTC görüntüsü açıldıktan sonra telefonda sol üstteki küçük pencere simgesine veya **Ölçüm → Resim içinde resim** seçeneğine dokunun. Bilgisayarda aynı seçenek **Performans ve görüntü** altında bulunur. Tarayıcı destek bildirmiyorsa düğme görünmez. Mobil tarayıcı destekliyorsa panel otomatik PiP komutunu dinler. Bu komut yoksa Mac görüntüsüne dokunduktan hemen sonra uygulama değiştirirken, tarayıcı hâlâ dokunmayı geçerli sayıyorsa küçük pencereyi açmayı dener. Safari bu geçişi engelleyebilir.
 
 Panel küçük pencerede aynı canlı videoyu kullanır. Pencereyi arka planda kapatırsanız görüntü aktarımı duraklar. Panele dönünce görüntü yeniden sayfada gösterilir.
 

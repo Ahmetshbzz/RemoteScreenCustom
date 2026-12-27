@@ -142,6 +142,18 @@ while True:
             sock.bind(("127.0.0.1",0)); port=sock.getsockname()[1]
         env={**os.environ,"RS_TEST_PORT":str(port)}
         server_env={"PATH":os.environ["PATH"],"HOME":str(base),"RS_PORT":str(port),"RS_AUTH_FILE":str(auth)}
+        if os.environ.get("RS_TEST_DISPLAY_RESTORE")=="1":
+            # Simulate a virtual display that is still at 1x on login.
+            # The test never reconfigures the host display.
+            server_env["RS_DISPLAY_MODE"]="2048x1280"
+            helper(base/"display-mode", """
+from pathlib import Path
+import sys
+assert sys.argv[1:]==["2048x1280"]
+state=Path(__file__).with_name("mode-checks")
+with state.open("a") as log: log.write("x")
+print("1280x800" if state.read_text()=="x" else "2048x1280")
+""")
         if os.environ.get("RS_TEST_ONLY") in ("warm_resume.cjs","mobile_idle.cjs","rtc-long.cjs","picture.cjs"):
             server_env["RS_RTC_ONLY"]="1"
         (base/"Desktop").mkdir()
@@ -178,6 +190,9 @@ while True:
                         (base/"latency-mode").unlink(missing_ok=True)
                         (base/"long-mode").unlink(missing_ok=True)
                     subprocess.run(["node",str(ROOT/"realtime/tests"/name)],input=password+"\n",text=True,check=True,env=env,timeout=260 if name=="rtc-long.cjs" else 85)
+                    if os.environ.get("RS_TEST_DISPLAY_RESTORE")=="1":
+                        assert (base/"mode-checks").read_text()=="xx"
+                        print("PASS login and connection both checked the display before capture")
                     if os.environ.get("RS_TEST_FILE_UPLOAD") == "1":
                         assert (base/"Desktop"/sample.name).read_bytes() == sample.read_bytes()
                         assert (base/"Desktop"/"Ekran görüntüsü (2).png").read_bytes() == sample.read_bytes()

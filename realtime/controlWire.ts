@@ -6,6 +6,7 @@ import { validFieldRect } from "./fieldKeyboard.ts";
 import type { FieldRect } from "./fieldKeyboard.ts";
 export interface CaptureStats {capture?:number;encode?:number;drops?:number;seq?:number;time?:number;hw?:boolean;hevc?:boolean;idle?:boolean;}
 export interface ControlMessage {
+  displayPixels?:string; detailFallback?:boolean;
   error?:string; permissionPending?:boolean; inputRejected?:boolean; dictation?:boolean; known?:boolean; initial?:boolean;
   clipboard?:number; available?:boolean; fields?:FieldRect[]; fieldProbe?:number; fieldTap?:number; fieldType?:number; fieldRect?:FieldRect;
   idleFps?:number; ice?:RTCIceServer[]; rtcOnly?:boolean; idleFpsSupported?:boolean; fieldProbeSupported?:boolean; inputFenceSupported?:boolean; inputBarrierAck?:number;
@@ -39,6 +40,9 @@ export function decodeControlMessage(data:unknown):ControlMessage|null {
   let value:unknown;try{value=JSON.parse(data);}catch{return null;}
   if(!isRecord(value))return null;
   const result:ControlMessage={};
+  if(typeof value.displayPixels==="string" && /^[1-9]\d{0,4}x[1-9]\d{0,4}$/.test(value.displayPixels))
+    result.displayPixels=value.displayPixels;
+  if(typeof value.detailFallback==="boolean")result.detailFallback=value.detailFallback;
   for(const key of ["error","rtcCodec"] as const){const v=value[key];if(typeof v==="string")result[key]=v;}
   for(const key of ["permissionPending","inputRejected","dictation","known","initial","available","idleFpsSupported","fieldProbeSupported","inputFenceSupported","latencyTraceSupported","rtcOnly","fallback"] as const){const v=value[key];if(typeof v==="boolean")result[key]=v;}
   for(const key of ["clipboard","fieldProbe","fieldTap","fieldType","idleFps","rtcHevcLevel","pong"] as const){const v=value[key];if(finite(v))result[key]=v;}

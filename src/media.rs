@@ -405,6 +405,9 @@ async fn rtc(
 ) -> Result<()> {
     let remote: RTCSessionDescription = serde_json::from_value(offer)?;
     let codec = select_rtc_codec(&remote, prefer_hevc && cfg!(target_os = "macos"), prefer_detail);
+    let detail_fallback = cfg!(target_os = "macos") && prefer_detail && prefer_hevc
+        && codec == RtcVideoCodec::Avc
+        && matches!(select_rtc_codec(&remote, true, false), RtcVideoCodec::Hevc { .. });
     eprintln!("[rtc] preferred_hevc={prefer_hevc} selected={} offered_hevc_profile_level_maxrecv_tier_srst={:?}", codec.name(), hevc_offer_summary(&remote));
     let mut engine = MediaEngine::default();
     let parameters = codec.parameters();
@@ -491,7 +494,7 @@ async fn rtc(
         let _ = timeout(Duration::from_secs(5), gathered.recv()).await;
         pc.local_description().await.context("Missing local answer")?
     };
-    tx.send(json!({"answer":description,"rtcCodec":codec.name(),"rtcHevcLevel":match codec { RtcVideoCodec::Hevc {level,..}=>Some(level), _=>None }}))
+    tx.send(json!({"answer":description,"rtcCodec":codec.name(),"detailFallback":detail_fallback,"rtcHevcLevel":match codec { RtcVideoCodec::Hevc {level,..}=>Some(level), _=>None }}))
         .await?;
     let mut c = Continuity::default();
     let mut clock = RtpClock {
@@ -695,8 +698,14 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
     let mut server_ice = ice.to_vec();
     let key = turn::key_path();
     let rtc_only = turn::rtc_only(key.is_some());
-    if let Some(path) = &key {
-        match turn::cached(s, path).await {
+    let (display_pixels, relay) = tokio::join!(display::prepare(), async {
+        match &key {
+            Some(path) => turn::cached(s, path).await,
+            None => None,
+        }
+    });
+    if key.is_some() {
+        match relay {
             Some(relay) => {
                 browser_ice.push(relay.clone());
                 let udp = turn::udp_only(relay);
@@ -733,7 +742,7 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
     let mut websocket_only = false;
     let mut hevc_requested = false;
     let mut rtc_hevc_active = false;
-    send(&mut ws, json!({"ice":browser_ice,"rtcOnly":rtc_only,"idleFpsSupported":cfg!(target_os = "macos"),"fieldProbeSupported":cfg!(target_os = "macos"),"inputFenceSupported":true,"latencyTraceSupported":cfg!(target_os = "macos")})).await?;
+    send(&mut ws, json!({"ice":browser_ice,"displayPixels":display_pixels,"rtcOnly":rtc_only,"idleFpsSupported":cfg!(target_os = "macos"),"fieldProbeSupported":cfg!(target_os = "macos"),"inputFenceSupported":true,"latencyTraceSupported":cfg!(target_os = "macos")})).await?;
     let mut window = Instant::now();
     let mut count = 0;
     let mut last_level = Instant::now() - Duration::from_secs(5);
