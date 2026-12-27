@@ -4,8 +4,8 @@ import CoreVideo
 // surface "complete". Sample the NV12 image before declaring motion. Only
 // a coarse, in-memory comparison is retained; no pixels or signatures logged.
 final class FrameMotion {
-  private var reference = [UInt8]()
-  private var samples = [UInt8]()
+  // One packed YUV sample per grid cell. Keep only the last accepted grid.
+  private var reference = [UInt32]()
   private var width = 0, height = 0
   private let stride = 8
 
@@ -41,41 +41,55 @@ final class FrameMotion {
     let cols = (w + stride - 1) / stride
     let rows = (h + stride - 1) / stride
     let count = cols * rows
-    let first = width != w || height != h || reference.count != count * 3
-    if samples.count != count * 3 { samples = [UInt8](repeating: 0, count: count * 3) }
+    let first = width != w || height != h || reference.count != count
+    if reference.count != count { reference = [UInt32](repeating: 0, count: count) }
     let yPtr = yPlane.assumingMemoryBound(to: UInt8.self)
     let uvPtr = uvPlane.assumingMemoryBound(to: UInt8.self)
-    var altered = 0
-    var index = 0
-    // Compare both luminance and chroma so equal-luma colour changes count.
-    // Cumulative changes are compared with the last meaningful reference.
-    for row in 0..<rows {
-      let y = min(h - 1, row * stride + stride / 2)
-      let yLine = yPtr + y * yPitch
-      let uvLine = uvPtr + (y / 2) * uvPitch
-      for col in 0..<cols {
-        let x = min(w - 1, col * stride + stride / 2)
-        let uv = (x / 2) * 2
-        let luminance = yLine[x], u = uvLine[uv], v = uvLine[uv + 1]
-        samples[index] = luminance
-        samples[index + 1] = u
-        samples[index + 2] = v
-        if !first && (
-          abs(Int(luminance) - Int(reference[index])) >= 12
-          || abs(Int(u) - Int(reference[index + 1])) >= 12
-          || abs(Int(v) - Int(reference[index + 2])) >= 12
-        ) { altered += 1 }
-        index += 3
+    let limit = max(6, (count + 499) / 500)
+    let step = stride
+    let meaningful = reference.withUnsafeMutableBufferPointer { grid -> Bool in
+      // Identical samples need one equality check and no writes. On motion
+      // stop comparing at the threshold and refresh the entire reference.
+      // Never refresh just the changed cells: subthreshold deltas accumulate.
+      if !first {
+        var altered = 0
+        compare: for row in 0..<rows {
+          let y = min(h - 1, row * step + step / 2)
+          let yLine = yPtr + y * yPitch
+          let uvLine = uvPtr + (y / 2) * uvPitch
+          for col in 0..<cols {
+            let x = min(w - 1, col * step + step / 2)
+            let uv = (x / 2) * 2
+            let l = yLine[x], u = uvLine[uv], v = uvLine[uv + 1]
+            let prior = grid[row * cols + col]
+            if prior == Self.pack(l, u, v) { continue }
+            if abs(Int(l) - Int(prior & 255)) >= 12
+              || abs(Int(u) - Int((prior >> 8) & 255)) >= 12
+              || abs(Int(v) - Int(prior >> 16)) >= 12 {
+              altered += 1
+              if altered >= limit { break compare }
+            }
+          }
+        }
+        if altered < limit { return false }
       }
+      for row in 0..<rows {
+        let y = min(h - 1, row * step + step / 2)
+        let yLine = yPtr + y * yPitch
+        let uvLine = uvPtr + (y / 2) * uvPitch
+        for col in 0..<cols {
+          let x = min(w - 1, col * step + step / 2)
+          let uv = (x / 2) * 2
+          grid[row * cols + col] = Self.pack(yLine[x], uvLine[uv], uvLine[uv + 1])
+        }
+      }
+      return true
     }
-    // Small isolated changes (clock, caret, noise) are still sent by the
-    // idle full-frame heartbeat. Input makes even those changes immediate.
-    let meaningful = first || altered >= max(6, (count + 499) / 500)
-    if meaningful {
-      swap(&reference, &samples)
-      width = w
-      height = h
-    }
+    if meaningful { width = w; height = h }
     return meaningful
+  }
+
+  private static func pack(_ l: UInt8, _ u: UInt8, _ v: UInt8) -> UInt32 {
+    UInt32(l) | UInt32(u) << 8 | UInt32(v) << 16
   }
 }

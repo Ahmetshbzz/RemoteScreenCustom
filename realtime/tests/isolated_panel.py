@@ -154,7 +154,7 @@ state=Path(__file__).with_name("mode-checks")
 with state.open("a") as log: log.write("x")
 print("1280x800" if state.read_text()=="x" else "2048x1280")
 """)
-        if os.environ.get("RS_TEST_ONLY") in ("warm_resume.cjs","mobile_idle.cjs","rtc-long.cjs","picture.cjs"):
+        if os.environ.get("RS_TEST_ONLY") in ("warm_resume.cjs","mobile_idle.cjs","rtc-long.cjs","picture.cjs","rtc_recovery.cjs"):
             server_env["RS_RTC_ONLY"]="1"
         (base/"Desktop").mkdir()
         if os.environ.get("RS_TEST_FILE_UPLOAD") == "1":
@@ -171,13 +171,13 @@ print("1280x800" if state.read_text()=="x" else "2048x1280")
                         break
                     except OSError: time.sleep(.1)
                 else: raise RuntimeError("isolated server did not start")
-                scenarios=[("picture.cjs","webkit"),("picture.cjs","chromium"),("mobile_idle.cjs","webkit"),("mobile_idle.cjs","chromium"),("warm_resume.cjs","chromium"),("warm_resume.cjs","webkit"),("precision.cjs","webkit"),("precision.cjs","chromium"),("file_upload.cjs","chromium"),("clipboard_migration.cjs","webkit"),("field_keyboard.cjs","webkit"),("field_keyboard.cjs","chromium"),("transport.cjs","chromium"),("input_route.cjs","chromium"),("desktop.cjs","webkit"),("desktop.cjs","chromium"),("microphone.cjs","webkit"),("speaker.cjs","chromium"),("speaker.cjs","webkit"),
+                scenarios=[("rtc_recovery.cjs","webkit"),("rtc_recovery.cjs","chromium"),("picture.cjs","webkit"),("picture.cjs","chromium"),("mobile_idle.cjs","webkit"),("mobile_idle.cjs","chromium"),("warm_resume.cjs","chromium"),("warm_resume.cjs","webkit"),("precision.cjs","webkit"),("precision.cjs","chromium"),("file_upload.cjs","chromium"),("clipboard_migration.cjs","webkit"),("field_keyboard.cjs","webkit"),("field_keyboard.cjs","chromium"),("transport.cjs","chromium"),("input_route.cjs","chromium"),("desktop.cjs","webkit"),("desktop.cjs","chromium"),("microphone.cjs","webkit"),("speaker.cjs","chromium"),("speaker.cjs","webkit"),
                     ("network.cjs","chromium"),("network.cjs","webkit"),
                     ("latency.cjs","chromium"),("rtc-long.cjs","chromium"),("hevc_rtc.cjs","chromium")]
                 only=os.environ.get("RS_TEST_ONLY")
                 for name,engine in scenarios:
                     if only and name!=only:continue
-                    if name in ("picture.cjs","mobile_idle.cjs","hevc_rtc.cjs","field_keyboard.cjs","file_upload.cjs","clipboard_migration.cjs","input_route.cjs") and not only:continue
+                    if name in ("rtc_recovery.cjs","picture.cjs","mobile_idle.cjs","hevc_rtc.cjs","field_keyboard.cjs","file_upload.cjs","clipboard_migration.cjs","input_route.cjs") and not only:continue
                     if name=="rtc-long.cjs" and not only and os.environ.get("RS_TEST_LONG")!="1":continue
                     if os.environ.get("RS_TEST_ENGINE") not in (None,engine):continue
                     env["ENGINE"]=engine

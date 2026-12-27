@@ -354,12 +354,30 @@ import VideoToolbox
     precondition(gate.changed(still))
     precondition(!gate.changed(still))
     precondition(gate.changed(color), "Isoluminant color changes must count")
-    let hd = makeBuffer(48, 1920, 1200)
+    // Padded rows, both chroma bytes and the clamped bottom-right cell.
+    // The 130x82 test grid needs six changed samples. Accept the sixth
+    // even after the first five arrived via separate small updates.
+    let cumulative = makeBuffer(48, 130, 82)
+    precondition(gate.changed(cumulative))
+    for n in 0..<6 {
+      CVPixelBufferLockBaseAddress(cumulative, [])
+      let plane = CVPixelBufferGetBaseAddressOfPlane(cumulative, 1)!.assumingMemoryBound(to: UInt8.self)
+      let line = CVPixelBufferGetBytesPerRowOfPlane(cumulative, 1)
+      let uv = n == 0 ? 128 : 132 - 8*n
+      plane[40 * line + uv + 1] = 140
+      CVPixelBufferUnlockBaseAddress(cumulative, [])
+      precondition(gate.changed(cumulative) == (n == 5))
+    }
+    precondition(!gate.changed(cumulative))
+    precondition(gate.changed(makeBuffer(48)))
+    precondition(!gate.changed(makeBuffer(59)), "Ignore an eleven-step change")
+    precondition(gate.changed(makeBuffer(60)), "Compare against the accepted reference")
+    let hd = makeBuffer(48, 2048, 1280)
     precondition(gate.changed(hd), "Size changes must reset comparison")
     let compareStart = DispatchTime.now().uptimeNanoseconds
     for _ in 0..<120 { precondition(!gate.changed(hd)) }
     let perFrame = Double(DispatchTime.now().uptimeNanoseconds - compareStart) / 120 / 1e6
-    print("Synthetic 1920×1200 comparison average: \(String(format: "%.3f", perFrame)) ms")
+    print("Synthetic 2048×1280 comparison average: \(String(format: "%.3f", perFrame)) ms")
     print("PASS 60 Hz complete callbacks: unchanged image \(completeIdle)/4s; real movement 120/2s; tiny changes \(tinyIdle)/2s; input and resume immediate")
 
     let buffers = [makeBuffer(48), makeBuffer(184)]

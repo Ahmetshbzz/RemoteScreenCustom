@@ -50,6 +50,8 @@ const password=require("node:fs").readFileSync(0,"utf8").trim();
         }
       };
     });
+    if(process.env.RS_TEST_FIXED==="1")
+      await page.addInitScript(()=>localStorage.setItem("rs-stream-quality","3"));
     await page.goto("http://127.0.0.1:"+process.env.RS_TEST_PORT+"/");
     await page.fill("#password",password);
     await page.locator("form").evaluate(el=>el.requestSubmit());
@@ -60,6 +62,7 @@ const password=require("node:fs").readFileSync(0,"utf8").trim();
     const after=await page.evaluate(()=>work);
     const diff=Object.fromEntries(Object.keys(after).map(k=>[k,after[k]-before[k]]));
     console.log(process.env.ENGINE,"12s idle",JSON.stringify(diff));
+    if(process.env.RS_TEST_FIXED==="1")assert.equal(await page.locator("#quality").inputValue(),"3");
     if(process.env.RS_EXPECT_BASELINE)return;
     assert.ok(diff.inputPings>=3 && diff.inputPings<=6,"idle input probes should follow stats cadence");
     assert.ok(diff.draws<=4 && diff.stats<=6 && diff.pings>=10 && diff.frames>=21 && diff.frames<=27);

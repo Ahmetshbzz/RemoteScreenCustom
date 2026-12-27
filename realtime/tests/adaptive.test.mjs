@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { AdaptiveQuality, RelativeDelay, nominalMbps, positiveDelta } from "../adaptive.ts";
+import { AdaptiveQuality, IdlePresentation, RelativeDelay, nominalMbps, positiveDelta } from "../adaptive.ts";
 const good={fresh:true,rtt:65,fps:60,sourceFps:60,idle:false,lossRatio:0,lost:0,drops:0};
 function feed(q,s,n,start=0) {
   const commands=[];
@@ -103,4 +103,51 @@ test("slowly growing RTT cannot be relearned as a stable cellular route",()=>{
   for(let i=1;i<=12;i++)q.observe({...good,rtt:155+i*15},i*1000);
   assert.equal(q.rttFloor,65);
   assert.ok(q.budget<100);
+});
+
+test("after six seconds of loss, quiet reading restores Retina in 12 healthy samples",()=>{
+  for (const sourceFps of [2,4,6,10]) {
+    const q=new AdaptiveQuality();
+    feed(q,{...good,rtt:245,fps:29,lost:6,lossRatio:.07,jitterMs:175},6);
+    assert.equal(q.level,4);
+    assert.equal(q.budget,70);
+    const idle={...good,rtt:145,idle:true,fps:sourceFps,sourceFps,jitterMs:60};
+    const changes=feed(q,idle,12,6000);
+    assert.deepEqual(changes,[{budget:80},{budget:90},{level:5,budget:47}]);
+    assert.ok(nominalMbps[5]*q.budget<=nominalMbps[4]*90);
+    feed(q,idle,24,18000);
+    assert.equal(q.budget,100);
+  }
+});
+test("a stale sample, isolated drop or partially frozen idle video breaks fast recovery",()=>{
+  const idle={...good,idle:true,sourceFps:4,fps:4};
+  for (const bad of [{fresh:false},{fps:1},{lost:1},{drops:1},{sourceFps:0}]) {
+    const q=new AdaptiveQuality();
+    q.level=4;q.budget=90;
+    feed(q,idle,3);
+    q.observe({...idle,...bad},4000);
+    assert.deepEqual(feed(q,idle,3,4000),[]);
+    assert.equal(q.level,4);
+    assert.equal(q.observe(idle,8000)?.level,5);
+  }
+  const q=new AdaptiveQuality();
+  q.level=4;q.budget=90;
+  assert.deepEqual(feed(q,{...idle,lost:1},24),[]);
+});
+
+test("idle frame boundaries average out, sustained deficits and stalls remain visible",()=>{
+  const observed=new IdlePresentation();
+  assert.equal(observed.observe(true,3,4,1),3);
+  assert.equal(observed.observe(true,5,4,1),4);
+  assert.equal(observed.observe(true,3,4,1),4);
+  assert.equal(observed.observe(true,3,4,1),3);
+  assert.equal(observed.observe(true,0,4,1),0);
+  assert.equal(observed.observe(true,3,2,1),3);
+  assert.equal(observed.observe(true,1,2,1),2);
+  assert.equal(observed.observe(false,3,2,1),3);
+  assert.equal(observed.observe(true,1,2,1),1);
+  assert.equal(observed.observe(true,35,60,1),35);
+  assert.equal(observed.observe(true,4,4,1),4);
+  observed.reset();
+  assert.equal(observed.observe(true,3,4,1),3);
 });

@@ -14,7 +14,7 @@ type Previous = {time:number;frames:number;bytes:number;drops:number;total?:numb
 type FieldMessage={fieldType?:number|undefined;fieldTap?:number|undefined;fieldProbe?:number|undefined;fieldRect?:unknown};
 import { desktopKey, desktopMotion } from "./desktop.ts";
 import { AutoKeyboardState, fieldContains, targetForTouch, validFieldRect } from "./fieldKeyboard.ts";
-import { AdaptiveQuality, RelativeDelay, positiveDelta } from "./adaptive.ts";
+import { AdaptiveQuality, IdlePresentation, RelativeDelay, positiveDelta } from "./adaptive.ts";
 import { DecoderPolicy } from "./decoderPolicy.ts";
 import { RtcRetryPolicy } from "./rtcPolicy.ts";
 import { InputRouteFence, InputEcho, selectedIcePair, icePath } from "./inputRoute.ts";
@@ -431,6 +431,7 @@ export function bindSurface() {
       armed = false,
       submitted = new Map<number,number>();
     const adaptive = new AdaptiveQuality();
+    const idlePresentation = new IdlePresentation();
     const relativeDelay = new RelativeDelay();
     const decoderPolicy = new DecoderPolicy();
     let wsHardwarePreference:boolean|undefined;
@@ -459,9 +460,12 @@ export function bindSurface() {
       evidenceGeneration++;
       lastPresentation=performance.now();
       adaptive.resetEvidence();
+      idlePresentation.reset();
       relativeDelay.reset();
       queueLag=lastArrival=lastWsIdle=jitterMs=mediaRTT=decoderInfo=trackId=pairId=inboundRtcCodec=undefined;
       mediaIcePath=dcIcePath=undefined;
+      quietReports=0;
+      lastInboundAt=undefined;
       previous={time:performance.now(),frames,bytes,drops};
     }
     requestSharp = () => {
@@ -1109,23 +1113,25 @@ export function bindSurface() {
     // A suspended WebKit peer can leave a stats request unresolved. Allow
     // a fresh sample after the deadline and discard late results.
     let samplingSince:number|undefined, pendingStats=0;
-    let lastStatsAt=-Infinity;
+    let lastStatsAt=-Infinity, quietReports=0, lastInboundAt:number|undefined;
     // Keep the control heartbeat independent from costly ICE/decoder reports.
-    // Only coast after healthy samples at full quality, never during recovery.
+    // Manual resolution has no adaptive decisions. It can also coast after
+    // three quiet reports, while the control heartbeat stays at 1 Hz.
     function coast(now:number) {
       return navigator.maxTouchPoints>0 && $("metrics").hidden && !video &&
         stats?.idle===true && now-lastReply<2000 && now-lastInputAttempt>2000 &&
-        now-lastPresentation<600 && adaptive.good>=3 && adaptive.budget===100 &&
-        adaptive.level===5 && now-lastStatsAt<2700 && !probe && !armed;
+        now-lastPresentation<600 && quietReports>=3 && adaptive.budget===100 &&
+        (quality.value!=="auto" || (adaptive.level===5 && adaptive.good>=3)) &&
+        now-lastStatsAt<2700 && !probe && !armed;
     }
     async function sample() {
       let total:number|undefined, count:number|undefined, lost:number|undefined, received:number|undefined, emitted:number|undefined, jitterTotal:number|undefined;
+      let receivedReport=false;
       if (pc && !video && !wsOnly && pendingStats<2) {
         const peer=pc,generation=evidenceGeneration,started=performance.now();
         // Permit one replacement if WebKit abandons the first promise.
         // Bound retained report continuations even if both never settle.
         pendingStats++;
-        lastStatsAt=started;
         let report:RTCStatsReport;
         try { report=await peer.getStats(); }
         finally { pendingStats--; }
@@ -1140,6 +1146,11 @@ export function bindSurface() {
         selected=selectedIcePair(report,inbound?.transportId);
         if (inbound) {
           if (trackId!==undefined && trackId!==inbound.id) resetEvidence();
+          // WebKit may return a cached report while the control pong advances.
+          // Never treat frozen loss counters as fresh recovery evidence.
+          receivedReport=!finite(inbound.timestamp) || lastInboundAt===undefined || inbound.timestamp>lastInboundAt;
+          lastInboundAt=inbound.timestamp;
+          if (receivedReport) lastStatsAt=started;
           trackId=inbound.id;
           const mime = inbound.codecId===undefined?undefined:report.get(inbound.codecId)?.mimeType?.toLowerCase();
           if (mime === "video/h265") inboundRtcCodec = "h265";
@@ -1163,7 +1174,11 @@ export function bindSurface() {
           decode=jitterMs=decoderInfo=undefined;
         }
         if (selected) {
-          if (pairId!==undefined && pairId!==selected.id) adaptive.resetEvidence();
+          if (pairId!==undefined && pairId!==selected.id) {
+            adaptive.resetEvidence();
+            idlePresentation.reset();
+            quietReports=0;
+          }
           pairId=selected.id;
           mediaRTT=finite(selected.currentRoundTripTime)?selected.currentRoundTripTime*1000:undefined;
           mediaIcePath=icePath(report.get(selected.localCandidateId),report.get(selected.remoteCandidateId));
@@ -1184,10 +1199,16 @@ export function bindSurface() {
       const queueMs=video && time-(lastArrival??NaN)<2000
         ? Math.max(queueLag??0,lastWsIdle===false&&submitted.size>=4?time-(submitted.values().next().value??NaN):0)
         :undefined;
-      const fresh=seconds>=.25 && seconds<=4 && sourceElapsed>0 && Number.isFinite(captureFPS);
+      const fresh=seconds>=.25 && seconds<=4 && sourceElapsed>0 && sourceElapsed<=4500 &&
+        finite(captureFPS) && captureFPS>0 && (video!=null || receivedReport);
+      const cleanIdle=fresh && stats?.idle===true && (dropDelta??0)===0 && (lostDelta??0)===0;
+      const deliveryFPS=idlePresentation.observe(cleanIdle,fps,captureFPS,seconds);
+      quietReports=cleanIdle && finite(captureFPS) && deliveryFPS>=captureFPS*.8
+        ? Math.min(3,quietReports+1) : 0;
+      if (!fresh) adaptive.breakStreak();
       if (stats && frames && !document.hidden && fresh) {
         if ($("quality").value==="auto") {
-          applyQuality(adaptive.observe({fresh,zoomed:zoomScale>1,rtt:video?rtt:(mediaRTT??inputEcho.value(time)),fps,
+          applyQuality(adaptive.observe({fresh,zoomed:zoomScale>1,rtt:video?rtt:(mediaRTT??inputEcho.value(time)),fps:deliveryFPS,
             sourceFps:captureFPS,idle:stats.idle,queueMs,jitterMs,lost:lostDelta,
             lossRatio,drops:dropDelta},time));
         }
@@ -1288,11 +1309,21 @@ export function bindSurface() {
       }
       const started=performance.now();
       updateIdleRate(started);
-      if (samplingSince !== undefined && started-samplingSince < 3000) return;
+      if (samplingSince !== undefined) {
+        if (started-samplingSince < 3000) return;
+        adaptive.breakStreak();
+        idlePresentation.reset();
+        quietReports=0;
+      }
       if (resting) return;
       samplingSince=started;
       sample().catch(()=>{
-        if (!closed && samplingSince===started) feedback("Ölçüm alınamadı");
+        if (!closed && samplingSince===started) {
+          adaptive.breakStreak();
+          idlePresentation.reset();
+          quietReports=0;
+          feedback("Ölçüm alınamadı");
+        }
       }).finally(()=>{
         if (samplingSince===started) samplingSince=undefined;
       });

@@ -24,6 +24,27 @@ export class RelativeDelay {
     return Math.max(0,offset-this.floor);
   }
 }
+// On a 2–10 fps desktop the capture and presentation clocks can count a
+// frame on opposite sides of the measurement boundary (e.g. 3,5 vs 4,4).
+// Pair two adjacent quiet intervals. Never average over a stall, actual
+// loss, a stale counter, a rate transition or a moving scene.
+export class IdlePresentation {
+  private previous?: {fps:number; source:number; seconds:number} | undefined;
+  reset() { this.previous=undefined; }
+  observe(quiet:boolean, fps:number, source:number|undefined, seconds:number) {
+    if (!quiet || !finite(fps) || !finite(source) || source<1 || source>12 ||
+        !finite(seconds) || seconds<=0 || fps<source*.45 || Math.abs(fps-source)*seconds>1.5) {
+      this.reset();
+      return fps;
+    }
+    const prev=this.previous;
+    this.previous={fps,source,seconds};
+    if (!prev || Math.abs(prev.source-source)>1.25) return fps;
+    const received=prev.fps*prev.seconds+fps*seconds;
+    const produced=prev.source*prev.seconds+source*seconds;
+    return source*received/produced;
+  }
+}
 export class AdaptiveQuality {
   budget=100;
   level=5;
@@ -34,7 +55,13 @@ export class AdaptiveQuality {
   plateau: number | undefined=undefined;
   rising=false;
   stableHigh=0;
-  resetEvidence() { this.rising=false;this.bad=this.good=this.stableHigh=0; this.rttFloor=this.plateau=undefined; }
+  reading=0;
+  breakStreak() {
+    this.rising=false;
+    this.bad=this.good=this.reading=this.stableHigh=0;
+    this.plateau=undefined;
+  }
+  resetEvidence() { this.breakStreak(); this.rttFloor=undefined; }
   manual(level: number,now: number) {
     this.level=clamp(level,0,5);this.budget=100;
     this.resetEvidence();this.holdUntil=now+3000;
@@ -42,7 +69,7 @@ export class AdaptiveQuality {
   }
   changeBudget(value: number,now: number) {
     this.budget=clamp(value,45,100);
-    this.good=0;
+    this.good=this.reading=0;
     // Let bitrate changes take effect before another decision.
     this.holdUntil=now+1000;
     return {budget:this.budget};
@@ -55,12 +82,15 @@ export class AdaptiveQuality {
     // the configured bitrate. Actual measured traffic remains content-dependent.
     const desired=clamp(Math.floor(oldRate/(nominalMbps[this.level] ?? 2)*100),45,100);
     this.budget=this.level<previous?Math.min(70,desired):desired;
-    this.bad=this.good=0;
+    this.bad=this.good=this.reading=0;
     this.holdUntil=now+4000;
     return {level:this.level,budget:this.budget};
   }
   observe(s: QualitySample,now: number) {
-    if (!s.fresh || !finite(now)) return null;
+    if (!s.fresh || !finite(now)) {
+      this.breakStreak();
+      return null;
+    }
     const rtt=finite(s.rtt) && s.rtt>=0?s.rtt:undefined;
     if(rtt!==undefined && (this.rttFloor===undefined || rtt<this.rttFloor))this.rttFloor=rtt;
     let delayGrowth=rtt!==undefined && this.rttFloor!==undefined &&
@@ -106,13 +136,30 @@ export class AdaptiveQuality {
     const congested=Boolean(delayGrowth||queue||jitter||fallingBehind||lossy||drops);
     this.bad=congested?Math.min(30,this.bad+1):0;
     // Neither a paused stream nor a stale packet constitutes recovery proof.
-    const healthyPresentation=finite(s.fps)&&s.fps>0&&
-      (s.idle===true || (finite(s.sourceFps)&&s.sourceFps>0&&s.fps>=Math.max(1,s.sourceFps*.65)));
-    this.good=!congested&&healthyPresentation?Math.min(30,this.good+1):0;
+    const healthyPresentation=finite(s.fps)&&finite(s.sourceFps)&&s.sourceFps>0 &&
+      s.fps>=Math.max(1,s.sourceFps*.65);
+    // Sparse idle packets do not establish spare capacity after any loss.
+    const idleLoss=s.idle===true && ((s.lost??0)>0 || (s.drops??0)>0);
+    this.good=!congested&&healthyPresentation&&!idleLoss?Math.min(30,this.good+1):0;
+    // A quiet receiver can recover detail sooner than a moving desktop.
+    // Require consecutive, loss-free reading samples on both ends. A lone
+    // idle flag after a burst, a stale report or a skipped frame breaks it.
+    const reading=clean && this.good>0 && s.idle===true && finite(s.sourceFps) &&
+      s.sourceFps>=1 && s.sourceFps<=12;
+    this.reading=reading?Math.min(30,this.reading+1):0;
     if(now<this.holdUntil)return null;
     if(this.bad>=2&&this.budget>45)return this.changeBudget(this.budget-15,now);
     if(this.bad>=5&&this.level>0)return this.changeLevel(this.level-1,now);
     // While reading, spend recovered bandwidth on resolution first.
+    if(this.reading>=4) {
+      // Pay for the next resolution out of the current bitrate. Never
+      // exceed the previous target even with the encoder's 45% minimum.
+      const current=(nominalMbps[this.level]??0)*this.budget;
+      const next=(nominalMbps[this.level+1]??Infinity)*45;
+      if(this.level<5 && this.budget>=86 && current>=next)
+        return this.changeLevel(this.level+1,now);
+      if(this.budget<100)return this.changeBudget(this.budget+10,now);
+    }
     if(s.zoomed && this.good>=3 && this.level<5 && this.budget>=86)
       return this.changeLevel(this.level+1,now);
     const recovery=s.idle===true && !s.zoomed ? 8 : 3;
