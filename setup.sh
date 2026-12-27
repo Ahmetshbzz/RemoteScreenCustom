@@ -1,16 +1,19 @@
 #!/bin/bash
 # One-shot installer for a fresh Grok Build macOS cloud machine.
-# Sets the login password, installs the apps used on this Mac, builds Remote
+# Installs the apps used on this Mac, builds Remote
 # Screen, and starts the panel, tunnel, and watchdog.
 set -euo pipefail
 
-ROOT=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
+ROOT=$(CDPATH= cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 USER_NAME=$(id -un)
-HOME_DIR=$(eval echo "~$USER_NAME")
+HOME_DIR="$HOME"
 SUPPORT="$HOME_DIR/Library/Application Support/RemoteScreenCustom"
 APP="$HOME_DIR/Applications/Remote Screen.app"
 AGENTS="$HOME_DIR/Library/LaunchAgents"
 MAC_PASSWORD="${RS_MAC_PASSWORD:-}"
+PANEL_PASSWORD="${RS_PANEL_PASSWORD-}"
+# Keep installation credentials out of downloaded installers and app environments.
+unset RS_MAC_PASSWORD RS_PANEL_PASSWORD
 PANEL_PORT=8791
 DISPLAY_MODE="${RS_DISPLAY_MODE:-2048x1280}"
 case "$DISPLAY_MODE" in 2048x1280|1920x1200|keep) ;; *) echo "RS_DISPLAY_MODE must be 2048x1280, 1920x1200 or keep." >&2; exit 1 ;; esac
@@ -19,19 +22,35 @@ PUBLIC_HOST="${RS_PUBLIC_HOST:-screen.example.com}"
 UID_NUM=$(id -u)
 
 export PATH="/opt/homebrew/bin:/opt/homebrew/sbin:$HOME_DIR/.opencode/bin:$HOME_DIR/.local/bin:$HOME_DIR/.cargo/bin:$PATH"
-export RS_MAC_PASSWORD="$MAC_PASSWORD"
 export RS_SIGN_IDENTITY="$SIGN_IDENTITY"
 
 log() { printf '\n==> %s\n' "$*"; }
 need() { command -v "$1" >/dev/null 2>&1; }
 
-if [ "$(uname -s)" != "Darwin" ]; then
-  echo "This installer is for macOS." >&2
-  exit 1
-fi
+check_session() {
+  if [ "$(uname -s)" != Darwin ] || [ "$UID_NUM" = 0 ] || ! launchctl print "gui/$UID_NUM" >/dev/null 2>&1; then
+    echo "Run ./setup.sh as the signed-in macOS desktop user, without sudo." >&2
+    return 1
+  fi
+  mkdir -p "$SUPPORT" "$HOME_DIR/Applications" "$AGENTS"
+  chmod 700 "$SUPPORT"
+}
 
-mkdir -p "$SUPPORT" "$HOME_DIR/Applications" "$AGENTS"
-chmod 700 "$SUPPORT"
+# Keep errexit inside each installer, including installers that call exit.
+# A conditional invocation would disable errexit throughout the function.
+warnings=()
+optional_install() {
+  local title="$1" status
+  shift
+  set +e
+  ( set -e; "$@" )
+  status=$?
+  set -e
+  if [ "$status" -ne 0 ]; then
+    warnings+=("$title")
+    echo "Optional installation failed ($title). Continuing with Remote Screen." >&2
+  fi
+}
 
 first_login_preferences() {
   # Existing machines keep their language, keyboard and Dock settings.
@@ -69,6 +88,7 @@ PYTURN
 }
 
 set_login_password() {
+  if [ -z "$MAC_PASSWORD" ]; then return 0; fi
   log "Setting the Mac login password"
   if dscl /Local/Default -authonly "$USER_NAME" "$MAC_PASSWORD" >/dev/null 2>&1; then
     echo "Login password already matches."
@@ -80,16 +100,19 @@ set_login_password() {
 }
 
 unlock_keychain() {
+  if [ -z "$MAC_PASSWORD" ]; then return 0; fi
   security unlock-keychain -p "$MAC_PASSWORD" "$HOME_DIR/Library/Keychains/login.keychain-db" >/dev/null 2>&1 || true
 }
 
 ensure_xcode() {
   log "Checking Xcode command line tools"
-  if ! need swiftc || ! need xcodebuild; then
-    echo "Xcode or the Swift compiler is missing. Install Xcode, then run this script again." >&2
-    exit 1
+  if ! swiftc --version >/dev/null 2>&1 && xcode-select -p >/dev/null 2>&1; then
+    sudo xcodebuild -license accept >/dev/null 2>&1 || true
   fi
-  sudo xcodebuild -license accept >/dev/null 2>&1 || true
+  if ! swiftc --version >/dev/null 2>&1 || ! xcrun --show-sdk-path >/dev/null 2>&1; then
+    echo "The macOS SDK or Swift compiler is unavailable. Install Xcode and run setup again." >&2
+    return 1
+  fi
 }
 
 ensure_homebrew() {
@@ -126,7 +149,7 @@ brew_install() {
 
 ensure_toolchain() {
   log "Installing build tools and tunnel"
-  if need cargo && need rustc; then
+  if cargo --version >/dev/null 2>&1 && rustc --version >/dev/null 2>&1; then
     echo "Rust already installed: $(rustc --version)"
   elif need rustup; then
     rustup toolchain install stable
@@ -144,7 +167,11 @@ ensure_toolchain() {
   else
     brew_install formula cloudflared
   fi
-  if ! need cargo || ! need rustc; then
+  if ! python3 -c 'import hashlib, secrets, tempfile, sys; sys.exit(sys.version_info < (3, 8))' >/dev/null 2>&1; then
+    brew_install formula python
+    python3 -c 'import hashlib, secrets, tempfile, sys; sys.exit(sys.version_info < (3, 8))'
+  fi
+  if ! cargo --version >/dev/null 2>&1 || ! rustc --version >/dev/null 2>&1; then
     echo "Rust is still missing after install." >&2
     exit 1
   fi
@@ -160,14 +187,14 @@ ensure_toolchain() {
 
 install_blackhole() {
   log "Installing BlackHole 2ch"
-  if system_profiler SPAudioDataType 2>/dev/null | grep -q "BlackHole 2ch"; then
+  if system_profiler SPAudioDataType 2>/dev/null | grep -F "BlackHole 2ch" >/dev/null; then
     echo "BlackHole 2ch already available"
   else
     brew_install cask blackhole-2ch
     sudo killall coreaudiod >/dev/null 2>&1 || true
     sleep 2
   fi
-  if ! system_profiler SPAudioDataType 2>/dev/null | grep -q "BlackHole 2ch"; then
+  if ! system_profiler SPAudioDataType 2>/dev/null | grep -F "BlackHole 2ch" >/dev/null; then
     echo "BlackHole 2ch did not appear. A reboot may be required, then run this script again." >&2
     exit 1
   fi
@@ -177,7 +204,7 @@ install_blackhole() {
 
 install_chatgpt() {
   log "Installing ChatGPT, Codex, and Skydive"
-  brew_install cask chatgpt
+  if [ ! -d /Applications/ChatGPT.app ]; then brew_install cask chatgpt; fi
   if [ ! -d /Applications/ChatGPT.app ]; then
     echo "ChatGPT.app was not installed." >&2
     exit 1
@@ -366,8 +393,10 @@ ensure_signing_identity() {
   chmod 600 "$sign_dir/key.pem" "$sign_dir/cert.pem" "$sign_dir/identity.p12"
   security import "$sign_dir/identity.p12" -k "$HOME_DIR/Library/Keychains/login.keychain-db" \
     -P "$p12_pass" -T /usr/bin/codesign -T /usr/bin/security >/dev/null
-  security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$MAC_PASSWORD" \
-    "$HOME_DIR/Library/Keychains/login.keychain-db" >/dev/null 2>&1 || true
+  if [ -n "$MAC_PASSWORD" ]; then
+    security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$MAC_PASSWORD" \
+      "$HOME_DIR/Library/Keychains/login.keychain-db" >/dev/null 2>&1 || true
+  fi
   # System trust can stall on a GUI certificate dialog; keep setup moving.
   perl -e 'alarm 20; exec @ARGV' sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain "$sign_dir/cert.pem" >/dev/null 2>&1 || true
   if ! security find-identity -v -p codesigning 2>/dev/null | grep -F "$SIGN_IDENTITY" >/dev/null; then
@@ -379,6 +408,10 @@ build_and_deploy() {
   log "Building Remote Screen"
   cd "$ROOT"
   ./build.sh
+  deploy_binaries
+}
+
+deploy_binaries() {
   swiftc -O realtime/service/DisplayMode.swift realtime/service/DisplayTool.swift -o target/display-mode
   RS_MAC_PASSWORD="$MAC_PASSWORD" "$ROOT/realtime/service/build-app.sh"
   mkdir -p "$SUPPORT/bin"
@@ -400,33 +433,47 @@ build_and_deploy() {
 
 write_auth() {
   log "Preparing the panel password"
-  local secret="$SUPPORT/auth.secret"
-  local printed="$SUPPORT/panel-password"
-  local password="${RS_PANEL_PASSWORD:-808080}"
-  if [ -z "$password" ]; then
-    echo "Panel password must not be empty." >&2
-    exit 1
-  fi
-  rm -f "$secret" "$SUPPORT/auth.secret.device.secret"
-  python3 - "$password" "$secret" <<'PY'
-import hashlib, os, sys
-password, path = sys.argv[1], sys.argv[2]
+  PANEL_PASSWORD="$PANEL_PASSWORD" python3 - "$SUPPORT" <<'PY'
+import hashlib, hmac, os, pathlib, secrets, sys, tempfile
+base = pathlib.Path(sys.argv[1])
+auth = base / "auth.secret"
+password = os.environ["PANEL_PASSWORD"].encode()
+if len(password) > 256 or b"\n" in password or b"\r" in password:
+    sys.exit("Invalid RS_PANEL_PASSWORD (maximum 256 bytes, one line).")
+if auth.is_symlink():
+    sys.exit("Refusing to follow auth.secret symlink")
+if auth.exists():
+    old = auth.read_bytes()
+    if not password:
+        if len(old) != 64:
+            sys.exit("Invalid auth.secret. Set RS_PANEL_PASSWORD to replace it.")
+        auth.chmod(0o600)
+        print("Existing panel password preserved.")
+        sys.exit(0)
+    if len(old) == 64 and hmac.compare_digest(old[32:], hashlib.pbkdf2_hmac("sha256", password, old[:32], 300000)):
+        auth.chmod(0o600)
+        sys.exit(0)
+if not password:
+    password = secrets.token_urlsafe(18).encode()
 salt = os.urandom(32)
-digest = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, 300000, 32)
-fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-os.write(fd, salt + digest)
-os.close(fd)
+digest = hashlib.pbkdf2_hmac("sha256", password, salt, 300000)
+def save(path, data):
+    with tempfile.NamedTemporaryFile(dir=base, delete=False) as tmp:
+        tmp.write(data)
+    os.replace(tmp.name, path)
+save(base / "panel-password", password + b"\n")
+save(auth, salt + digest)
+(base / "auth.secret.device.secret").unlink(missing_ok=True)
 PY
-  umask 077
-  printf '%s\n' "$password" > "$printed"
-  chmod 600 "$printed"
-  echo "Panel password saved to $printed"
 }
 
 write_plist() {
   local dest="$1"
-  cat > "$dest"
-  chmod 600 "$dest"
+  local tmp
+  tmp=$(mktemp "$dest.XXXXXX")
+  cat > "$tmp"
+  plutil -lint "$tmp" >/dev/null
+  mv -f "$tmp" "$dest"
 }
 
 named_tunnel_ready() {
@@ -486,7 +533,6 @@ install_agents() {
 	<key>ProgramArguments</key>
 	<array>
 		<string>$APP/Contents/MacOS/Panel</string>
-		<string>$SUPPORT/bin/remote-screen</string>
 	</array>
 	<key>RunAtLoad</key>
 	<true/>
@@ -593,18 +639,20 @@ load_agent() {
   local label="$1"
   local plist="$AGENTS/$label.plist"
   launchctl bootout "gui/$UID_NUM/$label" >/dev/null 2>&1 || true
+  if [ "$label" = local.remotescreencustom.tunnel ] && ! named_tunnel_ready; then
+    : > "$SUPPORT/tunnel.log"
+  fi
+  launchctl enable "gui/$UID_NUM/$label"
+  # RunAtLoad starts the job. A second kickstart would kill a starting tunnel.
   launchctl bootstrap "gui/$UID_NUM" "$plist"
-  launchctl enable "gui/$UID_NUM/$label" >/dev/null 2>&1 || true
-  launchctl kickstart -k "gui/$UID_NUM/$label" >/dev/null 2>&1 || true
 }
 
 wait_for_quick_tunnel() {
   log "Starting a temporary Cloudflare tunnel"
-  : > "$SUPPORT/tunnel.log"
   load_agent local.remotescreencustom.tunnel
   local i=0 url=""
   while [ "$i" -lt 40 ]; do
-    url=$(grep -Eo 'https://[a-zA-Z0-9.-]+\.trycloudflare\.com' "$SUPPORT/tunnel.log" | tail -n 1 || true)
+    url=$("$SUPPORT/watchdog.sh" --quick-url)
     if [ -n "$url" ]; then
       printf '%s\n' "$url" > "$SUPPORT/public-url"
       printf '%s\n' "$url" > "$SUPPORT/origin"
@@ -629,6 +677,7 @@ prepare_origin() {
 
 start_services() {
   log "Starting panel, tunnel, and watchdog"
+  launchctl bootout "gui/$UID_NUM/local.remotescreencustom.watchdog" >/dev/null 2>&1 || true
   if ! named_tunnel_ready; then
     wait_for_quick_tunnel
     install_agents
@@ -651,9 +700,7 @@ tcc_allowed() {
 
 grant_permissions() {
   log "Granting Accessibility and Screen Recording"
-  chmod +x "$ROOT/realtime/service/grant-privacy.sh"
-  # Launch once so macOS records the apps in the privacy lists.
-  open -a "$APP" >/dev/null 2>&1 || true
+  # The panel is already running as a LaunchAgent. Do not open another copy.
   open -a ChatGPT >/dev/null 2>&1 || true
   if [ -d "$HOME_DIR/.codex/computer-use/Codex Computer Use.app" ]; then
     open "$HOME_DIR/.codex/computer-use/Codex Computer Use.app" >/dev/null 2>&1 || true
@@ -664,63 +711,77 @@ grant_permissions() {
     open /Applications/ChatGPT.app/Contents/Resources/Skydive.app >/dev/null 2>&1 || true
   fi
   sleep 2
-  RS_MAC_PASSWORD="$MAC_PASSWORD" "$ROOT/realtime/service/grant-privacy.sh" \
+  "$ROOT/realtime/service/grant-privacy.sh" \
     "Remote Screen" "ChatGPT" "Codex" "Codex Computer Use" "Skydive" || true
   sleep 1
   launchctl kickstart -k "gui/$UID_NUM/local.remotescreencustom.panel" >/dev/null 2>&1 || true
   sleep 2
 }
 
-health_check() {
-  log "Checking the panel"
-  local i=0 local_code="" public_code="" public_url=""
-  while [ "$i" -lt 20 ]; do
-    local_code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 "http://127.0.0.1:$PANEL_PORT/" || true)
-    case "$local_code" in
-      200|401|403) break ;;
-    esac
+wait_for_panel() {
+  local url="$1" version="$2" retries="$3" page
+  shift 3
+  while [ "$retries" -gt 0 ]; do
+    if page=$(curl -fsS --max-time 4 "$@" "$url/" 2>/dev/null) &&
+        [[ "$page" == *"/app.js?v=$version"* ]]; then
+      return 0
+    fi
+    retries=$((retries - 1))
     sleep 1
-    i=$((i + 1))
   done
-  public_url=$(tr -d '[:space:]' < "$SUPPORT/public-url")
-  public_code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$public_url" || true)
-  echo
-  echo "Mac login password: $MAC_PASSWORD"
-  if [ -f "$SUPPORT/panel-password" ]; then
-    echo "Panel password: $(cat "$SUPPORT/panel-password")"
-  else
-    echo "Panel password: unchanged (already stored on this Mac)"
+  return 1
+}
+
+health_check() {
+  log "Checking the installed panel locally and through the tunnel"
+  local public_url version
+  public_url=$(cat "$SUPPORT/public-url")
+  version=$(shasum -a 256 "$ROOT/target/panel.js" | awk '{print $1}')
+  if ! wait_for_panel "http://127.0.0.1:$PANEL_PORT" "$version" 20 -H "Host: ${public_url#https://}" --noproxy '*'; then
+    echo "Installed panel unavailable. Check $SUPPORT/panel.log" >&2
+    return 1
   fi
-  echo "Local panel: HTTP $local_code"
-  echo "Public panel: $public_url  HTTP $public_code"
+  echo "Local panel verified."
+  if [ -f "$SUPPORT/panel-password" ]; then
+    echo "Panel password file: $SUPPORT/panel-password"
+  fi
   if tcc_allowed kTCCServiceScreenCapture local.remotescreencustom.panel && tcc_allowed kTCCServiceAccessibility local.remotescreencustom.panel; then
     echo "Remote Screen permissions: granted"
   else
-    echo "Remote Screen permissions: open System Settings and allow Screen Recording and Accessibility if the stream does not start."
+    echo "Check Screen Recording and Accessibility for Remote Screen in System Settings."
   fi
-  echo "ChatGPT, OpenCode and Antigravity CLI are installed. Sign in interactively on a new machine."
-  case "$local_code" in
-    200|401|403) ;;
-    *) echo "The panel did not start." >&2; exit 1 ;;
-  esac
+  if ! wait_for_panel "$public_url" "$version" 12; then
+    echo "Cannot verify the installed panel at $public_url. Check $SUPPORT/tunnel.log and DNS." >&2
+    return 1
+  fi
+  echo "Public panel verified: $public_url"
 }
 
-ensure_xcode
-first_login_preferences
-set_login_password
-ensure_homebrew
-install_desktop_utilities
-ensure_toolchain
-prepare_turn
-install_blackhole
-install_chatgpt
-install_opencode
-install_antigravity_cli
-ensure_signing_identity
-build_and_deploy
-write_auth
-prepare_origin
-install_agents
-start_services
-grant_permissions
-health_check
+main() {
+  check_session
+  ensure_xcode
+  first_login_preferences
+  set_login_password
+  ensure_homebrew
+  ensure_toolchain
+  prepare_turn
+  optional_install "Local code signing" ensure_signing_identity
+  build_and_deploy
+  write_auth
+  prepare_origin
+  install_agents
+  start_services
+  optional_install "ChatGPT" install_chatgpt
+  grant_permissions
+  health_check
+  optional_install "BlackHole 2ch" install_blackhole
+  optional_install "Desktop utilities" install_desktop_utilities
+  optional_install "Antigravity CLI" install_antigravity_cli
+  optional_install "OpenCode" install_opencode
+  if [ "${#warnings[@]}" -gt 0 ]; then
+    printf 'Optional setup incomplete: %s\n' "${warnings[@]}" >&2
+  fi
+  echo "Remote Screen ready: $(cat "$SUPPORT/public-url")"
+}
+
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then main; fi

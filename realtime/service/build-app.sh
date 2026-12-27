@@ -15,4 +15,4 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 </dict></plist>
 PLIST
 swiftc -O Panel.swift DisplayMode.swift -o "$APP/Contents/MacOS/Panel"
-"$(dirname "$0")/sign.sh" "$APP"
+./sign.sh "$APP"

@@ -5,6 +5,17 @@ set -eu
 umask 077
 UID_NUM=$(id -u)
 DIR="$HOME/Library/Application Support/RemoteScreenCustom"
+# Only accept the URL in cloudflared's boxed startup banner, never request logs.
+quick_url() {
+  [ -f "$DIR/tunnel.log" ] || return 0
+  tail -n 300 "$DIR/tunnel.log" | awk '
+    / INF +\| +https:\/\/[a-z0-9-]+\.trycloudflare\.com +\| *$/ {
+      if ($2 == "INF" && $3 == "|" && NF == 5) latest=$4
+    }
+    END { if (latest) print latest }'
+}
+if [ "${1:-}" = --quick-url ]; then quick_url; exit 0; fi
+
 LOG="$DIR/watchdog.log"
 STATE="$DIR/watchdog.state"
 note() { printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$LOG"; }
@@ -35,6 +46,33 @@ if [ -f "$PLIST" ] && command -v plutil >/dev/null 2>&1; then
   parsed_port=$(plutil -extract EnvironmentVariables.RS_PORT raw "$PLIST" 2>/dev/null || true)
   if printf '%s' "$parsed_port" | grep -Eq '^[1-9][0-9]{3,4}$'; then PANEL_PORT="$parsed_port"; fi
 fi
+# A quick tunnel gets a new hostname on each launch. The server checks the
+# exact Host and Origin, so changing public-url alone would leave it at 403.
+sync_quick_origin() {
+  tunnel_plist="$HOME/Library/LaunchAgents/local.remotescreencustom.tunnel.plist"
+  [ -f "$tunnel_plist" ] && [ -f "$PLIST" ] || return 0
+  [ "$(plutil -extract ProgramArguments.3 raw "$tunnel_plist" 2>/dev/null || true)" = --url ] || return 0
+  latest=$(quick_url)
+  [ -n "$latest" ] || return 0
+  previous=$(cat "$DIR/public-url" 2>/dev/null || true)
+  [ "$latest" != "$previous" ] || return 0
+  job="gui/$UID_NUM/local.remotescreencustom.panel"
+  temp=$(mktemp "$PLIST.XXXXXX")
+  cp "$PLIST" "$temp"
+  plutil -replace EnvironmentVariables.RS_ORIGIN -string "$latest" "$temp"
+  mv -f "$temp" "$PLIST"
+  launchctl bootout "$job" >/dev/null 2>&1 || true
+  # If bootstrap fails, leave public-url untouched so the next tick retries.
+  launchctl bootstrap "gui/$UID_NUM" "$PLIST"
+  for file in origin public-url; do
+    printf '%s\n' "$latest" > "$DIR/$file.tmp"
+    mv -f "$DIR/$file.tmp" "$DIR/$file"
+  done
+  note "Temporary tunnel changed, reloaded the panel origin"
+  panel_fail=0; tunnel_fail=0; save
+  exit 0
+}
+sync_quick_origin
 local_code=$(probe 3 "http://127.0.0.1:${PANEL_PORT}/")
 if ! healthy "$local_code"; then
   [ "$panel_fail" -ge 3 ] || panel_fail=$((panel_fail + 1))

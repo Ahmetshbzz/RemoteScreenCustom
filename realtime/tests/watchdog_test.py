@@ -2,6 +2,8 @@
 """Exercise the actual watchdog without network, launchd, or the real HOME."""
 import os
 import pathlib
+import plistlib
+import sys
 import subprocess
 import tempfile
 import unittest
@@ -66,6 +68,36 @@ class WatchdogTest(unittest.TestCase):
         self.assertTrue(calls[0].startswith("kickstart gui/"))
         self.assertIn(".tunnel", calls[0])
         self.assertEqual(self.tick(public="401", running="no"), calls)
+
+    @unittest.skipUnless(sys.platform == "darwin", "uses macOS plutil")
+    def test_only_quick_tunnel_tracks_the_new_banner(self):
+        agents = pathlib.Path(self.env["HOME"]) / "Library/LaunchAgents"
+        agents.mkdir()
+        panel = agents / "local.remotescreencustom.panel.plist"
+        tunnel = agents / "local.remotescreencustom.tunnel.plist"
+        settings = {"RS_PORT": "8791", "RS_DISPLAY_MODE": "2048x1280", "RS_ORIGIN": "https://example.invalid"}
+        panel.write_bytes(plistlib.dumps({"EnvironmentVariables": settings}))
+        args = ["cloudflared", "tunnel", "--no-autoupdate", "--config"]
+        tunnel.write_bytes(plistlib.dumps({"ProgramArguments": args}))
+        log = self.support / "tunnel.log"
+        banner = "2026-01-01T00:00:00Z INF |  https://new-one.trycloudflare.com   |\n"
+        log.write_text(banner)
+        self.assertEqual(self.tick(), [])  # Named tunnels ignore even a valid banner.
+        args[-1] = "--url"
+        tunnel.write_bytes(plistlib.dumps({"ProgramArguments": args}))
+        noise = "2026-01-01T00:00:01Z ERR request https://bogus.trycloudflare.com\n"
+        log.write_text(noise)
+        self.assertEqual(self.tick(), [])
+        log.write_text(banner.replace("new-one", "previous") + banner + noise)
+        calls = self.tick()
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(calls[0].startswith("bootout gui/"))
+        self.assertTrue(calls[1].startswith("bootstrap gui/"))
+        settings["RS_ORIGIN"] = "https://new-one.trycloudflare.com"
+        self.assertEqual(plistlib.loads(panel.read_bytes())["EnvironmentVariables"], settings)
+        for name in ("origin", "public-url"):
+            self.assertEqual((self.support / name).read_text().strip(), settings["RS_ORIGIN"])
+        self.assertEqual(self.tick(), calls)
 
     def test_corrupt_state_not_executed(self):
         (self.support / "watchdog.state").write_text("bogus 999 0 0\n")

@@ -57,6 +57,19 @@ Durgun görüntüde otomatik tekrar hedefi 2–4 FPS’dir (sabit 4–10 FPS se�
 
 **Ölçüm → Teknik ayrıntılar → Mac ekranı** bağlantı kurulurken ölçülen piksel boyutunu gösterir. Üstteki çözünürlük ise tarayıcının o sırada aldığı videoya aittir. Netlik tercihinde daha düşük bir H.265 çözünürlüğünden kaçınmak için H.264 seçilirse nedeni aynı bölümde görünür.
 
+## Kurulum testleri
+
+macOS’ta depo kökünden çalıştırın. Kurulum testleri geçici bir kullanıcı dizini kullanır. Gerçek izinleri, ekran modunu ve çalışan servisleri değiştirmez.
+
+```sh
+bash realtime/tests/setup_defaults.sh
+python3 realtime/tests/watchdog_test.py
+./build.sh
+bash realtime/tests/setup_smoke.sh
+```
+
+Son test derlemeyi geçici dizine kurar, imzaları doğrular ve gerçek sunucuyu yalnızca yerel adreste başlatır. Yeni parolayla giriş yapar ve sunucu yeniden açılınca hatırlanan oturumu denetler. Cloudflare bağlantısı ve macOS izinleri gerçek kurulumda ayrıca kontrol edilmelidir.
+
 ## Bilgisayardan kullanım
 
 Üst ortadaki ok tam ekran, yakınlaştırma, görüntü, pano, dosya ve ses denetimlerini açar. Görüntü üzerinde yalnızca Mac’in imleci görünür. Menüde ve görüntünün dışındaki boşluklarda yerel imleç görünür. Klavyeyi Mac’e yönlendirmek için görüntüye tıklayın. **Shift + Esc** ile yerel imleci ve klavye odağını geri alın. Tekrar tıklayınca denetim Mac’e geçer.

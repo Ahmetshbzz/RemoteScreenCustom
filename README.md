@@ -12,13 +12,20 @@ Sanal bir Mac kullanıyorsanız grafik oturumuna, uygulama kurma yetkisine, ekra
 
 ## Hızlı başlangıç
 
-Sıfır bir Grok Build macOS makinede depo kökünde tek komut yeter:
+Grok Build macOS makinesinde masaüstü oturumunu açın. Depo kökünde kendi kullanıcınızla çalıştırın. Komutun başına `sudo` eklemeyin.
 
 ```sh
 ./setup.sh
 ```
 
-Bu komut Mac giriş şifresini ayarlar, ChatGPT (Codex ve Skydive ile), OpenCode (opencode), Google Antigravity CLI (agy), BlackHole 2ch ve Cloudflare tünelini kurar, paneli derler, LaunchAgent’ları yükler ve Ekran Kaydı ile Erişilebilirlik izinlerini açmayı dener. iTerm2 ve RedButtonQuit de yüklenir. RedButtonQuit son pencere kapanınca uygulamayı kapatır; Remote Screen hariç tutulur. macOS ilk kullanımda RedButtonQuit için Sistem Ayarları → Gizlilik ve Güvenlik → Erişilebilirlik iznini kullanıcının vermesini ister. Antigravity CLI ilk açılışta Google hesabıyla etkileşimli giriş ister; kurulum hesap girişini otomatik yapmaz. Lexa global AGENTS.md yeni OpenCode config klasörüne otomatik kurulur; mevcut özel dosya korunur. Open Design anahtarı, GitHub CLI ile bu private deponun REMOTE_SCREEN_OPENDESIGN_KEY ayarından otomatik alınır; elle API anahtarı girilmez. GitHub hesabının depoya erişimi ve değişkeni okuyabilmesi gerekir. Alternatif olarak OPENDESIGN_API_KEY veya OPENDESIGN_API_KEY_FILE sağlayabilirsiniz. Anahtar Git geçmişine yazılmaz; depo değişkeni erişilebilen bir ayardır, GitHub Actions için secret değildir; depo erişimini dar tutun. Adlandırılmış tünel kimlik bilgileri `~/.cloudflared` içindeyse `screen.example.com` kullanılır, yoksa geçici bir `trycloudflare.com` adresi açılır. Panel parolası her kurulumda, ilk kurulum dahil, `808080` olur ve `~/Library/Application Support/RemoteScreenCustom/panel-password` dosyasına yazılır.
+Kurulum paneli derler, Cloudflare tünelini ve kullanıcı oturumunda çalışan servisleri başlatır. Yerel adresin ve tünelin yeni derlenen panel sürümünü sunduğunu doğrular. macOS yönetici onayı isterse sistem penceresinden onaylayın. **Sistem Ayarları → Gizlilik ve Güvenlik** bölümünde Remote Screen için Ekran Kaydı ve Erişilebilirlik izinlerini kontrol edin. İzin değişikliğinde macOS uygulamayı yeniden açmanızı isteyebilir.
+
+- **Panel parolası** ilk kurulumda rastgele üretilir ve yalnızca kullanıcının okuyabildiği `~/Library/Application Support/RemoteScreenCustom/panel-password` dosyasına kaydedilir. Güncelleme mevcut parolayı ve hatırlanan cihaz kaydını korur. Yeni bir parola için kurulum ortamında `RS_PANEL_PASSWORD` belirleyin. Parola veya tünel adresi değişirse yeniden giriş gerekir.
+- **Mac giriş parolası** varsayılan olarak korunur. Kurulumun bunu değiştirmesini yalnızca açıkça istediğinizde `RS_MAC_PASSWORD` tanımlayın.
+- **Panel adresi** `~/Library/Application Support/RemoteScreenCustom/public-url` dosyasındadır. Adlandırılmış tünel kimlik bilgileri `~/.cloudflared` içindeyse varsayılan adres `screen.example.com` olur. Diğer durumda geçici bir `trycloudflare.com` adresi kullanılır. Tünel yeniden başlatılınca adres değişebilir. Gözetim servisi yeni adresi algılar ve paneli bu adresle yeniden başlatır.
+- **Ek uygulamalar** arasında ChatGPT, OpenCode, Google Antigravity CLI, BlackHole 2ch, iTerm2 ve RedButtonQuit bulunur. Ek kurulumlardan biri başarısız olursa panel çalışmaya devam eder. BlackHole olmadan sanal ses aktarımı kullanılamayabilir. RedButtonQuit son pencere kapanınca uygulamayı kapatır. Remote Screen hariç tutulur. RedButtonQuit için Erişilebilirlik iznini kullanıcı verir.
+
+Antigravity CLI ilk açılışta Google hesabıyla giriş ister. OpenCode için Lexa global AGENTS.md dosyası kurulur, mevcut özel dosya korunur. Open Design anahtarı GitHub CLI ile özel depodaki `REMOTE_SCREEN_OPENDESIGN_KEY` değişkeninden alınır. GitHub hesabı bu değeri okuyabilmelidir. Depo değişkeni erişimi olan kişilerce okunabildiğinden depo erişimini sınırlayın. Alternatif olarak `OPENDESIGN_API_KEY` veya `OPENDESIGN_API_KEY_FILE` sağlayabilirsiniz.
 
 İlk kurulumda Xcode kontrolünden sonra oturumdaki kullanıcının dil listesinde Türkçe ilk sıraya alınır, Türkçe Q seçilir ve Dock otomatik gizleme kapatılır. Diğer diller ve klavyeler korunur. Dil değişikliğinin tamamlanması için oturumu kapatıp yeniden açın. Sonraki kurulumlar bu üç tercihi değiştirmez.
 
