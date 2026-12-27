@@ -83,7 +83,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
   }
   private let mailbox = LatestFrameMailbox<DeliveredFrame>()
   private var skippedStale = false
-  let slots = DispatchSemaphore(value: 2)
+  private let slots = EncoderSlots()
   var session: VTCompressionSession?
   var stream: SCStream!
   var force = true, hardware = false
@@ -321,11 +321,20 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
     skippedStale = false
     submit(frame, newSample: true)
   }
+  // A completion can beat the safety timer by a full frame. Read the
+  // current generation on the capture queue, never retain an old surface.
+  private func encoderReady() {
+    guard !cadence.suspended, let latest, !mailbox.hasPending else { return }
+    let pending = cadence.pendingGeneration == latest.generation
+    guard pending || force else { return }
+    submit(latest, newSample: pending)
+    scheduleRepeat()
+  }
   private func submit(_ frame: CapturedFrame, newSample: Bool) {
     guard !cadence.suspended, let image = frame.sample.imageBuffer, let session else { return }
     let start = now()
     guard cadence.canEncode(at: start, minimumInterval: encodeInterval) else { return }
-    guard slots.wait(timeout: .now()) == .success else {
+    guard slots.acquire() else {
       drops += 1
       return
     }
@@ -345,7 +354,11 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
       presentationTimeStamp: CMClockGetTime(CMClockGetHostTimeClock()),
       duration: .invalid, frameProperties: options, infoFlagsOut: nil
     ) { [weak self, slots, hardware, drops] code, _, encoded in
-      defer { slots.signal() }
+      defer {
+        if slots.release() {
+          self?.queue.async { [weak self] in self?.encoderReady() }
+        }
+      }
       #if CAPTURE_LATENCY_TRACE
       let callbackAt = now()
       #endif
@@ -376,7 +389,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
       }
       #endif
     } else {
-      slots.signal()
+      slots.release()
       drops += 1
       force = true
     }

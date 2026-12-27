@@ -165,3 +165,20 @@ test("ICE and DC offsets do not masquerade as a growing video queue",()=>{
   q.observe({...good,rttSource:"DC",lost:12,lossRatio:.1},13000);
   assert.deepEqual(q.observe({...good,rttSource:"ICE",lost:10,lossRatio:.1},14000),{budget:85});
 });
+
+test("fixed resolution adapts only bitrate across loss, stale reports, idle and zoom",()=>{
+  for(const level of [0,1,3,4,5]){
+    const q=new AdaptiveQuality();
+    assert.deepEqual(q.selectResolution(level,0),{level,budget:100});
+    const loss={...good,lost:10,lossRatio:.1};
+    assert.deepEqual(feed(q,loss,12),[85,70,55,45].map(budget=>({budget})));
+    assert.deepEqual(feed(q,{...good,fresh:false},12,12000),[]);
+    assert.deepEqual(feed(q,{...good,idle:true,sourceFps:6,fps:6},28,24000),
+      [55,65,75,85,95,100].map(budget=>({budget})));
+    assert.deepEqual(feed(q,{...good,zoomed:true},10,52000),[]);
+    assert.equal(q.sharp(63000),null);
+    assert.equal(q.level,level);
+    q.selectResolution("auto",64000);
+    assert.ok(feed(q,loss,12,64000).some(c=>c.level===4));
+  }
+});

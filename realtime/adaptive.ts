@@ -1,5 +1,5 @@
 import type { RttSource } from "./inputRoute.ts";
-// Otomatik kalite: gecikmenin kendisi değil, artışı, kayıp ve biriken
+// Uyarlanabilir bit hızı ve otomatik çözünürlük: gecikmenin kendisi değil, artışı, kayıp ve biriken
 // görüntüler tıkanıklığı gösterir. Durağan 4 Hz akış düşük sunum FPS'i
 // yüzünden cezalandırılmaz. Tüm kararlar yeni ölçümlere dayanır.
 const finite = (n: unknown): n is number => typeof n === "number" && Number.isFinite(n);
@@ -64,8 +64,13 @@ export class AdaptiveQuality {
     this.plateau=undefined;
   }
   resetEvidence() { this.breakStreak(); this.rttFloor=undefined; }
-  manual(level: number,now: number) {
-    this.level=clamp(level,0,5);this.budget=100;
+  private canResize=true;
+  selectResolution(level: number | "auto",now: number) {
+    // The resolution selector locks dimensions only. A congested fixed
+    // stream can still adjust VideoToolbox in place without a new IDR.
+    this.canResize=level==="auto";
+    this.level=level==="auto"?5:clamp(level,0,5);
+    this.budget=100;
     this.resetEvidence();this.holdUntil=now+3000;
     return {level:this.level,budget:this.budget};
   }
@@ -159,26 +164,26 @@ export class AdaptiveQuality {
     this.reading=reading?Math.min(30,this.reading+1):0;
     if(now<this.holdUntil)return null;
     if(this.bad>=2&&this.budget>45)return this.changeBudget(this.budget-15,now);
-    if(this.bad>=5&&this.level>0)return this.changeLevel(this.level-1,now);
+    if(this.canResize&&this.bad>=5&&this.level>0)return this.changeLevel(this.level-1,now);
     // While reading, spend recovered bandwidth on resolution first.
     if(this.reading>=4) {
       // Pay for the next resolution out of the current bitrate. Never
       // exceed the previous target even with the encoder's 45% minimum.
       const current=(nominalMbps[this.level]??0)*this.budget;
       const next=(nominalMbps[this.level+1]??Infinity)*45;
-      if(this.level<5 && this.budget>=86 && current>=next)
+      if(this.canResize && this.level<5 && this.budget>=86 && current>=next)
         return this.changeLevel(this.level+1,now);
       if(this.budget<100)return this.changeBudget(this.budget+10,now);
     }
-    if(s.zoomed && this.good>=3 && this.level<5 && this.budget>=86)
+    if(this.canResize && s.zoomed && this.good>=3 && this.level<5 && this.budget>=86)
       return this.changeLevel(this.level+1,now);
     const recovery=s.idle===true && !s.zoomed ? 8 : 3;
     if(this.good>=recovery&&this.budget<100)return this.changeBudget(this.budget+10,now);
-    if(this.good>=(s.idle===true?12:6)&&this.level<5)return this.changeLevel(this.level+1,now);
+    if(this.canResize&&this.good>=(s.idle===true?12:6)&&this.level<5)return this.changeLevel(this.level+1,now);
     return null;
   }
   sharp(now: number) {
-    if (!this.bad && this.good>=3 && this.budget>=86 && this.level<5 && now>=this.holdUntil) return this.changeLevel(this.level+1,now);
+    if (this.canResize && !this.bad && this.good>=3 && this.budget>=86 && this.level<5 && now>=this.holdUntil) return this.changeLevel(this.level+1,now);
     return null;
   }
 }

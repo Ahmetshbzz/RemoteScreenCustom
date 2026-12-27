@@ -156,12 +156,12 @@ import VideoToolbox
     // İlk dokunuşun ardından eski heartbeat, yeni kareyi dolu kodlayıcıya
     // denk getirebilir. Başka compositor çağrısı olmadan bekleyen kareyi dene.
     var backlog = FrameCadence()
-    let slots = DispatchSemaphore(value: 2)
+    let slots = EncoderSlots()
     func attempt(_ t: Double, generation: UInt64?, interval: Double = 0,
       accepted: Bool = true) -> Bool {
       guard backlog.canEncode(at: t, minimumInterval: interval),
-        slots.wait(timeout: .now()) == .success else { return false }
-      defer { slots.signal() }
+        slots.acquire() else { return false }
+      defer { slots.release() }
       guard accepted else { return false }
       backlog.submitted(at: t, generation: generation)
       return true
@@ -174,8 +174,8 @@ import VideoToolbox
     precondition(attempt(1.0, generation: nil), "Duplicate heartbeat before actual change")
     precondition(backlog.shouldSubmitSample(at: 1.001, meaningful: true, force: false))
     let first = backlog.latestGeneration
-    precondition(slots.wait(timeout: .now()) == .success)
-    precondition(slots.wait(timeout: .now()) == .success)
+    precondition(slots.acquire())
+    precondition(slots.acquire())
     precondition(!attempt(1.001, generation: first))
     precondition(backlog.pendingGeneration == first)
     precondition(backlog.shouldRepeat(at: 1.0167, force: false), "Busy slot must not hide first input frame for 250ms")
@@ -184,7 +184,9 @@ import VideoToolbox
     precondition(backlog.shouldSubmitSample(at: 1.017, meaningful: false, force: false))
     let newest = backlog.latestGeneration
     precondition(newest != first && backlog.pendingGeneration == newest)
-    slots.signal(); slots.signal()
+    precondition(!slots.acquire())
+    precondition(slots.release(), "First free slot must wake the capture queue")
+    precondition(!slots.release(), "Only one retry per blockage")
     precondition(attempt(1.018, generation: first))
     precondition(backlog.pendingGeneration == newest)
     precondition(!attempt(1.034, generation: newest, accepted: false))
@@ -242,6 +244,29 @@ import VideoToolbox
     precondition(!periodic.shouldRepeat(at: 10.02, force: false))
     precondition(periodic.shouldSubmitSample(at: 10.021, meaningful: false, force: false))
     print("PASS periodic changes: \(packets) frames/10s")
+
+    for fps in [2, 4, 6, 8, 10] {
+      var scroll = FrameCadence()
+      scroll.setIdleFPS(fps)
+      for i in 0...6 {
+        let t = Double(i) * 0.020
+        precondition(scroll.shouldSubmitSample(at: t, meaningful: true, force: false))
+        scroll.submitted(at: t, generation: scroll.latestGeneration)
+        precondition(!scroll.shouldRepeat(at: t + 0.074, force: false))
+        precondition(scroll.shouldRepeat(at: t + 0.076, force: false) == (i >= 2))
+      }
+      let t = 0.120 + 0.075
+      precondition(scroll.nextRepeat(at: 0.12, force: false) == t)
+      var hidden = scroll
+      hidden.suspend()
+      precondition(hidden.nextRepeat(at: t, force: false) == nil)
+      hidden.resume(at: t)
+      hidden.submitted(at: t, generation: nil)
+      precondition(!hidden.shouldRepeat(at: t + 0.08, force: false))
+      scroll.submitted(at: t, generation: nil)
+      precondition(scroll.nextRepeat(at: t, force: false) == t + 1.0 / Double(fps))
+    }
+    print("PASS one early inter frame after motion, then normal idle cadence at every rate")
 
     var cadence = FrameCadence()
     var scheduled: [(Double, Bool)] = []

@@ -4,11 +4,13 @@ const {webkit,chromium}=require("playwright");
 const assert=require("node:assert/strict");
 const password=require("node:fs").readFileSync(0,"utf8").trim();
 (async()=>{
+  const fixed=process.env.RS_TEST_FIXED==="1";
   const engine=process.env.ENGINE==="webkit"?webkit:chromium;
   const browser=await engine.launch({executablePath:engine===webkit?process.env.WEBKIT_PATH:process.env.CHROMIUM_PATH});
   try {
     const page=await browser.newPage({viewport:{width:390,height:844},hasTouch:true,isMobile:true});
-    await page.addInitScript(()=>{
+    await page.addInitScript(fixed=>{
+      if(fixed)localStorage.setItem("rs-stream-quality","5");
       localStorage.setItem("rs-stream-codec","h264");
       localStorage.setItem("rs-stream-idleFps","4");
       localStorage.setItem("rs-audio-speaker","off");
@@ -40,11 +42,11 @@ const password=require("node:fs").readFileSync(0,"utf8").trim();
           return super.send(data);
         }
       };
-    });
+    },fixed);
     await page.goto("http://127.0.0.1:"+process.env.RS_TEST_PORT+"/");
     await page.fill("#password",password);
     await page.locator("form").evaluate(el=>el.requestSubmit());
-    await page.waitForFunction(()=>testLink.commands.some(c=>c.level===4));
+    await page.waitForFunction(fixed=>testLink.commands.some(c=>fixed?c.budget===45:c.level===4),fixed);
     const start=await page.evaluate(()=>{
       testLink.loss=false;
       testLink.frozen=true;
@@ -53,10 +55,13 @@ const password=require("node:fs").readFileSync(0,"utf8").trim();
     await page.waitForFunction(t=>testLink.ticks>=t+6,start.ticks);
     assert.deepEqual(await page.evaluate(()=>testLink.commands),start.commands);
     const thaw=await page.evaluate(()=>{testLink.frozen=false;return testLink.ticks;});
-    await page.waitForFunction(()=>testLink.commands.some(c=>c.level===5));
+    await page.waitForFunction(fixed=>testLink.commands.some(c=>fixed?c.budget===100:c.level===5),fixed,{timeout:48000});
     const result=await page.evaluate(()=>testLink);
     const recovery=result.commands.slice(start.commands.length);
-    assert.deepEqual(recovery.map(c=>c.budget??("level:"+c.level)),[80,90,47,"level:5"]);
+    if(fixed){
+      assert.deepEqual(result.commands.map(c=>c.budget),[85,70,55,45,55,65,75,85,95,100]);
+      assert.ok(result.commands.every(c=>c.level===undefined));
+    }else assert.deepEqual(recovery.map(c=>c.budget??("level:"+c.level)),[80,90,47,"level:5"]);
     assert.ok(recovery[0].tick>=thaw+4);
     assert.equal(result.controls,1);
     console.log("PASS",process.env.ENGINE,"cached reports held quality, recovery without reconnect",recovery);

@@ -827,11 +827,8 @@ export function bindSurface() {
     const qualityChanged = () => {
       clearTimeout(qualityTimer);
       qualityTimer = setTimeout(() => {
-        if (quality.value === "auto") {
-          applyQuality(adaptive.manual(5, performance.now()));
-        } else {
-          applyQuality(adaptive.manual(Number(quality.value),performance.now()));
-        }
+        const level=quality.value==="auto" ? "auto" : Number(quality.value);
+        applyQuality(adaptive.selectResolution(level,performance.now()));
       }, 300);
     };
     quality.onchange=qualityChanged;
@@ -1132,13 +1129,13 @@ export function bindSurface() {
     let samplingSince:number|undefined, pendingStats=0;
     let lastStatsAt=-Infinity, quietReports=0, lastInboundAt:number|undefined;
     // Keep the control heartbeat independent from costly ICE/decoder reports.
-    // Manual resolution has no adaptive decisions. It can also coast after
-    // three quiet reports, while the control heartbeat stays at 1 Hz.
+    // With a fixed resolution there is no upward resize left to probe.
+    // Still sample each second while the bitrate is recovering or at risk.
     function coast(now:number) {
       return navigator.maxTouchPoints>0 && $("metrics").hidden && !video &&
         stats?.idle===true && now-lastReply<2000 && now-lastInputAttempt>2000 &&
         now-lastPresentation<600 && quietReports>=3 && adaptive.budget===100 &&
-        (quality.value!=="auto" || (adaptive.level===5 && adaptive.good>=3)) &&
+        !adaptive.bad && (quality.value!=="auto" || (adaptive.level===5 && adaptive.good>=3)) &&
         now-lastStatsAt<2700 && !probe && !armed;
     }
     async function sample(started:number) {
@@ -1236,11 +1233,9 @@ export function bindSurface() {
         ? Math.min(3,quietReports+1) : 0;
       if (!fresh) adaptive.breakStreak();
       if (stats && frames && !document.hidden && fresh) {
-        if ($("quality").value==="auto") {
-          applyQuality(adaptive.observe({fresh,zoomed:zoomScale>1,rtt:mediaLatency?.ms,rttSource:mediaLatency?.source,fps:deliveryFPS,
-            sourceFps:captureFPS,idle:stats.idle,queueMs,jitterMs,lost:lostDelta,
-            lossRatio,drops:dropDelta},time));
-        }
+        applyQuality(adaptive.observe({fresh,zoomed:zoomScale>1,rtt:mediaLatency?.ms,rttSource:mediaLatency?.source,fps:deliveryFPS,
+          sourceFps:captureFPS,idle:stats.idle,queueMs,jitterMs,lost:lostDelta,
+          lossRatio,drops:dropDelta},time));
       }
       previous={time,frames,bytes:validCounters?bytes:undefined,drops,total,count,lost,received,emitted,jitterTotal,
         seq:stats?.seq,sourceTime:stats?.time};

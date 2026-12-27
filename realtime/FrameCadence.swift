@@ -1,4 +1,34 @@
 import Dispatch
+import Foundation
+
+// The capture queue is the only producer. VT completes on other threads.
+// Record a missed submission atomically with the capacity check, so a
+// completion cannot slip between a failed acquisition and its wake request.
+final class EncoderSlots: @unchecked Sendable {
+  private let lock = NSLock()
+  private var available = 2
+  private var waiting = false
+
+  func acquire() -> Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    waiting = available == 0
+    guard !waiting else { return false }
+    available -= 1
+    return true
+  }
+
+  @discardableResult
+  func release() -> Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    available += 1
+    let wake = waiting
+    waiting = false
+    return wake
+  }
+}
+
 
 // ScreenCaptureKit delivers real changes immediately. Only duplicate frames are
 // paced here; keeping capture and input at 60 Hz preserves interaction latency.
@@ -25,7 +55,16 @@ struct FrameCadence {
   private(set) var latestGeneration: UInt64 = 0
   private(set) var pendingGeneration: UInt64?
 
-  private mutating func changed(at time: Double) { lastChange = time }
+  // One early inter frame lets the encoder refine text after scrolling.
+  // A single change, blinking caret or a slow clock must stay at idle cost.
+  private static let settleDelay = 0.075
+  private var motionRun = 0
+  private var changedGeneration: UInt64?
+  private mutating func changed(at time: Double) {
+    motionRun = time - lastChange < Self.settleDelay ? min(3, motionRun + 1) : 1
+    changedGeneration = latestGeneration
+    lastChange = time
+  }
   mutating func interacted(at time: Double) { lastInput = max(lastInput, time) }
   // Leave the encoder free for the first changed frame after a key or tap.
   // Never postpone a new sample, encoder retry or requested keyframe.
@@ -41,8 +80,15 @@ struct FrameCadence {
     time - lastEncode >= minimumInterval
   }
   mutating func resetEncoder() { lastEncode = -Double.infinity }
-  mutating func discardLatest() { pendingGeneration = nil }
+  mutating func discardLatest() {
+    pendingGeneration = nil
+    motionRun = 0
+    changedGeneration = nil
+  }
   mutating func submitted(at time: Double, generation: UInt64?) {
+    // A typing refresh, requested keyframe or already repeated surface
+    // also pays for the refinement. Never send a second one for that run.
+    if generation == nil || generation != changedGeneration { motionRun = 0 }
     lastSubmit = time
     lastEncode = time
     if let generation, pendingGeneration == generation { pendingGeneration = nil }
@@ -87,7 +133,8 @@ struct FrameCadence {
     let typing = max(earliest, lastSubmit + 1.9 * Self.activeInterval)
     if typing < typingUntil { return typing }
     let pendingInput = lastInput > lastSubmit
-    let interval = pendingInput ? Self.activeInterval * 0.85 : idleInterval
+    let quietInterval = motionRun >= 3 ? min(Self.settleDelay, idleInterval) : idleInterval
+    let interval = pendingInput ? Self.activeInterval * 0.85 : quietInterval
     return max(earliest, lastChange + Self.activeInterval * 1.45, lastSubmit + interval)
   }
 
