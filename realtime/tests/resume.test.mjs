@@ -359,3 +359,100 @@ test("mobile tab can reuse its live connection after 15 seconds and releases it 
     else delete navigator.maxTouchPoints;
   }
 });
+
+test("first stream loss verifies immediately, flapping uses backoff until stable", async t=>{
+  t.mock.timers.enable({apis:["setTimeout","Date"],now:1000});
+  t.mock.method(performance,"now",()=>Date.now());
+  globalThis.window=new EventTarget();
+  globalThis.document=Object.assign(new EventTarget(),{body:{classList:{add(){}}},hidden:false});
+  const failures=[],checks=[];
+  globalThis.fetch=async path=>{
+    assert.equal(path,"/api/status");
+    checks.push(Date.now());
+    return {ok:true,status:200};
+  };
+  const stop=followSession({
+    open(report,fail){
+      failures.push(()=>fail("closed",true));
+      report({status:"frame",presented:true});
+      return ()=>{};
+    },
+    report(){},dismiss(){},end(){assert.fail();}
+  });
+  try {
+    failures[0]();
+    assert.deepEqual(checks,[1000]);
+    await Promise.resolve();
+    failures[0](); // delayed close from a superseded socket
+    for (const delay of [300,600,1200,2000,2000]) {
+      const before=checks.length;
+      failures.at(-1)();
+      t.mock.timers.tick(delay-1);
+      assert.equal(checks.length,before);
+      t.mock.timers.tick(1);
+      await Promise.resolve();
+      assert.equal(checks.length,before+1);
+    }
+    t.mock.timers.tick(8000);
+    failures.at(-1)();
+    assert.equal(checks.at(-1),Date.now());
+  } finally {stop();}
+});
+
+test("a brief hidden transition cancels a hung verification and ignores its stale 401", async()=>{
+  globalThis.window=new EventTarget();
+  globalThis.document=Object.assign(new EventTarget(),{body:{classList:{add(){}}},hidden:false});
+  const queries=[];
+  globalThis.fetch=(_,options)=>new Promise(resolve=>queries.push({resolve,signal:options.signal}));
+  let opens=0,ended=0;
+  const stop=followSession({
+    open(){opens++;return ()=>{};},report(){},dismiss(){},end(){ended++;}
+  });
+  try {
+    window.dispatchEvent(new Event("remote-codec-change"));
+    assert.equal(queries.length,1);
+    document.hidden=true;
+    document.dispatchEvent(new Event("visibilitychange"));
+    assert.equal(queries[0].signal.aborted,true);
+    document.hidden=false;
+    for (const name of ["focus","pageshow","online"]) window.dispatchEvent(new Event(name));
+    assert.equal(queries.length,2);
+    queries[1].resolve({ok:true,status:200});
+    await Promise.resolve();
+    queries[0].resolve({ok:false,status:401});
+    await Promise.resolve();
+    assert.deepEqual([opens,ended],[2,0]);
+  } finally {stop();}
+});
+
+test("a long outage slows retries and a hidden tab stops polling", async t=>{
+  t.mock.timers.enable({apis:["setTimeout","Date"],now:1000});
+  t.mock.method(performance,"now",()=>Date.now());
+  globalThis.window=new EventTarget();
+  globalThis.document=Object.assign(new EventTarget(),{body:{classList:{add(){}}},hidden:false});
+  let checks=0;
+  globalThis.fetch=async()=>{checks++;return {ok:false,status:503};};
+  const stop=followSession({
+    open(){return ()=>{};},report(){},dismiss(){},end(){assert.fail();}
+  });
+  try {
+    window.dispatchEvent(new Event("remote-codec-change"));
+    await Promise.resolve();
+    for (const delay of [300,600,1200,2000]) {
+      t.mock.timers.tick(delay);
+      await Promise.resolve();
+    }
+    assert.equal(checks,5);
+    t.mock.timers.tick(180000);
+    await Promise.resolve();
+    t.mock.timers.tick(4999);
+    assert.equal(checks,6);
+    t.mock.timers.tick(1);
+    await Promise.resolve();
+    assert.equal(checks,7);
+    document.hidden=true;
+    document.dispatchEvent(new Event("visibilitychange"));
+    t.mock.timers.tick(30000);
+    assert.equal(checks,7);
+  } finally {stop();}
+});

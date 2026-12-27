@@ -403,6 +403,7 @@ async fn rtc(
     commands: mpsc::Sender<ControlPacket>,
     latency:Arc<LatencyTrace>,
 ) -> Result<()> {
+    let offered = Instant::now();
     let remote: RTCSessionDescription = serde_json::from_value(offer)?;
     let codec = select_rtc_codec(&remote, prefer_hevc && cfg!(target_os = "macos"), prefer_detail);
     let detail_fallback = cfg!(target_os = "macos") && prefer_detail && prefer_hevc
@@ -567,7 +568,7 @@ async fn rtc(
         match pc.connection_state() {
             RTCPeerConnectionState::Connected if !connected => {
                 connected = true;
-                eprintln!("[rtc] connected codec={}", codec.name());
+                eprintln!("[rtc] connected codec={} offer_to_connected_ms={}", codec.name(), offered.elapsed().as_millis());
                 c.waiting = true;
             }
             RTCPeerConnectionState::Failed | RTCPeerConnectionState::Closed => break,
@@ -698,6 +699,7 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
     let mut server_ice = ice.to_vec();
     let key = turn::key_path();
     let rtc_only = turn::rtc_only(key.is_some());
+    let preparing = Instant::now();
     let (display_pixels, relay) = tokio::join!(display::prepare(), async {
         match &key {
             Some(path) => turn::cached(s, path).await,
@@ -723,6 +725,7 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
         .stdout(Stdio::piped())
         .kill_on_drop(true)
         .spawn()?;
+    eprintln!("[control] capture_spawn_ms={}", preparing.elapsed().as_millis());
     let mut events =
         tokio::io::AsyncBufReadExt::lines(tokio::io::BufReader::new(child.stderr.take().unwrap()));
     let mut input = child.stdin.take().unwrap();

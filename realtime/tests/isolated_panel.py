@@ -148,11 +148,19 @@ while True:
             server_env["RS_DISPLAY_MODE"]="2048x1280"
             helper(base/"display-mode", """
 from pathlib import Path
-import sys
+import sys, time
 assert sys.argv[1:]==["2048x1280"]
 state=Path(__file__).with_name("mode-checks")
 with state.open("a") as log: log.write("x")
-print("1280x800" if state.read_text()=="x" else "2048x1280")
+if state.read_text()=="x":
+    # GUI setup waits for a simulated display. HTTP must already work.
+    for _ in range(120):
+        if state.with_name("http-ready").exists(): break
+        time.sleep(.01)
+    else: state.with_name("blocked").touch()
+    print("1280x800")
+else:
+    print("2048x1280")
 """)
         if os.environ.get("RS_TEST_ONLY") in ("warm_resume.cjs","mobile_idle.cjs","rtc-long.cjs","picture.cjs","rtc_recovery.cjs"):
             server_env["RS_RTC_ONLY"]="1"
@@ -163,7 +171,10 @@ print("1280x800" if state.read_text()=="x" else "2048x1280")
             sample.write_bytes(base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jX1cAAAAASUVORK5CYII="))
             env["RS_TEST_UPLOAD_FIXTURE"]=str(sample)
         with (base/"server.log").open("w") as log:
-            server=subprocess.Popen([str(base/"bin/remote-screen")],env=server_env,stdout=log,stderr=log)
+            def launch():
+                return subprocess.Popen([str(base/"bin/remote-screen")],env=server_env,stdout=log,stderr=log)
+            started=time.monotonic()
+            server=launch()
             try:
                 for _ in range(100):
                     try:
@@ -171,6 +182,10 @@ print("1280x800" if state.read_text()=="x" else "2048x1280")
                         break
                     except OSError: time.sleep(.1)
                 else: raise RuntimeError("isolated server did not start")
+                if os.environ.get("RS_TEST_DISPLAY_RESTORE")=="1":
+                    (base/"http-ready").touch()
+                    print("HTTP ready after",round((time.monotonic()-started)*1000),"ms",flush=True)
+                    assert not (base/"blocked").exists(), "display initialization blocked HTTP"
                 scenarios=[("rtc_recovery.cjs","webkit"),("rtc_recovery.cjs","chromium"),("picture.cjs","webkit"),("picture.cjs","chromium"),("mobile_idle.cjs","webkit"),("mobile_idle.cjs","chromium"),("warm_resume.cjs","chromium"),("warm_resume.cjs","webkit"),("precision.cjs","webkit"),("precision.cjs","chromium"),("file_upload.cjs","chromium"),("clipboard_migration.cjs","webkit"),("field_keyboard.cjs","webkit"),("field_keyboard.cjs","chromium"),("transport.cjs","chromium"),("input_route.cjs","chromium"),("desktop.cjs","webkit"),("desktop.cjs","chromium"),("microphone.cjs","webkit"),("speaker.cjs","chromium"),("speaker.cjs","webkit"),
                     ("network.cjs","chromium"),("network.cjs","webkit"),
                     ("latency.cjs","chromium"),("rtc-long.cjs","chromium"),("hevc_rtc.cjs","chromium")]
@@ -189,7 +204,31 @@ print("1280x800" if state.read_text()=="x" else "2048x1280")
                     else:
                         (base/"latency-mode").unlink(missing_ok=True)
                         (base/"long-mode").unlink(missing_ok=True)
-                    subprocess.run(["node",str(ROOT/"realtime/tests"/name)],input=password+"\n",text=True,check=True,env=env,timeout=260 if name=="rtc-long.cjs" else 85)
+                    command=["node",str(ROOT/"realtime/tests"/name)]
+                    if name=="warm_resume.cjs" and os.environ.get("RS_TEST_RESTART")=="1":
+                        # Only stop the temporary server we own. The browser keeps
+                        # the same tab and must recover using its remembered cookie.
+                        marker=base/("restart-"+engine)
+                        with subprocess.Popen(command,stdin=subprocess.PIPE,text=True,
+                                              env={**env,"RS_RESTART_MARKER":str(marker)}) as browser:
+                            try:
+                                browser.stdin.write(password+"\n")
+                                browser.stdin.close()
+                                deadline=time.monotonic()+65
+                                while not marker.exists():
+                                    if browser.poll() is not None or time.monotonic()>deadline:
+                                        raise RuntimeError("browser did not reach restart checkpoint")
+                                    time.sleep(.05)
+                                server.terminate()
+                                server.wait(timeout=5)
+                                time.sleep(3)
+                                server=launch()
+                                if browser.wait(timeout=45):
+                                    raise RuntimeError("browser failed after restart")
+                            finally:
+                                if browser.poll() is None: browser.kill()
+                    else:
+                        subprocess.run(command,input=password+"\n",text=True,check=True,env=env,timeout=260 if name=="rtc-long.cjs" else 85)
                     if os.environ.get("RS_TEST_DISPLAY_RESTORE")=="1":
                         assert (base/"mode-checks").read_text()=="xx"
                         print("PASS login and connection both checked the display before capture")

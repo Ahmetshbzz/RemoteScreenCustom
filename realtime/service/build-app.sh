@@ -14,5 +14,5 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 <key>LSUIElement</key><true/>
 </dict></plist>
 PLIST
-swiftc -O Panel.swift DisplayMode.swift -o "$APP/Contents/MacOS/Panel"
+swiftc -O -parse-as-library Panel.swift -o "$APP/Contents/MacOS/Panel"
 ./sign.sh "$APP"

@@ -371,6 +371,7 @@ fn credentials() -> anyhow::Result<([u8; 32], [u8; 32])> {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    let started = Instant::now();
     let port = match std::env::var("RS_PORT") {
         Ok(value) => value.parse::<u16>()?,
         Err(std::env::VarError::NotPresent) => 8790,
@@ -470,7 +471,11 @@ async fn main() -> anyhow::Result<()> {
                         "x-remember-device",
                         if app.device_file.is_some() { "1" } else { "0" },
                     )],
-                    session(&app, &h).map(|_| Json(json!({"ok":true}))),
+                    session(&app, &h).map(|current| {
+                        // After a reboot the remembered device has a cold TURN cache.
+                        turn::prepare(current);
+                        Json(json!({"ok":true}))
+                    }),
                 )
             }),
         )
@@ -500,10 +505,9 @@ async fn main() -> anyhow::Result<()> {
         .layer(middleware::from_fn_with_state(state.clone(), guard))
         .with_state(state);
     let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).await?;
-    // Login may precede the virtual display becoming available. A second
-    // check before capture also covers older installed panel launchers.
-    display::prepare().await;
-    eprintln!("Listening on loopback port {port}");
+    // Serve the login page and session checks while the virtual display settles.
+    display::warm_up();
+    eprintln!("Listening on loopback port {port} init_ms={}", started.elapsed().as_millis());
     axum::serve(
         listener.tap_io(|s| {
             let _ = s.set_nodelay(true);

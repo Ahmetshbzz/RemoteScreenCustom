@@ -4,8 +4,6 @@ import Foundation
 @main struct RemoteScreenPanel {
   static func main() throws {
     let app = NSApplication.shared
-    // Her GUI oturumunda sunucu ve ekran yakalama başlamadan gerçek Retina modunu hazırla.
-    prepareDisplayMode(ProcessInfo.processInfo.environment["RS_DISPLAY_MODE"] ?? "2048x1280")
     let home = FileManager.default.homeDirectoryForCurrentUser
     let directory = home.appendingPathComponent("Library/Application Support/RemoteScreenCustom")
     let serverURL = directory.appendingPathComponent("bin/remote-screen")
@@ -17,6 +15,10 @@ import Foundation
     leftovers.waitUntilExit()
     let server = Process()
     server.executableURL = serverURL
+    // Sunucu ekranı arka planda hazırlar ve yakalamadan önce yeniden doğrular.
+    var environment = ProcessInfo.processInfo.environment
+    if environment["RS_DISPLAY_MODE"] == nil { environment["RS_DISPLAY_MODE"] = "2048x1280" }
+    server.environment = environment
     server.currentDirectoryURL = directory
     server.terminationHandler = { process in exit(process.terminationStatus) }
     try server.run()

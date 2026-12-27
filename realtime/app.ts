@@ -489,6 +489,9 @@ export function bindSurface() {
       clearTimeout(hevcTimer);
       clearTimeout(watchdog);
       clearTimeout(timeout);
+      control.onopen = control.onmessage = control.onclose = null;
+      if (channel) channel.onopen = channel.onmessage = channel.onclose = null;
+      if (pc) pc.ontrack = pc.onconnectionstatechange = pc.onicecandidate = null;
       control.close();
       clearTimeout(frameDeadline);
       clearTimeout(refreshTimer);
@@ -605,7 +608,7 @@ export function bindSurface() {
         window.dispatchEvent(new Event("remote-ready"));
         clearTimeout(refreshTimer);
         clearTimeout(frameDeadline);
-        report({ status: video ? "WS · Bağlı" : "RTC · Bağlı" });
+        report({ status: video ? "WS · Bağlı" : "RTC · Bağlı", presented: true });
       }
       repairing=false;
       const idle=(video ? lastWsIdle : stats?.idle)===true &&
@@ -702,6 +705,7 @@ export function bindSurface() {
       // Send the original SDP first, then every candidate, including late
       // relay candidates. Gathering runs concurrently on the Mac and phone.
       const offer = await peer.createOffer();
+      if (closed || wsOnly || rtcFallbackPending || pc !== peer) return;
       const pending: RTCIceCandidate[] = [];
       let offered = false;
       peer.onicecandidate = ({candidate}) => {
@@ -1097,7 +1101,8 @@ export function bindSurface() {
         }
       }
       if (m.fallback) fallback();
-      if (m.pong != null) {
+      // A queued pre-suspension pong cannot acknowledge this wake.
+      if (m.pong != null && m.pong >= wakePing && !suspended && !closed) {
         clearTimeout(watchdog);
         lastReply = performance.now();
         rtt = lastReply - m.pong;
@@ -1328,7 +1333,7 @@ export function bindSurface() {
         if (samplingSince===started) samplingSince=undefined;
       });
     },1000);
-    let watchdog:Timer|undefined,
+    let wakePing = -Infinity, watchdog:Timer|undefined,
       suspended = false;
     function suspend() {
       if (frames) rememberView();
@@ -1393,7 +1398,10 @@ export function bindSurface() {
       if (wasSuspended) signal({ suspend: false });
       else if (!continuous) signal({ idr:true });
       sendIdleFps();
-      signal({ ping: lastReply });
+      wakePing = lastReply;
+      // A thrown send already triggered fail() and a new generation. If the
+      // socket merely stopped being open, let the owner replace it instead.
+      if (!signal({ ping: wakePing })) return closed;
       resume();
       clearTimeout(watchdog);
       if (!document.hidden) watchdog = setTimeout(

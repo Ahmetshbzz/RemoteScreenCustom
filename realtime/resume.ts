@@ -6,6 +6,7 @@ export function followSession({ open, report, end, dismiss }: {open:(report:Repo
     retry:Timer|undefined,
     generation = 0,
     attempts = 0,
+    recoveryStarted:number|undefined,
     stopped = false,
     away = false;
   // Keep a short switch fast, but give Safari a fresh media connection
@@ -33,17 +34,26 @@ export function followSession({ open, report, end, dismiss }: {open:(report:Repo
   function unavailable() {
     return stopped || away || document.hidden || navigator.onLine === false;
   }
-  function reconnect(keepMetrics=false) {
-    if(stopped)return;
-    pause(true, keepMetrics === true);
+  function reconnect(cause:"failure"|"live"|"codec"="failure") {
+    if (stopped) return;
+    pause(true, cause === "codec");
     report({
       status: navigator.onLine === false ? "Çevrimdışı" : "Yeniden bağlanıyor…",
     });
-    if (!unavailable())
-      retry = setTimeout(
-        () => resume(),
-        Math.min(5000, 300 * 2 ** Math.min(attempts++, 5)),
-      );
+    if (unavailable()) return;
+    const now = performance.now();
+    // Verify immediately on the first loss of a working stream. A single
+    // frame between failures must not keep resetting the retry budget.
+    const fast = cause === "codec" || (cause === "live" && recoveryStarted === undefined);
+    recoveryStarted ??= now;
+    if (fast) {
+      void resume();
+      return;
+    }
+    // While a Mac boots, bound the extra wait once the tunnel is back.
+    // Back off further during extended outages. Hidden pages do no polling.
+    const cap = now - recoveryStarted < 180000 ? 2000 : 5000;
+    retry = setTimeout(() => resume(), Math.min(cap, 300 * 2 ** Math.min(attempts++, 5)));
   }
   async function resume(verified = false) {
     if (unavailable() || dispose || pending) return;
@@ -81,15 +91,22 @@ export function followSession({ open, report, end, dismiss }: {open:(report:Repo
     if (id !== generation || unavailable()) return;
     document.body.classList.add("connected");
     try {
+      let liveSince:number|undefined;
       const next = open(
         (data) => {
           if (id !== generation) return;
-          if (data.status.includes("Bağlı")) attempts = 0;
+          if (data.presented) liveSince ??= performance.now();
           report(data);
         },
         (reason, temporary) => {
           if (id !== generation) return;
-          if (temporary) return reconnect();
+          if (temporary) {
+            if (liveSince !== undefined && performance.now() - liveSince >= 8000) {
+              attempts = 0;
+              recoveryStarted = undefined;
+            }
+            return reconnect(liveSince === undefined ? "failure" : "live");
+          }
           stopped = true;
           pause();
           end(reason);
@@ -117,6 +134,12 @@ export function followSession({ open, report, end, dismiss }: {open:(report:Repo
     away = true;
     leftAt = Date.now();
     clearTimeout(pipWait);
+    // There is no video to hand off to PiP during an HTTP retry. Abort it
+    // even on a short trip so an old request cannot stall the next return.
+    if (!dispose) {
+      pause(true);
+      return;
+    }
     if (pictureInPictureOpen()) {
       pipHeld = true;
       hiddenAt = leftAt;
@@ -234,7 +257,7 @@ export function followSession({ open, report, end, dismiss }: {open:(report:Repo
     [window, "pageshow", show],
     [window, "focus", () => { if (!document.hidden && away) show(); }],
     [window, "offline", () => reconnect()],
-    [window, "remote-codec-change", () => { attempts = 0; reconnect(true); }],
+    [window, "remote-codec-change", () => { attempts = 0; recoveryStarted = undefined; reconnect("codec"); }],
     [window, "online", show],
   ];
   const video=document.getElementById?.("player");

@@ -14,6 +14,15 @@ const password=require("node:fs").readFileSync(0,"utf8").trim();
     page.on("websocket",socket=>{if(socket.url().endsWith("/control"))controls++;if(socket.url().endsWith("/video"))videoSockets++;});
     page.on("request",req=>{if(req.url().endsWith("/api/status"))checks++;});
     await page.addInitScript(()=>{
+      window.WebSocket=class extends WebSocket {
+        constructor(url,...args){
+          super(url,...args);
+          if (url.endsWith("/control")) {
+            window.controlSocket=this;
+            this.addEventListener("close",()=>{if (window.oldControl===this) window.lostAt=performance.now();});
+          }
+        }
+      };
       const stats=RTCPeerConnection.prototype.getStats;
       window.samples=0;
       RTCPeerConnection.prototype.getStats=function(...args){
@@ -57,6 +66,37 @@ const password=require("node:fs").readFileSync(0,"utf8").trim();
     await page.locator("#zoom").click();
     const zoomWidth=await page.evaluate(()=>document.querySelector("#screen").getBoundingClientRect().width);
     assert.ok(zoomWidth>600);
+    // A visible control failure must preserve the preview, then present
+    // live video over exactly one new authenticated connection.
+    const restart=process.env.RS_RESTART_MARKER;
+    await page.evaluate(reboot=>{
+      const original=window.fetch;
+      window.fetch=function(path,...args){
+        if(path==="/api/status"){
+          window.checkDelay=performance.now()-window.lostAt;
+          window.fetch=original;
+        }
+        return original.call(this,path,...args);
+      };
+      window.oldControl=controlSocket;
+      if (!reboot) oldControl.close();
+    },Boolean(restart));
+    if (restart) {
+      require("node:fs").writeFileSync(restart,"ready",{flag:"wx"});
+      await page.waitForFunction(()=>window.lostAt!==undefined && !resumeFrame.hidden && !frameWait.hidden);
+      assert.equal(await page.evaluate(()=>resumeFrame.getBoundingClientRect().width),zoomWidth);
+    }
+    await page.waitForFunction(()=>window.controlSocket!==window.oldControl);
+    await live(page);
+    const result=await page.evaluate(()=>({
+      check:Math.round(window.checkDelay),
+      live:Math.round(performance.now()-window.lostAt),
+      width:document.querySelector("#screen").getBoundingClientRect().width,
+    }));
+    console.log(process.env.ENGINE,"visible loss → session check / live frame (ms)",result.check,result.live);
+    assert.ok(Number.isFinite(result.check) && result.check>=0 && result.check<=result.live);
+    assert.equal(result.width,zoomWidth);
+    assert.equal(controls,before+1);
     // A lost control socket must not clear the only visible frame.
     await page.evaluate(()=>{setHidden(true);window.dispatchEvent(new Event("offline"));});
     await page.waitForTimeout(350);
@@ -65,7 +105,7 @@ const password=require("node:fs").readFileSync(0,"utf8").trim();
       resumeFrame.getContext("2d").getImageData(10,10,1,1).data[0]>10));
     await page.evaluate(()=>setHidden(false));
     await live(page);
-    assert.ok(controls>before);
+    assert.ok(controls>before+1);
     assert.equal(await page.evaluate(()=>document.querySelector("#screen").getBoundingClientRect().width),zoomWidth);
     // A newly opened page with the same cookie can reclaim a suspended slot.
     await page.evaluate(()=>setHidden(true));
@@ -83,7 +123,8 @@ const password=require("node:fs").readFileSync(0,"utf8").trim();
     assert.equal(assets.length,2);
     console.log("Repeat JS and CSS transfer sizes",assets);
     assert.equal(queries,0);
-    assert.equal(checks,2);
+    if (restart) assert.ok(checks>3 && checks<15);
+    else assert.equal(checks,3);
     assert.deepEqual(errors,[]);
     await next.locator("#logout").evaluate(el=>el.click());
     await next.waitForSelector("#password");
