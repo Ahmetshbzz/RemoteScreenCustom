@@ -15,7 +15,7 @@ extension Data {
 
 // Length prefix, capture age / encoder latency in us, encoder mode, PTS in us,
 // capture drops, then one Annex B access unit.
-func packet(_ sample: CMSampleBuffer, _ start: Double, _ hardware: Bool, _ drops: Int, _ age: Int, idle: Bool = false)
+func packet(_ sample: CMSampleBuffer, _ start: Double, _ hardware: Bool, _ drops: Int, _ age: Int, idle: Bool = false, focused: Bool = false)
   -> Data?
 {
   guard let block = sample.dataBuffer, let format = sample.formatDescription else { return nil }
@@ -28,8 +28,8 @@ func packet(_ sample: CMSampleBuffer, _ start: Double, _ hardware: Bool, _ drops
   let attachments =
     CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false) as? [[String: Any]]
   let key = attachments?.first?[kCMSampleAttachmentKey_NotSync as String] as? Bool != true
-  // Flag bits: hardware, HEVC, independently decodable frame, idle cadence.
-  data.word((hardware ? 1 : 0) | (hevc ? 2 : 0) | (key ? 4 : 0) | (idle ? 8 : 0))
+  // Flag bits: hardware, HEVC, independently decodable frame, idle cadence, focused encoding.
+  data.word((hardware ? 1 : 0) | (hevc ? 2 : 0) | (key ? 4 : 0) | (idle ? 8 : 0) | (focused ? 16 : 0))
   data.word(Int(pts * 1e6))
   data.word(drops)
   if key {
@@ -92,13 +92,32 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
   private var encodeInterval = 0.0
   private var activeFPS = 0
   var quality = 5
+  private let focusFilter = FocusFilter()
+  private var focusRegion: FocusRegion?
+  func setFocus(_ region: FocusRegion?) {
+    queue.async {
+      guard region != self.focusRegion else { return }
+      let restoring = self.focusRegion != nil
+      self.focusRegion = region
+      if region == nil { self.focusFilter.reset() }
+      // Moving or leaving the viewport must restore the newly visible area
+      // even on a static screen. Do not request a large IDR for this.
+      if restoring && self.budget < 100, let latest = self.latest, !self.mailbox.hasPending {
+        self.submit(latest, newSample: self.cadence.pendingGeneration == latest.generation)
+        self.scheduleRepeat()
+      }
+    }
+  }
   var budget = 100
   var nominalRate = 0
   func adjustBudget(_ percent: Int) {
     queue.sync {
       guard let session, (45...100).contains(percent) else { return }
       if VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AverageBitRate,
-        value: (nominalRate * percent / 100) as CFNumber) == noErr { budget = percent }
+        value: (nominalRate * percent / 100) as CFNumber) == noErr {
+        budget = percent
+        if percent == 100 { focusFilter.reset() }
+      }
     }
   }
   var drops = 0
@@ -108,9 +127,9 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
     let generation: UInt64
   }
   private var latest: CapturedFrame?
-  func noteInput(at time: Double, keyboard: Bool) {
+  func noteInput(at time: Double, keyboard: Bool, scrolling: Bool) {
     queue.async {
-      self.cadence.willPostInput(at: time, keyboard: keyboard)
+      self.cadence.willPostInput(at: time, keyboard: keyboard, scrolling: scrolling)
       self.scheduleRepeat()
     }
   }
@@ -338,6 +357,9 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
       drops += 1
       return
     }
+    let filtered = budget < 100 && hardware
+      ? focusRegion.flatMap { focusFilter.render(image, region: $0) } : nil
+    let focused = filtered != nil
     let options = force ? [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary : nil
     // Gerçek örneğin yeniden denenmesindeki bekleme yakalama yaşına dahildir.
     // Eski, bilinçli heartbeat tekrarlarında yaş 0 olarak kalır.
@@ -350,7 +372,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
     // ScreenCaptureKit stamp with the host clock makes the phone drop frames
     // and the displayed rate falls into the single digits.
     let code = VTCompressionSessionEncodeFrame(
-      session, imageBuffer: image,
+      session, imageBuffer: filtered ?? image,
       presentationTimeStamp: CMClockGetTime(CMClockGetHostTimeClock()),
       duration: .invalid, frameProperties: options, infoFlagsOut: nil
     ) { [weak self, slots, hardware, drops] code, _, encoded in
@@ -362,7 +384,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
       #if CAPTURE_LATENCY_TRACE
       let callbackAt = now()
       #endif
-      guard code == 0, let encoded, let data = packet(encoded, start, hardware, drops, age, idle: idle) else {
+      guard code == 0, let encoded, let data = packet(encoded, start, hardware, drops, age, idle: idle, focused: focused) else {
         return
       }
       do { try FileHandle.standardOutput.write(contentsOf: data) } catch { return }
@@ -462,9 +484,9 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
     defer { watcher.cancel() }
     #if CAPTURE_LATENCY_TRACE
     let input = Input(probeStart: { capture.beginLatencyProbe($0, receivedAt: $1, postStartedAt: $2) },
-      probePosted: { capture.latencyProbePosted($0, at: $1) }, beforeInput: { capture.noteInput(at: $0, keyboard: $1 == .keyboard) })
+      probePosted: { capture.latencyProbePosted($0, at: $1) }, beforeInput: { capture.noteInput(at: $0, keyboard: $1 == .keyboard, scrolling: $1 == .scroll) })
     #else
-    let input = Input(beforeInput: { capture.noteInput(at: $0, keyboard: $1 == .keyboard) })
+    let input = Input(beforeInput: { capture.noteInput(at: $0, keyboard: $1 == .keyboard, scrolling: $1 == .scroll) })
     #endif
     releaseStuckModifiers()
     defer { input.release() }
@@ -515,6 +537,12 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
             reportEvent(["idleFps": value])
           }
         }
+        continue
+      }
+      if line.hasPrefix("focus:") {
+        let fields = line.dropFirst(6).split(separator: ",")
+        let values = fields.compactMap { Int($0) }
+        capture.setFocus(fields.count == 4 ? FocusRegion(values) : nil)
         continue
       }
       if line.hasPrefix("budget:"), let value = Int(line.dropFirst(7)) {

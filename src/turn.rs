@@ -30,7 +30,9 @@ pub async fn cached(session: &Session, path: &Path) -> Option<RTCIceServer> {
     let mut cache = session.turn_cache.lock().await;
     if let Some((at, relay)) = cache.as_ref() {
         // A failed prefetch must not make the waiting socket retry for another 4s.
-        if at.elapsed() < Duration::from_secs(if relay.is_some() { 90 } else { 2 }) {
+        // A credential lives for one hour. Reuse within the same login
+        // for ten minutes, with ample lifetime left for a new allocation.
+        if at.elapsed() < Duration::from_secs(if relay.is_some() { 600 } else { 2 }) {
             return relay.clone();
         }
     }
@@ -84,4 +86,24 @@ pub async fn credentials(path: &Path) -> Result<RTCIceServer> {
 pub fn udp_only(mut relay: RTCIceServer) -> RTCIceServer {
     relay.urls.retain(|url| url.ends_with("transport=udp"));
     relay
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn warm_reconnect_is_bounded_and_session_local() {
+        let session = Session::new([0; 32], None);
+        let path = Path::new("/nonexistent/turn.secret");
+        let fixture = RTCIceServer { urls: vec!["turn:example.invalid".into()], ..Default::default() };
+        for (age, expected) in [(180, true), (601, false)] {
+            *session.turn_cache.lock().await = Some((
+                Instant::now() - Duration::from_secs(age), Some(fixture.clone())
+            ));
+            assert_eq!(cached(&session, path).await.is_some(), expected);
+        }
+        assert!(cached(&Session::new([1;32], None), path).await.is_none());
+    }
 }

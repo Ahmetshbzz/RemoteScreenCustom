@@ -3,6 +3,7 @@
 export class RtcRetryPolicy {
   hevcBlocked = false;
   retryUsed = false;
+  private retryRelayOnly = false;
   healthySince: number | undefined = undefined;
   lastFrame: number | undefined = undefined;
   start() {
@@ -21,7 +22,7 @@ export class RtcRetryPolicy {
   }
   transport(servers: RTCIceServer[], rtcOnly: boolean): RTCIceTransportPolicy {
     const hasTurn = servers.some(s => [s.urls].flat().some(url => /^turns?:/.test(url)));
-    return rtcOnly && this.retryUsed && hasTurn ? "relay" : "all";
+    return rtcOnly && this.retryUsed && this.retryRelayOnly && hasTurn ? "relay" : "all";
   }
   failure({ available, attemptedHevc, codec, presented }: {available: boolean; attemptedHevc: boolean; presented?:boolean; codec?: string | undefined}) {
     this.start();
@@ -31,6 +32,10 @@ export class RtcRetryPolicy {
       return "avc-retry";
     }
     if (!this.retryUsed) {
+      // A live path that later failed may have been a relay itself.
+      // After handoff, let direct UDP and both Anycast endpoints compete.
+      // Reserve relay-only for a failed initial ICE/decoder startup.
+      this.retryRelayOnly = !presented;
       this.retryUsed = true;
       return "rtc-retry";
     }

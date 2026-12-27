@@ -14,7 +14,7 @@ const password=require("node:fs").readFileSync(0,"utf8").trim();
       localStorage.setItem("rs-stream-codec","h264");
       localStorage.setItem("rs-stream-idleFps","4");
       localStorage.setItem("rs-audio-speaker","off");
-      window.testLink={ticks:0,frozen:false,loss:true,commands:[],controls:0};
+      window.testLink={ticks:0,frozen:false,loss:true,focus:[],commands:[],controls:0};
       const native=RTCPeerConnection.prototype.getStats;
       let cached,packetsLost=0,packetsReceived=0;
       RTCPeerConnection.prototype.getStats=async function(...args){
@@ -37,6 +37,7 @@ const password=require("node:fs").readFileSync(0,"utf8").trim();
         send(data){
           if(this.url.endsWith("/control") && typeof data==="string"){
             const msg=JSON.parse(data);
+            if(msg.focus!==undefined)testLink.focus.push(msg.focus);
             if(msg.budget!==undefined||msg.level!==undefined)testLink.commands.push({...msg,tick:testLink.ticks});
           }
           return super.send(data);
@@ -46,6 +47,16 @@ const password=require("node:fs").readFileSync(0,"utf8").trim();
     await page.goto("http://127.0.0.1:"+process.env.RS_TEST_PORT+"/");
     await page.fill("#password",password);
     await page.locator("form").evaluate(el=>el.requestSubmit());
+    if(fixed){
+      await page.waitForFunction(()=>frameWait.hidden && testLink.ticks>0);
+      await page.locator("#zoom").tap();
+      await page.waitForFunction(()=>testLink.focus.some(Array.isArray));
+      const bounds=await page.evaluate(()=>testLink.focus.at(-1));
+      assert.equal(bounds.length,4);
+      assert.ok(bounds[0]<bounds[2] && bounds[1]<bounds[3]);
+      await page.locator("#zoom").tap();
+      await page.waitForFunction(()=>testLink.focus.at(-1)===false);
+    }
     await page.waitForFunction(fixed=>testLink.commands.some(c=>fixed?c.budget===45:c.level===4),fixed);
     const start=await page.evaluate(()=>{
       testLink.loss=false;

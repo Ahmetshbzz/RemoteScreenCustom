@@ -693,6 +693,13 @@ async fn reject_input(ws: &mut WebSocket) -> Result<()> {
 const PERMISSION_ERROR: &str =
     "Mac ekran kaydı veya erişilebilirlik izni eksik. İzinleri kontrol edip paneli yeniden aç.";
 
+fn focus_command(v: &Value) -> Option<String> {
+    if v == false { return Some("focus:off".into()); }
+    let [x, y, right, bottom]: [u16; 4] = serde_json::from_value(v.clone()).ok()?;
+    if x >= right || y >= bottom || right > 1000 || bottom > 1000 { return None; }
+    Some(format!("focus:{x},{y},{right},{bottom}"))
+}
+
 fn idle_fps(v: &Value) -> Option<u64> {
     v.as_u64().filter(|fps| matches!(fps, 2 | 4 | 6 | 8 | 10))
 }
@@ -758,7 +765,7 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
     let mut websocket_only = false;
     let mut hevc_requested = false;
     let mut rtc_hevc_active = false;
-    send(&mut ws, json!({"ice":browser_ice,"displayPixels":display_pixels,"rtcOnly":rtc_only,"idleFpsSupported":cfg!(target_os = "macos"),"fieldProbeSupported":cfg!(target_os = "macos"),"inputFenceSupported":true,"latencyTraceSupported":cfg!(target_os = "macos")})).await?;
+    send(&mut ws, json!({"ice":browser_ice,"displayPixels":display_pixels,"rtcOnly":rtc_only,"focusSupported":cfg!(target_os = "macos"),"idleFpsSupported":cfg!(target_os = "macos"),"fieldProbeSupported":cfg!(target_os = "macos"),"inputFenceSupported":true,"latencyTraceSupported":cfg!(target_os = "macos")})).await?;
     let mut window = Instant::now();
     let mut count = 0;
     let mut last_level = Instant::now() - Duration::from_secs(5);
@@ -881,7 +888,7 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
                 if stream.is_empty(){continue}
                 arrival=message.received_at;input_route="rtc";
                 let v:Value=serde_json::from_slice(&message.data).unwrap_or(Value::Null);
-                if ["level","idr","hevc","budget","idleFps","offer","suspend","fallback","ping","inputBarrier","inputPing","latencyReport"].iter().any(|key| v.get(*key).is_some()) {
+                if ["level","idr","hevc","budget","idleFps","focus","offer","suspend","fallback","ping","inputBarrier","inputPing","latencyReport"].iter().any(|key| v.get(*key).is_some()) {
                     Value::Null
                 } else {v}
             }
@@ -984,7 +991,7 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
                         "capture": word(&f.data,0), "encode": word(&f.data,4),
                         "hw": word(&f.data,8) & 1, "hevc": word(&f.data,8) & 2 != 0, "drops": word(&f.data,16),
                         "seq": f.seq, "time": s.born.elapsed().as_millis(),
-                        "idle": word(&f.data,8) & 8 != 0
+                        "focused": word(&f.data,8) & 16 != 0, "idle": word(&f.data,8) & 8 != 0
                     }));
                     send(&mut ws, json!({"pong":v["ping"], "stats":stats})).await?;
                     continue
@@ -1020,6 +1027,10 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
             } else {
                 "avc".into()
             }
+        } else if let Some(bounds) = v.get("focus") {
+            if !cfg!(target_os = "macos") { continue; }
+            let Some(line) = focus_command(bounds) else { continue };
+            line
         } else if v.get("idleFps").is_some() {
             if !cfg!(target_os = "macos") { continue; }
             let Some(fps) = idle_fps(&v["idleFps"]) else { continue };
@@ -1325,6 +1336,16 @@ mod tests {
         assert!(!RtcVideoCodec::Avc.matches_frame(&hevc));
     }
     #[cfg(target_os = "macos")]
+    #[test]
+    fn viewport_bounds_are_strict() {
+        assert_eq!(focus_command(&json!([0,12,800,1000])).as_deref(),Some("focus:0,12,800,1000"));
+        assert_eq!(focus_command(&json!(false)).as_deref(),Some("focus:off"));
+        for v in [json!([1,2,3]),json!([1,1,1,2]),json!([-1,0,5,6]),json!([0,0,1001,20]),
+                  json!([0,0,4.5,6]),json!("1,2,3,4"),json!(null)] {
+            assert!(focus_command(&v).is_none());
+        }
+    }
+
     #[tokio::test]
     async fn real_webrtc_negotiates_and_delivers_hevc_and_avc() -> Result<()> {
         // Gerçek iki ICE/DTLS/SRTP eş, yalnız sentetik NAL; ekran ya da giriş yok.

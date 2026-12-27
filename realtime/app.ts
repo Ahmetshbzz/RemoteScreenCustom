@@ -1,3 +1,4 @@
+import { visibleRegion } from "./streamFocus.ts";
 import { decodeControlMessage } from "./controlWire.ts";
 import type { CaptureStats } from "./controlWire.ts";
 import type { PanelElements, Timer, Cursor, Metrics, Report, Failure, Connection, Preferences } from "./panelTypes.ts";
@@ -53,6 +54,7 @@ export function bindSurface() {
   let mode:Mode = "tap",
     last = { x: 0.5, y: 0.5 },
     composing = false,
+    updateFocus = () => {},
     requestSharp = () => {};
   let tipTimer: Timer | undefined;
   function feedback(msg:string) {
@@ -395,6 +397,7 @@ export function bindSurface() {
     const openedAt = performance.now();
     let policyAt:number|undefined, answerAt:number|undefined, firstFrameAt:number|undefined;
     let returningAt:number|undefined, returnMs:number|undefined;
+    let firstRelayMs:number|undefined, iceConnectedMs:number|undefined;
     const control = new WebSocket(url + "/control");
     let lastReply = performance.now();
     let rtcOnly = false, wsOnly = false,
@@ -448,12 +451,35 @@ export function bindSurface() {
     let idleFpsSupported = false, idleFpsApplied = 4;
     let previous:Previous = { time: performance.now(), frames, bytes, drops };
     let sentLevel=5, sentBudget=100;
+    let focusSupported=false, focusSent=false, focusTimer:Timer|undefined;
+    const viewport=$("viewport");
+    function focusChanged() {
+      clearTimeout(focusTimer);
+      // Restore full detail as soon as a pan begins. Reapply only after
+      // layout settles, never measure DOM geometry inside the gesture loop.
+      if (focusSent && signal({focus:false})) focusSent=false;
+      if (!focusSupported || closed || document.hidden || pictureInPictureOpen() ||
+          zoomScale<1.5 || sentBudget===100) return;
+      focusTimer=setTimeout(()=>{
+        if (closed || document.hidden || pictureInPictureOpen() || suspended || !rtcReady ||
+            video || zoomScale<1.5 || sentBudget===100) return;
+        const focus=visibleRegion(imageGeometry(),viewport.getBoundingClientRect());
+        if (focus && signal({focus})) focusSent=true;
+      },180);
+    }
+    updateFocus=focusChanged;
+    viewport.addEventListener("scroll",focusChanged,{passive:true});
+    document.addEventListener("visibilitychange",focusChanged);
+    const pipEvents=["enterpictureinpicture","leavepictureinpicture","webkitpresentationmodechanged"];
+    for (const event of pipEvents) player.addEventListener(event,focusChanged);
     function applyQuality(change:{budget?:number;level?:number}|null) {
       if (!change) return;
       // An upward resize must carry the lower budget into encoder creation.
       if (change.budget != null && change.budget !== sentBudget) {
+        const switchFocus=(sentBudget===100)!==(change.budget===100);
         sentBudget=change.budget;
         signal({budget:sentBudget});
+        if(switchFocus) focusChanged();
       }
       if (change.level != null && change.level !== sentLevel) {
         sentLevel=change.level;
@@ -487,6 +513,11 @@ export function bindSurface() {
       routeFence.cancel();inputEcho.reset();latencyTrace.clear();
       window.dispatchEvent(new Event("remote-disconnect"));
       screenBox.removeEventListener("pointerdown", resume);
+      clearTimeout(focusTimer);
+      viewport.removeEventListener("scroll",focusChanged);
+      document.removeEventListener("visibilitychange",focusChanged);
+      for (const event of pipEvents) player.removeEventListener(event,focusChanged);
+      updateFocus = () => {};
       requestSharp = () => {};
       clearInterval(timer);
       clearTimeout(qualityTimer);
@@ -495,7 +526,7 @@ export function bindSurface() {
       clearTimeout(timeout);
       control.onopen = control.onmessage = control.onclose = null;
       if (channel) channel.onopen = channel.onmessage = channel.onclose = null;
-      if (pc) pc.ontrack = pc.onconnectionstatechange = pc.onicecandidate = null;
+      if (pc) pc.ontrack = pc.onconnectionstatechange = pc.oniceconnectionstatechange = pc.onicecandidate = null;
       control.close();
       clearTimeout(frameDeadline);
       clearTimeout(refreshTimer);
@@ -665,6 +696,7 @@ export function bindSurface() {
     }
     async function start(ice:RTCIceServer[]) {
       timeout = setTimeout(fallback, 12000);
+      const iceStart=performance.now();
       const peer=pc = new RTCPeerConnection({ iceServers: ice, iceTransportPolicy: rtcPolicy.transport(ice, rtcOnly) });
       channel = pc.createDataChannel("input", { ordered: true });
       const inputChannel=channel;
@@ -709,6 +741,10 @@ export function bindSurface() {
         player.play().catch(() => feedback("Oynatmak için dokun"));
         callback = player.requestVideoFrameCallback(frame);
       };
+      peer.oniceconnectionstatechange = () => {
+        if(peer.iceConnectionState==="connected" || peer.iceConnectionState==="completed")
+          iceConnectedMs??=performance.now()-iceStart;
+      };
       pc.onconnectionstatechange = () => {
         if (peer.connectionState === "failed") fallback();
       };
@@ -720,6 +756,8 @@ export function bindSurface() {
       let offered = false;
       peer.onicecandidate = ({candidate}) => {
         if (!candidate?.candidate || closed || wsOnly || rtcFallbackPending) return;
+        if (candidate.type==="relay" || candidate.candidate.includes(" typ relay "))
+          firstRelayMs??=performance.now()-iceStart;
         if (offered) signal({candidate});
         else pending.push(candidate);
       };
@@ -815,7 +853,7 @@ export function bindSurface() {
       const quiet=setting==="auto" && rtcReady && !video && !wsOnly &&
         frameWait.hidden && stats?.idle===true && now-lastReply<2000 &&
         now-lastInputAttempt>1000 && now-lastPresentation<900 && !adaptive.bad &&
-        !probe && !armed && !keyboardOpen() && !pointers.size;
+        !probe && !armed && !composing && !virtualDeleteHeld && !physicalKeys.size && !pointers.size;
       if (!quiet) quietSince=undefined;
       else quietSince??=now;
       const target=setting!=="auto" ? Number(setting)
@@ -1076,6 +1114,7 @@ export function bindSurface() {
         awaitFrame(15000);
         inputFenceSupported=m.inputFenceSupported===true;
         latencyTraceSupported=m.latencyTraceSupported===true;
+        focusSupported=m.focusSupported===true;
         idleFpsSupported = m.idleFpsSupported === true;
         fieldProbeSupported = m.fieldProbeSupported === true;
         sendIdleFps();
@@ -1270,6 +1309,7 @@ export function bindSurface() {
             ["Codec tercihi", codecPreference === "auto" ? "Otomatik" : codecPreference !== "h264" && (video ? !hevcActive : (inboundRtcCodec ?? rtcCodec) === "h264") ? "H.265 · H.264 yedeği" : codecPreference !== "h264" ? "H.265" : "H.264"],
             ...(rtcCodec === "h265" && !video && (rtcHevcLevel??NaN) < 150 ? [["HEVC profil sınırı", "1200×750 · 30 FPS"]] : []),
             ["Bit hızı hedefi", "%" + adaptive.budget],
+            ...(stats?.focused ? [["Netlik önceliği","Görünen alan"]] : []),
             ["Mac kodlayıcı",stats? (stats.hw?"Donanım":"Yazılım"):"—"],
             ["Telefon çözücü", video ? (wsHardwarePreference===true?"Donanım öncelikli (doğrulanmadı)":wsHardwarePreference===false?"Otomatik (doğrulanmadı)":"WebCodecs · bilinmiyor") : decoderInfo??"RTC · bilinmiyor"],
             ["Ek video kuyruğu / jitter",fmt(queueMs)+" / "+fmt(jitterMs)+" ms"],
@@ -1288,6 +1328,8 @@ export function bindSurface() {
               "RTT WS / DC / ICE",
               fmt(wsMs) + " / " + fmt(dcMs) + " / " + fmt(iceMs) + " ms",
             ],
+            ...(!video && iceConnectedMs!==undefined ?
+              [["İlk TURN adayı / ICE bağlantısı",fmt(firstRelayMs)+" / "+fmt(iceConnectedMs)+" ms"]] : []),
             ...(mediaIcePath ? [["Görüntü ICE yolu",mediaIcePath]] : []),
             ...(dcIcePath ? [["DataChannel ICE yolu",dcIcePath]] : []),
             ["Düşen kaynak / alıcı", (stats?.drops ?? "—") + " / " + drops],
@@ -1671,6 +1713,7 @@ export function bindSurface() {
       viewport.scrollLeft = 0;
       viewport.scrollTop = 0;
     }
+    updateFocus();
   }
   let selection:{point:Point;timer:Timer}|null = null;
   function clearHold(g:Gesture|null) {

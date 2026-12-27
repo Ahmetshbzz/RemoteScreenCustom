@@ -138,7 +138,7 @@ import VideoToolbox
         burst.submitted(at: t, generation: nil)
       }
     }
-    precondition(repeats == 11 && !burst.isActive(at: 0.41))
+    precondition(repeats == 5 && !burst.isActive(at: 0.41))
     precondition(!burst.shouldRepeat(at: 0.55, force: false))
     precondition(burst.shouldRepeat(at: 0.65, force: false))
     burst.willPostInput(at: 1, keyboard: true)
@@ -150,6 +150,12 @@ import VideoToolbox
     burst.submitted(at: 1.13, generation: nil)
     precondition(!burst.shouldRepeat(at: 1.19, force: false))
     print("PASS short typing burst, minor damage, idle return and cancellation")
+    var scrollInput = FrameCadence()
+    scrollInput.submitted(at: 0, generation: nil)
+    scrollInput.willPostInput(at: 0.01, scrolling: true)
+    precondition(!scrollInput.shouldRepeat(at: 0.05, force: false))
+    precondition(scrollInput.shouldSubmitSample(at: 0.051, meaningful: false, force: false))
+    print("PASS typing repeats \(repeats) in 400ms, scroll sends minor updates without preemptive duplicates")
     var freshInput = FrameCadence(); freshInput.interacted(at: 1.0); freshInput.interacted(at: 0.9)
     precondition(freshInput.hasRecentInput(at: 1.001) && !freshInput.hasRecentInput(at: 1.251))
     print("PASS latest-frame mailbox coalesces 1000 callbacks; input fast path bounded; dirty metadata classified")
@@ -326,6 +332,35 @@ import VideoToolbox
       }
       CVPixelBufferUnlockBaseAddress(pixel, [])
       return pixel
+    }
+    // The focus filter must never alter source surfaces or the visible
+    // text. Pad the visible bounds, preserve UV and bound the pool.
+    do {
+      let filter = FocusFilter()
+      precondition(FocusRegion([-1,0,500,500]) == nil)
+      precondition(FocusRegion([0,0,1000,1000]) == nil)
+      precondition(FocusRegion([0,0,0,500]) == nil)
+      let region = FocusRegion([250,250,750,750])!
+      let src = makeBuffer(16)
+      func pixel(_ image: CVPixelBuffer, _ x: Int, _ y: Int, plane: Int = 0, write: UInt8? = nil) -> UInt8 {
+        CVPixelBufferLockBaseAddress(image, [])
+        defer { CVPixelBufferUnlockBaseAddress(image, []) }
+        let ptr = CVPixelBufferGetBaseAddressOfPlane(image,plane)!.assumingMemoryBound(to: UInt8.self)
+        let offset = y * CVPixelBufferGetBytesPerRowOfPlane(image,plane) + x
+        if let write { ptr[offset] = write }
+        return ptr[offset]
+      }
+      for x in [12, 28, 64, 99, 118] { _ = pixel(src, x, 40, write: 230) }
+      _ = pixel(src, 12, 2, plane: 1, write: 119)
+      let first = filter.render(src, region: region)!
+      let second = filter.render(src, region: region)!
+      withExtendedLifetime((first,second)) {
+        precondition(filter.render(src, region: region) == nil)
+        for x in [28,64,99] { precondition(pixel(first,x,40) == 230) }
+        precondition(pixel(first,12,40) < 100 && pixel(first,118,40) < 100)
+        precondition(pixel(src,12,40) == 230 && pixel(first,12,2,plane:1) == 119)
+      }
+      print("PASS focus preserves viewport, margin, color and source; two surfaces maximum")
     }
     // Inject complete callbacks at 60 Hz even on unchanged pixels, as
     // observed on the Mac compositor. Exercise the exact production gate.

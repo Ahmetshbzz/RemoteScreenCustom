@@ -11,7 +11,7 @@ final class Input {
   private let readField: (Int, CGPoint) -> Void
   private let probeStart: (Int, Double, Double) -> Void
   private let probePosted: (Int, Double) -> Void
-  enum Interaction { case keyboard, tap }
+  enum Interaction { case keyboard, tap, scroll }
   private let beforeInput: (Double, Interaction) -> Void
   init(permissions: @escaping () -> Bool = { CGPreflightScreenCaptureAccess() && AXIsProcessTrusted() },
        readField: @escaping (Int, CGPoint) -> Void = { probeField($0, at: $1) },
@@ -163,6 +163,7 @@ final class Input {
           wheel2: Int32(dx),
           wheel3: 0)
         {
+          beforeInput(now(), .scroll)
           scroll.flags = []
           scroll.post(tap: .cghidEventTap)
         }

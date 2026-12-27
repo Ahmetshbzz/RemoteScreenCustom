@@ -29,7 +29,6 @@ final class EncoderSlots: @unchecked Sendable {
   }
 }
 
-
 // ScreenCaptureKit delivers real changes immediately. Only duplicate frames are
 // paced here; keeping capture and input at 60 Hz preserves interaction latency.
 struct FrameCadence {
@@ -47,6 +46,8 @@ struct FrameCadence {
   private var lastChange = -Double.infinity
   private var lastInput = -Double.infinity
   private var typingUntil = -Double.infinity
+  private var typingBurstUntil = -Double.infinity
+  private var scrollingUntil = -Double.infinity
   private var deferDuplicatesUntil = -Double.infinity
   private var lastSubmit = -Double.infinity
   private var lastEncode = -Double.infinity
@@ -68,8 +69,17 @@ struct FrameCadence {
   mutating func interacted(at time: Double) { lastInput = max(lastInput, time) }
   // Leave the encoder free for the first changed frame after a key or tap.
   // Never postpone a new sample, encoder retry or requested keyframe.
-  mutating func willPostInput(at time: Double, keyboard: Bool = false) {
-    if keyboard { typingUntil = max(typingUntil, time + 0.40) }
+  mutating func willPostInput(at time: Double, keyboard: Bool = false, scrolling: Bool = false) {
+    if keyboard {
+      typingUntil = max(typingUntil, time + 0.40)
+      typingBurstUntil = max(typingBurstUntil, time + 0.10)
+    }
+    if scrolling {
+      scrollingUntil = max(scrollingUntil, time + 0.12)
+      typingUntil = -Double.infinity
+    } else {
+      scrollingUntil = -Double.infinity
+    }
     interacted(at: time)
     deferDuplicatesUntil = max(deferDuplicatesUntil, time + 2 * Self.activeInterval)
   }
@@ -95,6 +105,8 @@ struct FrameCadence {
   }
   mutating func suspend() {
     typingUntil = -Double.infinity
+    typingBurstUntil = -Double.infinity
+    scrollingUntil = -Double.infinity
     suspended = true
     discardLatest()
   }
@@ -130,9 +142,12 @@ struct FrameCadence {
     // Small text updates can otherwise be separated by a full idle interval.
     // Keep the decoder fed briefly between keystrokes, at most 30 repeats/s.
     let earliest = max(ready, deferDuplicatesUntil)
-    let typing = max(earliest, lastSubmit + 1.9 * Self.activeInterval)
-    if typing < typingUntil { return typing }
-    let pendingInput = lastInput > lastSubmit
+    // Two fast repeats after a key, then 10 Hz while waiting for the
+    // next keystroke. Scrolling needs only real changes and the settle frame.
+    let burst = max(earliest, lastSubmit + 1.9 * Self.activeInterval)
+    let typing = burst < typingBurstUntil ? burst : max(earliest, lastSubmit + 0.1)
+    if typing < typingUntil && time >= scrollingUntil { return typing }
+    let pendingInput = lastInput > lastSubmit && time >= scrollingUntil
     let quietInterval = motionRun >= 3 ? min(Self.settleDelay, idleInterval) : idleInterval
     let interval = pendingInput ? Self.activeInterval * 0.85 : quietInterval
     return max(earliest, lastChange + Self.activeInterval * 1.45, lastSubmit + interval)

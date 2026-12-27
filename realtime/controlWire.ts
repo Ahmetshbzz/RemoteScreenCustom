@@ -4,12 +4,12 @@ import { nativeLatency,serverLatency } from "./latencyTrace.ts";
 import type { NativeLatency,ServerLatency } from "./latencyTrace.ts";
 import { validFieldRect } from "./fieldKeyboard.ts";
 import type { FieldRect } from "./fieldKeyboard.ts";
-export interface CaptureStats {capture?:number;encode?:number;drops?:number;seq?:number;time?:number;hw?:boolean;hevc?:boolean;idle?:boolean;}
+export interface CaptureStats {capture?:number;encode?:number;drops?:number;seq?:number;time?:number;hw?:boolean;hevc?:boolean;idle?:boolean;focused?:boolean;}
 export interface ControlMessage {
   displayPixels?:string; detailFallback?:boolean;
   error?:string; permissionPending?:boolean; inputRejected?:boolean; dictation?:boolean; known?:boolean; initial?:boolean;
   clipboard?:number; available?:boolean; fields?:FieldRect[]; fieldProbe?:number; fieldTap?:number; fieldType?:number; fieldRect?:FieldRect;
-  idleFps?:number; ice?:RTCIceServer[]; rtcOnly?:boolean; idleFpsSupported?:boolean; fieldProbeSupported?:boolean; inputFenceSupported?:boolean; inputBarrierAck?:number;
+  idleFps?:number; ice?:RTCIceServer[]; rtcOnly?:boolean; idleFpsSupported?:boolean; focusSupported?:boolean; fieldProbeSupported?:boolean; inputFenceSupported?:boolean; inputBarrierAck?:number;
   latencyTraceSupported?:boolean; latencyTrace?:NativeLatency; latencyReport?:ServerLatency;
   candidate?:string; answer?:RTCSessionDescriptionInit; rtcCodec?:string; rtcHevcLevel?:number; fallback?:boolean; pong?:number; stats?:CaptureStats;
 }
@@ -31,7 +31,7 @@ function captureStats(value:unknown):CaptureStats|undefined {
   if(!isRecord(value))return;
   const result:CaptureStats={};
   for(const key of ["capture","encode","drops","seq","time"] as const){const v=value[key];if(finite(v))result[key]=v;}
-  for(const key of ["hw","hevc","idle"] as const){const v=value[key];if(typeof v==="boolean"||v===0||v===1)result[key]=Boolean(v);}
+  for(const key of ["hw","hevc","idle","focused"] as const){const v=value[key];if(typeof v==="boolean"||v===0||v===1)result[key]=Boolean(v);}
   return result;
 }
 // Wire verisi yalnız kullanılabilir, tanımlı alanlarıyla panele girer.
@@ -44,7 +44,7 @@ export function decodeControlMessage(data:unknown):ControlMessage|null {
     result.displayPixels=value.displayPixels;
   if(typeof value.detailFallback==="boolean")result.detailFallback=value.detailFallback;
   for(const key of ["error","rtcCodec"] as const){const v=value[key];if(typeof v==="string")result[key]=v;}
-  for(const key of ["permissionPending","inputRejected","dictation","known","initial","available","idleFpsSupported","fieldProbeSupported","inputFenceSupported","latencyTraceSupported","rtcOnly","fallback"] as const){const v=value[key];if(typeof v==="boolean")result[key]=v;}
+  for(const key of ["permissionPending","inputRejected","dictation","known","initial","available","idleFpsSupported","focusSupported","fieldProbeSupported","inputFenceSupported","latencyTraceSupported","rtcOnly","fallback"] as const){const v=value[key];if(typeof v==="boolean")result[key]=v;}
   for(const key of ["clipboard","fieldProbe","fieldTap","fieldType","idleFps","rtcHevcLevel","pong"] as const){const v=value[key];if(finite(v))result[key]=v;}
   if(probeId(value.inputBarrierAck))result.inputBarrierAck=value.inputBarrierAck;
   const native=nativeLatency(value.latencyTrace);if(native)result.latencyTrace=native;

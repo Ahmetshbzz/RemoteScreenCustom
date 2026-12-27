@@ -51,3 +51,11 @@ test("a dropped transport after successful HEVC playback does not blacklist HEVC
   assert.equal(p.hevcBlocked,false);
   assert.equal(p.failure({available:true,attemptedHevc:true,codec:"h265",presented:false}),"avc-retry");
 });
+
+test("network handoff after live video keeps both direct and Anycast relay candidates",()=>{
+  const p=new RtcRetryPolicy();
+  const servers=[{urls:["turn:example.test:3478?transport=udp"]}];
+  assert.equal(p.failure({available:true,attemptedHevc:false,presented:true}),"rtc-retry");
+  assert.equal(p.transport(servers,true),"all");
+  assert.equal(p.failure({available:true,attemptedHevc:false,presented:false}),"websocket");
+});
