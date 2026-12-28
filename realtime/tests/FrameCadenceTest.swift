@@ -434,6 +434,81 @@ import VideoToolbox
     precondition(gate.changed(makeBuffer(60)), "Compare against the accepted reference")
     let hd = makeBuffer(48, 2048, 1280)
     precondition(gate.changed(hd), "Size changes must reset comparison")
+    // A short terminal update between idle ticks used to wait 499 ms.
+    // A single changed sample stays below both thresholds.
+    do {
+      let patch = makeBuffer(48, 2048, 1280)
+      func mark(_ count: Int) {
+        CVPixelBufferLockBaseAddress(patch, [])
+        let pixels = CVPixelBufferGetBaseAddressOfPlane(patch, 0)!.assumingMemoryBound(to: UInt8.self)
+        let pitch = CVPixelBufferGetBytesPerRowOfPlane(patch, 0)
+        for n in 0..<count { pixels[4 * pitch + 4 + 8 * n] = 184 }
+        CVPixelBufferUnlockBaseAddress(patch, [])
+      }
+      mark(1)
+      precondition(!gate.changed(patch) && !gate.localizedChange)
+      mark(12)
+      precondition(!gate.changed(patch) && gate.localizedChange)
+      precondition(!gate.changed(patch) && !gate.localizedChange)
+      precondition(!gate.changed(hd) && gate.localizedChange)
+      for fps in [2, 4, 6, 8, 10] {
+        var c = FrameCadence()
+        c.setIdleFPS(fps)
+        c.submitted(at: 0, generation: nil)
+        precondition(c.shouldSubmitSample(at: 0.001, meaningful: false, force: false, localized: true))
+        c.submitted(at: 0.001, generation: c.latestGeneration)
+        precondition(!c.shouldSubmitSample(at: 0.010, meaningful: false, force: false, localized: true))
+        precondition(!c.shouldSubmitSample(at: 0.055, meaningful: false, force: false))
+        precondition(c.localizedPending && !c.shouldRepeat(at: 0.100, force: false))
+        let due = c.nextRepeat(at: 0.055, force: false)!
+        precondition(abs(due - 0.101) < 1e-9 && c.shouldRepeat(at: due, force: false))
+        var hidden = c
+        hidden.suspend()
+        precondition(!hidden.localizedPending && hidden.nextRepeat(at: 1, force: true) == nil)
+        c.submitted(at: due, generation: nil)
+        precondition(!c.localizedPending)
+        precondition(c.nextRepeat(at: due, force: false) == due + 1.0 / Double(fps))
+        var sent = 0
+        for n in 0..<120 {
+          let t = 1.0 + Double(n)/60
+          if c.shouldSubmitSample(at: t, meaningful: false, force: false, localized: true) {
+            sent += 1
+            c.submitted(at: t, generation: c.latestGeneration)
+          }
+        }
+        precondition((17...20).contains(sent))
+        precondition(c.shouldSubmitSample(at: 3, meaningful: true, force: false))
+        c.submitted(at: 3, generation: c.latestGeneration)
+        c.willPostInput(at: 3.001, keyboard: true)
+        precondition(c.shouldSubmitSample(at: 3.002, meaningful: false, force: false))
+      }
+      let encoder = try Capture.encoder(2048, 1280, 60, 8_100_000, false)
+      defer { VTCompressionSessionInvalidate(encoder) }
+      let packets = Results()
+      var c = FrameCadence()
+      c.setIdleFPS(2)
+      c.submitted(at: 0, generation: nil)
+      func encode(_ pixel: CVPixelBuffer, at time: Double) throws {
+        try check(VTCompressionSessionEncodeFrame(encoder, imageBuffer: pixel,
+          presentationTimeStamp: CMTime(seconds: time, preferredTimescale: 1_000_000),
+          duration: .invalid, frameProperties: nil, infoFlagsOut: nil
+        ) { status, _, sample in
+          guard status == noErr, let sample, let bytes = packet(sample, now(), false, 0, 0),
+                bytes.count > 25 else { return }
+          packets.lock.withLock { packets.count += 1 }
+        })
+        c.submitted(at: time, generation: c.pendingGeneration)
+      }
+      precondition(c.shouldSubmitSample(at: 0.001, meaningful: false, force: false, localized: true))
+      try encode(patch, at: 0.001)
+      precondition(!c.shouldSubmitSample(at: 0.010, meaningful: false, force: false, localized: true))
+      let deadline = c.nextRepeat(at: 0.010, force: false)!
+      precondition(c.shouldRepeat(at: deadline, force: false))
+      try encode(hd, at: deadline)
+      try check(VTCompressionSessionCompleteFrames(encoder, untilPresentationTimeStamp: .invalid))
+      precondition(packets.count == 2)
+      print("PASS Retina patch: immediate first update, 100 ms final deadline, unchanged idle and input bypass")
+    }
     let compareStart = DispatchTime.now().uptimeNanoseconds
     for _ in 0..<120 { precondition(!gate.changed(hd)) }
     let perFrame = Double(DispatchTime.now().uptimeNanoseconds - compareStart) / 120 / 1e6

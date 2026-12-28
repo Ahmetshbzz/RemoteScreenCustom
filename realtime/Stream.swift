@@ -272,7 +272,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
     #if CAPTURE_LATENCY_TRACE
     expireLatencyProbe()
     #endif
-    if let latest, !mailbox.hasPending, cadence.shouldRepeat(at: now(), force: force) {
+    if let latest, !mailbox.hasPending, cadence.shouldRepeat(at: now(), force: force, minimumInterval: encodeInterval) {
       submit(latest, newSample: cadence.pendingGeneration == latest.generation)
     }
     scheduleRepeat()
@@ -314,7 +314,9 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
       ? delivery.damage == .substantial
       : motion.changed(image))
     let observedAt = now()
-    let wanted = cadence.shouldSubmitSample(at: observedAt, meaningful: changed, force: force)
+    let localized = !fastInput && !cadence.suspended && motion.localizedChange
+    let wanted = cadence.shouldSubmitSample(at: observedAt, meaningful: changed, force: force,
+      localized: localized)
     let frame = CapturedFrame(sample: delivery.sample, stamp: delivery.stamp,
       generation: cadence.latestGeneration)
     latest = frame
@@ -328,7 +330,11 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
       reportEvent(event.wire)
     }
     #endif
-    guard wanted else { return }
+    guard wanted else {
+      // A single late update may be the final SCK callback for this window.
+      if localized { scheduleRepeat() }
+      return
+    }
     defer { scheduleRepeat() }
     // İşçi gecikirken yeni görüntü birikmişse eskiyi atla. Bir defadan fazla
     // art arda atlama: sürekli yükte bile en güncel mevcut kare ilerlesin.
@@ -363,7 +369,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
     let options = force ? [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary : nil
     // Gerçek örneğin yeniden denenmesindeki bekleme yakalama yaşına dahildir.
     // Eski, bilinçli heartbeat tekrarlarında yaş 0 olarak kalır.
-    let age = newSample ? Int(max(0, start - frame.stamp) * 1e6) : 0
+    let age = (newSample || cadence.localizedPending) ? Int(max(0, start - frame.stamp) * 1e6) : 0
     let idle = !cadence.isActive(at: start)
     #if CAPTURE_LATENCY_TRACE
     let trace = latencyTrace.flatMap { $0.canTrace(generation: frame.generation, now: start) ? $0 : nil }

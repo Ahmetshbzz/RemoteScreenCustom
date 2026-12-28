@@ -43,6 +43,11 @@ struct FrameCadence {
   }
   static let activeTail = 0.25
   private(set) var suspended = false
+  // A terminal update does not imply continuous motion. Send the first one
+  // immediately and retain the newest surface until the next 100 ms slot.
+  private static let localizedInterval = 0.100
+  private var lastLocalized = -Double.infinity
+  private(set) var localizedPending = false
   private var lastChange = -Double.infinity
   private var lastInput = -Double.infinity
   private var typingUntil = -Double.infinity
@@ -91,6 +96,8 @@ struct FrameCadence {
   }
   mutating func resetEncoder() { lastEncode = -Double.infinity }
   mutating func discardLatest() {
+    lastLocalized = -Double.infinity
+    localizedPending = false
     pendingGeneration = nil
     motionRun = 0
     changedGeneration = nil
@@ -99,6 +106,10 @@ struct FrameCadence {
     // A typing refresh, requested keyframe or already repeated surface
     // also pays for the refinement. Never send a second one for that run.
     if generation == nil || generation != changedGeneration { motionRun = 0 }
+    if localizedPending {
+      lastLocalized = time
+      localizedPending = false
+    }
     lastSubmit = time
     lastEncode = time
     if let generation, pendingGeneration == generation { pendingGeneration = nil }
@@ -118,13 +129,15 @@ struct FrameCadence {
   func isActive(at time: Double) -> Bool {
     !suspended && (time < typingUntil || time - max(lastChange, lastInput) < Self.activeTail)
   }
-  mutating func shouldSubmitSample(at time: Double, meaningful: Bool, force: Bool) -> Bool {
+  mutating func shouldSubmitSample(at time: Double, meaningful: Bool, force: Bool, localized: Bool = false) -> Bool {
     latestGeneration &+= 1
     guard !suspended else { return false }
     if meaningful { changed(at: time) }
+    if localized { localizedPending = true }
     // Tek bir ekran değişimi, özdeş kareleri yeniden 60 Hz'e çıkarmasın.
     // Girişten sonra küçük imleç ve yazı değişimlerini de hemen ilet.
     let wanted = force || meaningful || hasRecentInput(at: time)
+      || (localizedPending && time >= lastLocalized + Self.localizedInterval)
       || time - lastSubmit >= idleInterval || pendingGeneration != nil
     if wanted { pendingGeneration = latestGeneration }
     return wanted
@@ -150,11 +163,15 @@ struct FrameCadence {
     let pendingInput = lastInput > lastSubmit && time >= scrollingUntil
     let quietInterval = motionRun >= 3 ? min(Self.settleDelay, idleInterval) : idleInterval
     let interval = pendingInput ? Self.activeInterval * 0.85 : quietInterval
-    return max(earliest, lastChange + Self.activeInterval * 1.45, lastSubmit + interval)
+    let normal = max(earliest, lastChange + Self.activeInterval * 1.45, lastSubmit + interval)
+    if localizedPending {
+      return min(normal, max(ready, lastLocalized + Self.localizedInterval))
+    }
+    return normal
   }
 
-  func shouldRepeat(at time: Double, force: Bool) -> Bool {
-    nextRepeat(at: time, force: force) == time
+  func shouldRepeat(at time: Double, force: Bool, minimumInterval: Double = 0) -> Bool {
+    nextRepeat(at: time, force: force, minimumInterval: minimumInterval) == time
   }
 }
 

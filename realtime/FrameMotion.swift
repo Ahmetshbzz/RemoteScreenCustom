@@ -8,14 +8,19 @@ final class FrameMotion {
   private var reference = [UInt32]()
   private var width = 0, height = 0
   private let stride = 8
+  // Below the full-motion threshold, distinguish a short text update from
+  // a blinking caret. The cadence coalesces these changes at a lower rate.
+  private(set) var localizedChange = false
 
   func reset() {
+    localizedChange = false
     reference.removeAll(keepingCapacity: true)
     width = 0
     height = 0
   }
 
   func changed(_ image: CVPixelBuffer) -> Bool {
+    localizedChange = false
     let format = CVPixelBufferGetPixelFormatType(image)
     guard format == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
         || format == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
@@ -47,7 +52,7 @@ final class FrameMotion {
     let uvPtr = uvPlane.assumingMemoryBound(to: UInt8.self)
     let limit = max(6, (count + 499) / 500)
     let step = stride
-    let meaningful = reference.withUnsafeMutableBufferPointer { grid -> Bool in
+    let accepted = reference.withUnsafeMutableBufferPointer { grid -> Bool in
       // Identical samples need one equality check and no writes. On motion
       // stop comparing at the threshold and refresh the entire reference.
       // Never refresh just the changed cells: subthreshold deltas accumulate.
@@ -71,7 +76,8 @@ final class FrameMotion {
             }
           }
         }
-        if altered < limit { return false }
+        if altered < 6 { return false }
+        localizedChange = altered < limit
       }
       for row in 0..<rows {
         let y = min(h - 1, row * step + step / 2)
@@ -85,8 +91,8 @@ final class FrameMotion {
       }
       return true
     }
-    if meaningful { width = w; height = h }
-    return meaningful
+    if accepted { width = w; height = h }
+    return accepted && !localizedChange
   }
 
   private static func pack(_ l: UInt8, _ u: UInt8, _ v: UInt8) -> UInt32 {
