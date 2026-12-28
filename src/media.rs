@@ -640,7 +640,11 @@ fn valid_input(v: &Value) -> bool {
         Some("fieldProbe") => point() && bounded("probeID", 1, 2_147_483_647),
         Some("dragHold") => true,
         Some("text") => text(),
-        Some("edit") => text() && bounded("move", -512, 512) && bounded("erase", 0, 512),
+        Some("edit") => text() && bounded("move", -512, 512) && bounded("erase", 0, 512)
+            && v.get("expected").is_none_or(|expected| {
+                v["move"] == 0 && bounded("erase", 2, 512) && expected.as_str()
+                    .is_some_and(|text| (1..=512).contains(&text.encode_utf16().count()))
+            }),
         Some("key") => {
             matches!(
                 v["key"].as_str(),
@@ -807,6 +811,8 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
                         send(&mut ws, json!({"permissionPending":true})).await?;
                     } else if cfg!(target_os = "macos") && let Some(fps) = idle_fps(&value["idleFps"]) {
                         send(&mut ws,json!({"idleFps":fps})).await?;
+                    } else if value["textChanged"] == true {
+                        send(&mut ws, json!({"textChanged":true})).await?;
                     } else if value["inputRejected"] == true {
                         reject_input(&mut ws).await?;
                     } else if !paused.load(std::sync::atomic::Ordering::Relaxed)
@@ -1324,6 +1330,9 @@ mod tests {
         assert!(valid_input(&json!({"kind":"tap","x":0.5,"y":0.5,"latencyProbe":7})));
         assert!(!valid_input(&json!({"kind":"tap","x":0.5,"y":0.5,"latencyProbe":0})));
         assert!(!valid_input(&json!({"kind":"text","text":"test","latencyProbe":7})));
+        assert!(valid_input(&json!({"kind":"edit","move":0,"erase":3,"text":"","expected":"İ😀x"})));
+        assert!(!valid_input(&json!({"kind":"edit","move":1,"erase":3,"text":"","expected":"İ😀x"})));
+        assert!(!valid_input(&json!({"kind":"edit","move":0,"erase":3,"text":"","expected":"😀".repeat(257)})));
     }
     #[test]
     fn hevc_and_avc_frames_cannot_cross_negotiated_codec() {

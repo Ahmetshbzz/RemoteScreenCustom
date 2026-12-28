@@ -567,6 +567,8 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
         }
       case .rejected:
         reportEvent(["inputRejected": true])
+      case .textChanged:
+        reportEvent(["textChanged": true])
       case .permissionLost:
         reportEvent(["permissionLost": true])
         input.release()

@@ -3,11 +3,24 @@ import ApplicationServices
 import CoreGraphics
 import ScreenCaptureKit
 
-enum InputResult: Equatable { case accepted, rejected, permissionLost }
+private func controlKeyEvent(_ code: CGKeyCode, down: Bool, flags: CGEventFlags = []) -> CGEvent? {
+  guard let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down) else { return nil }
+  event.flags = flags
+  if code == 51 {
+    // Targeted events need the delete character as well as the virtual code.
+    var delete: UniChar = 0x7f
+    event.keyboardSetUnicodeString(stringLength: 1, unicodeString: &delete)
+  }
+  return event
+}
+
+enum InputResult: Equatable { case accepted, rejected, textChanged, permissionLost }
 
 @MainActor
 final class Input {
   private let permissions: () -> Bool
+  private let selectRange: @MainActor (String) -> TextSelectionResult
+  private let postEditEvent: (CGEvent, pid_t?) -> Void
   private let readField: (Int, CGPoint) -> Void
   private let probeStart: (Int, Double, Double) -> Void
   private let probePosted: (Int, Double) -> Void
@@ -17,18 +30,27 @@ final class Input {
        readField: @escaping (Int, CGPoint) -> Void = { probeField($0, at: $1) },
        probeStart: @escaping (Int, Double, Double) -> Void = { _, _, _ in },
        probePosted: @escaping (Int, Double) -> Void = { _, _ in },
-       beforeInput: @escaping (Double, Interaction) -> Void = { _, _ in }) {
+       beforeInput: @escaping (Double, Interaction) -> Void = { _, _ in },
+       selectRange: @escaping @MainActor (String) -> TextSelectionResult = { selectTextBeforeCaret($0) },
+       postEditEvent: @escaping (CGEvent, pid_t?) -> Void = { event, pid in
+         if let pid { event.postToPid(pid) }
+         else { event.post(tap: .cghidEventTap) }
+       }) {
     self.readField = readField
     self.permissions = permissions
     self.probeStart = probeStart
     self.probePosted = probePosted
     self.beforeInput = beforeInput
+    self.selectRange = selectRange
+    self.postEditEvent = postEditEvent
   }
   func receive(_ line: String) -> InputResult {
     let receivedAt = now()
     guard permissions() else { return .permissionLost }
     guard let req = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any] else { return .rejected }
-    return handle(req, receivedAt: receivedAt)["ok"] as? Bool == true ? .accepted : .rejected
+    let result = handle(req, receivedAt: receivedAt)
+    if result["textChanged"] as? Bool == true { return .textChanged }
+    return result["ok"] as? Bool == true ? .accepted : .rejected
   }
   private let keyboard = Keyboard()
   var dragging: CGPoint?
@@ -72,19 +94,30 @@ final class Input {
         let erase = req["erase"] as? Int, (0...512).contains(erase),
         let text = req["text"] as? String, text.utf16.count <= 512
       else { return ["ok": false] }
+      var target: pid_t?
+      func post(_ event: CGEvent) {
+        postEditEvent(event, target)
+      }
       func press(_ code: CGKeyCode, _ count: Int) {
         for _ in 0..<count {
           for down in [true, false] {
-            let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)
-            event?.flags = []
-            event?.post(tap: .cghidEventTap)
+            if let event = controlKeyEvent(code, down: down) { post(event) }
           }
         }
       }
       beforeInput(now(), .keyboard)
       press(move < 0 ? 123 : 124, abs(move))
-      press(51, erase)
-      if !text.isEmpty { keyboard.events(for: text) { $0.post(tap: .cghidEventTap) } }
+      if erase > 1, move == 0, let expected = req["expected"] as? String,
+        expected.count == erase, expected.utf16.count <= 512 {
+        switch selectRange(expected) {
+        case .selected(let pid): target = pid; press(51, 1)
+        case .unavailable: press(51, erase)
+        case .changed: return ["ok": false, "textChanged": true]
+        }
+      } else {
+        press(51, erase)
+      }
+      if !text.isEmpty { keyboard.events(for: text, emit: post) }
       releaseStuckModifiers()
     } else if kind == "text" {
       guard let text = req["text"] as? String, text.utf16.count <= 512 else {
@@ -106,9 +139,7 @@ final class Input {
       if ["Tab","Enter","Escape"].contains(key) { invalidateFieldMap() }
       let shifted = req["shift"] as? Bool == true
       func keyEvent(_ code: CGKeyCode, down: Bool, flags: CGEventFlags) {
-        let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)
-        event?.flags = flags
-        event?.post(tap: .cghidEventTap)
+        controlKeyEvent(code, down: down, flags: flags)?.post(tap: .cghidEventTap)
       }
       // Flag-only Shift olayları fiziksel tuşu basılı bırakabilir.
       if shifted { keyEvent(56, down: true, flags: .maskShift) }

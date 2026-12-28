@@ -1072,6 +1072,11 @@ export function bindSurface() {
         awaitFrame(35000);
         return;
       }
+      if (m.textChanged === true) {
+        fieldChanged();
+        feedback("Mac’teki metin veya imleç değişti. Düzenlemek istediğin alanı yeniden seç.");
+        return;
+      }
       if (m.inputRejected === true) {
         feedback("Giriş olayı geçersiz; bağlantı açık.");
         return;
@@ -2827,6 +2832,12 @@ export function bindSurface() {
     resetTextBuffer();
     refocus();
   }
+  function restoreUnsentText() {
+    editor.value = shadowText || SENTINEL;
+    const offset = shadowText ? shadow.slice(0, cursor).join("").length : SENTINEL.length;
+    editor.setSelectionRange?.(offset, offset);
+    feedback("Düzenleme gönderilemedi. Bağlantıyı kontrol et.");
+  }
   function flushText() {
     const raw = editor.value;
     const value = raw.includes(SENTINEL_CHAR) ? raw.split(SENTINEL_CHAR).join("") : raw;
@@ -2835,8 +2846,8 @@ export function bindSurface() {
     const last = shadow.at(-1);
     if (last && cursor === shadow.length && value.length + last.length === shadowText.length &&
         shadowText.startsWith(value) && raw === value) {
-      if (send({kind:"key", key:"Backspace"}) === false || !value || privateMode)
-        return resetTextBuffer();
+      if (send({kind:"key", key:"Backspace"}) === false) return restoreUnsentText();
+      if (!value || privateMode) return resetTextBuffer();
       shadow.pop();
       shadowText = value;
       cursor--;
@@ -2849,7 +2860,8 @@ export function bindSurface() {
         /^[ -~ÇĞİÖŞÜçğıöşü]$/.test(value.slice(-1)) &&
         (!shadow.length || /^[ -~ÇĞİÖŞÜçğıöşü]$/.test(shadow[shadow.length - 1]!))) {
       const text = value.slice(-1);
-      if (send({kind:"text", text}) === false || privateMode) return resetTextBuffer();
+      if (send({kind:"text", text}) === false) return restoreUnsentText();
+      if (privateMode) return resetTextBuffer();
       shadow.push(text);
       shadowText = value;
       cursor++;
@@ -2888,16 +2900,17 @@ export function bindSurface() {
       feedback("Bir alanda en fazla 512 karakter");
       return;
     }
+    const removed = move === 0 && erase > 1 ? shadow.slice(from, from + erase).join("") : "";
+    // Keep the full command below the DataChannel packet limit.
+    const expected = removed && removed.length <= 512 &&
+      JSON.stringify([insert, removed]).length <= 1200 ? removed : undefined;
     const message:InputCommand =
       !move && !erase
         ? { kind: "text", text: insert }
         : !move && erase === 1 && !insert
           ? { kind: "key", key: "Backspace" }
-          : { kind: "edit", move, erase, text: insert };
-    if (send(message) === false) {
-      resetTextBuffer();
-      return;
-    }
+          : { kind: "edit", move, erase, text: insert, ...(expected ? { expected } : {}) };
+    if (send(message) === false) return restoreUnsentText();
     shadow = next;
     shadowText = value;
     cursor = next.length - tail;
