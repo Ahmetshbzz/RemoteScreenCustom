@@ -225,14 +225,17 @@ install_chatgpt() {
   done
 }
 
-install_desktop_utilities() {
-  log "Installing iTerm2 and RedButtonQuit"
+install_redbuttonquit() {
+  log "Installing RedButtonQuit"
+  /bin/bash "$ROOT/bootstrap/install-redbuttonquit.sh"
+}
+
+install_iterm2() {
+  log "Installing iTerm2"
   # Mevcut terminali yeniden kurma veya kapatma.
   if [ ! -d /Applications/iTerm.app ] && [ ! -d "$HOME_DIR/Applications/iTerm.app" ]; then
-    brew_install cask iterm2 || echo "iTerm2 installation failed; rerun setup to retry." >&2
+    brew_install cask iterm2
   fi
-  # Yardımcı uygulama kurulamazsa ana panel kurulumu devam eder.
-  /bin/bash "$ROOT/bootstrap/install-redbuttonquit.sh" || echo "RedButtonQuit installation failed; rerun setup to retry." >&2
 }
 
 install_opencode() {
@@ -759,6 +762,8 @@ health_check() {
 
 main() {
   check_session
+  # Run independently of the panel build and public tunnel.
+  optional_install "RedButtonQuit" install_redbuttonquit
   ensure_xcode
   first_login_preferences
   set_login_password
@@ -775,7 +780,7 @@ main() {
   grant_permissions
   health_check
   optional_install "BlackHole 2ch" install_blackhole
-  optional_install "Desktop utilities" install_desktop_utilities
+  optional_install "iTerm2" install_iterm2
   optional_install "Antigravity CLI" install_antigravity_cli
   optional_install "OpenCode" install_opencode
   if [ "${#warnings[@]}" -gt 0 ]; then
