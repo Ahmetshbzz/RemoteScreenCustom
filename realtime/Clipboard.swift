@@ -51,27 +51,38 @@ import ApplicationServices
   }
   let incoming = FileHandle.standardInput.readDataToEndOfFile()
   guard operation == "--paste",
-    let target = NSWorkspace.shared.frontmostApplication?.processIdentifier,
-    writePlainText(incoming, to: board)
+    let revision = pasteIntoFrontmost(incoming, board: board,
+      frontmost: { NSWorkspace.shared.frontmostApplication?.processIdentifier },
+      deliver: { pid, events in
+        for event in events { event.postToPid(pid) }
+      })
   else { return false }
-  // Give the pasteboard server time to publish the new item before ⌘V.
-  let change = NSPasteboard.general.changeCount
-  Thread.sleep(forTimeInterval: 0.045)
-  guard target == NSWorkspace.shared.frontmostApplication?.processIdentifier,
-    change == NSPasteboard.general.changeCount
-  else { return false }
-  guard readPlainText(board, revision: change) == incoming else { return false }
-  // Prefer insertion at the actual selection in standard editable controls.
-  // Do not read the contents, and never send a second paste after success.
-  guard let inserted = insertSelectedText(String(decoding: incoming, as: UTF8.self), target: target) else { return false }
-  if !inserted {
-    guard target == NSWorkspace.shared.frontmostApplication?.processIdentifier,
-      change == board.changeCount else { return false }
-    releaseStuckModifiers()
-    guard shortcut("paste") else { return false }
-  }
-  FileHandle.standardOutput.write(Data("\(change)\n".utf8))
+  FileHandle.standardOutput.write(Data("\(revision)\n".utf8))
   return true
+}
+
+@MainActor func pasteIntoFrontmost(
+  _ incoming: Data, board: NSPasteboard, frontmost: () -> pid_t?,
+  deliver: (pid_t, [CGEvent]) -> Void
+) -> Int? {
+  // Use the application's own paste behavior, including undo and formatting.
+  // AXSelectedText setters can return success without inserting any text.
+  guard let target = frontmost(),
+    let (key, _, flags) = shortcutStroke("paste"),
+    let down = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: true),
+    let up = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: false),
+    writePlainText(incoming, to: board)
+  else { return nil }
+  down.flags = flags
+  up.flags = flags
+  let revision = board.changeCount
+  // Let the click and pasteboard publication settle before sending the key.
+  Thread.sleep(forTimeInterval: 0.045)
+  guard readPlainText(board, revision: revision) == incoming, frontmost() == target else { return nil }
+  // Send a single pair to the original process. Avoid global modifier events
+  // and do not retry an operation whose effect cannot be observed here.
+  deliver(target, [down, up])
+  return revision
 }
 
 // Posting a key with Command/Control/Shift flags can leave that modifier down.
@@ -127,28 +138,4 @@ func shortcut(_ action: String) -> Bool {
   }
   releaseStuckModifiers()
   return true
-}
-
-
-@MainActor func insertSelectedText(_ text: String, target: pid_t) -> Bool? {
-  let app = AXUIElementCreateApplication(target)
-  AXUIElementSetMessagingTimeout(app, 0.2)
-  var focus: CFTypeRef?
-  guard AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &focus) == .success,
-    let focus, CFGetTypeID(focus) == AXUIElementGetTypeID() else { return false }
-  let field = focus as! AXUIElement
-  var role: CFTypeRef?
-  var subrole: CFTypeRef?
-  var writable = DarwinBoolean(false)
-  let selection = kAXSelectedTextAttribute as CFString
-  AXUIElementCopyAttributeValue(field, kAXSubroleAttribute as CFString, &subrole)
-  guard AXUIElementCopyAttributeValue(field, kAXRoleAttribute as CFString, &role) == .success,
-    ["AXTextArea", "AXTextField", "AXComboBox"].contains(role as? String ?? ""),
-    subrole as? String != "AXSecureTextField",
-    AXUIElementIsAttributeSettable(field, selection, &writable) == .success, writable.boolValue,
-    NSWorkspace.shared.frontmostApplication?.processIdentifier == target else { return false }
-  let result = AXUIElementSetAttributeValue(field, selection, text as CFString)
-  // A timed-out request may have reached the app. Never paste twice.
-  if result == .cannotComplete { return nil }
-  return result == .success
 }

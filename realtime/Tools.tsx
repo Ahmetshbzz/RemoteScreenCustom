@@ -190,7 +190,7 @@ export default function Tools({ surface, closeStats }: {surface:React.RefObject<
           received(result.revision);
           surface.current?.afterPaste();
           if (!inline) close();
-          notify({ done: "Metin Mac’e gönderildi" });
+          notify({ done: "Metin Mac panosuna aktarıldı" });
         }
       } else {
         // Safari requires write() inside the original activation. Resolve data later.

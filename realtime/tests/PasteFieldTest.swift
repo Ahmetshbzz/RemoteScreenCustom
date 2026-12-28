@@ -1,43 +1,33 @@
-// Run standalone with Clipboard.swift. Uses only its own temporary test window.
+// Run standalone with Clipboard.swift. Only use a private pasteboard.
 import AppKit
 
 @main struct PasteFieldTest {
   @MainActor static func main() {
-    let text = "Türkçe İı şçğ \n✅"
-    if let id = CommandLine.arguments.dropFirst().first.flatMap(Int32.init) {
-      guard id == getppid(), NSWorkspace.shared.frontmostApplication?.processIdentifier == id else {
-        exit(4)
-      }
-      exit(insertSelectedText(text, target: id) == true ? 0 : 5)
+    let text = Data("Türkçe İı şçğ \n✅".utf8)
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    let target: pid_t = 123
+    var sent = 0
+    let revision = pasteIntoFrontmost(text, board: board, frontmost: { target }) { pid, events in
+      sent += 1
+      precondition(pid == target)
+      precondition(readPlainText(board) == text)
+      precondition(events.map(\.type) == [.keyDown, .keyUp])
+      precondition(events.allSatisfy {
+        $0.flags.contains(.maskCommand) && $0.getIntegerValueField(.keyboardEventKeycode) == 9
+      })
     }
-    let app = NSApplication.shared
-    app.setActivationPolicy(.regular)
-    let window = NSWindow(
-      contentRect: NSRect(x: 100, y: 160, width: 450, height: 160),
-      styleMask: [.titled], backing: .buffered, defer: false)
-    window.title = "Remote Screen • Pano testi"
-    let field = NSTextView(frame: window.contentView!.bounds)
-    window.contentView = field
-    field.string = "öncesi | sonrası"
-    field.setSelectedRange(NSRange(location: 7, length: 1))
-    window.makeKeyAndOrderFront(nil)
-    window.makeFirstResponder(field)
-    app.activate(ignoringOtherApps: true)
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
-      let p = Process()
-      p.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])
-      p.arguments = [String(getpid())]
-      p.terminationHandler = { proc in
-        DispatchQueue.main.async {
-          print("child", proc.terminationStatus)
-          let ok = field.string == "öncesi " + text + " sonrası"
-          print("Native selection insertion:", ok)
-          exit(ok ? 0 : 1)
-        }
-      }
-      try! p.run()
+    precondition(revision == board.changeCount && sent == 1)
+    var focusChecks = 0
+    let moved = pasteIntoFrontmost(text, board: board, frontmost: {
+      focusChecks += 1
+      return focusChecks == 1 ? target : target + 1
+    }) { _, _ in preconditionFailure("Must not deliver to the wrong app") }
+    precondition(moved == nil)
+    let missing = pasteIntoFrontmost(text, board: board, frontmost: { nil }) { _, _ in
+      preconditionFailure("Must not deliver without a target")
     }
-    DispatchQueue.main.asyncAfter(deadline: .now() + 5) { exit(3) }
-    app.run()
+    precondition(missing == nil)
+    print("PASS first paste sends one Command-V pair with the new clipboard and rejects changed focus")
   }
 }
