@@ -419,6 +419,16 @@ build_and_deploy() {
   deploy_binaries
 }
 
+check_upgrade_identity() {
+  local installed="$1" candidate="$2" requirement
+  [ -d "$installed" ] || return 0
+  requirement=$(codesign -dr - "$installed" 2>&1 | sed -n 's/^# //;s/^designated => //p') || return 1
+  if [ -z "$requirement" ] || ! codesign --verify --strict -R "=$requirement" "$candidate"; then
+    echo "Signing identity changed. Preserving the installed Remote Screen and its permissions." >&2
+    return 1
+  fi
+}
+
 deploy_binaries() {
   swiftc -O realtime/service/DisplayMode.swift realtime/service/DisplayTool.swift -o target/display-mode
   local stage
@@ -433,15 +443,12 @@ deploy_binaries() {
     install -m 700 "$ROOT/target/$file" "$stage/$file"
   done
   RS_MAC_PASSWORD="$MAC_PASSWORD" "$ROOT/realtime/service/sign.sh" "$stage/bin/remote-screen" "$stage/capture" "$stage/receiver" "$stage/speaker" "$stage/display-mode"
-  for file in bin/remote-screen capture receiver speaker display-mode; do
-    mv -f "$stage/$file" "$SUPPORT/$file"
+  install -m 700 "$ROOT/realtime/service/watchdog.sh" "$stage/watchdog.sh"
+  for file in "$stage/Remote Screen.app" "$stage"/{bin/remote-screen,capture,receiver,speaker,display-mode}; do
+    codesign --verify --strict "$file"
   done
-  install -m 700 "$ROOT/realtime/service/watchdog.sh" "$SUPPORT/watchdog.sh"
-  if [ -d "$APP" ]; then mv "$APP" "$stage/previous.app"; fi
-  if ! mv "$stage/Remote Screen.app" "$APP"; then
-    if [ -d "$stage/previous.app" ]; then mv "$stage/previous.app" "$APP"; fi
-    return 1
-  fi
+  check_upgrade_identity "$APP" "$stage/Remote Screen.app"
+  python3 "$ROOT/realtime/service/deploy.py" "$stage" "$SUPPORT" "$APP"
   rm -rf "$stage"
 }
 
@@ -714,17 +721,38 @@ wait_for_quick_tunnel() {
   exit 1
 }
 
-prepare_origin() {
+check_tunnel_inputs() {
   local token="$SUPPORT/tunnel.token"
+  [[ "$PUBLIC_HOST" =~ ^[a-zA-Z0-9.-]+$ ]] || { echo "Invalid public host" >&2; return 1; }
+  if [ -L "$token" ] || { [ -e "$token" ] && { [ ! -f "$token" ] || [ ! -s "$token" ]; }; }; then
+    echo "Invalid tunnel.token" >&2
+    return 1
+  fi
   if [ -n "${RS_TUNNEL_TOKEN_FILE:-}" ]; then
-    [ -s "$RS_TUNNEL_TOKEN_FILE" ] || { echo "Empty or missing tunnel token" >&2; return 1; }
-    if [ -e "$token" ]; then
-      cmp -s "$RS_TUNNEL_TOKEN_FILE" "$token" || { echo "Existing tunnel token differs. Preserving it." >&2; return 1; }
-    else
-      install -m 600 "$RS_TUNNEL_TOKEN_FILE" "$token"
+    if [ ! -f "$RS_TUNNEL_TOKEN_FILE" ] || [ ! -s "$RS_TUNNEL_TOKEN_FILE" ]; then
+      echo "Empty or missing tunnel token" >&2
+      return 1
+    fi
+    if [ -e "$token" ] && ! cmp -s "$RS_TUNNEL_TOKEN_FILE" "$token"; then
+      echo "Existing tunnel token differs. Preserving it." >&2
+      return 1
+    fi
+  elif [ ! -e "$token" ] && named_tunnel_ready; then
+    local files=("$HOME_DIR/.cloudflared/"*.json)
+    if [ "${#files[@]}" != 1 ]; then
+      echo "Multiple Cloudflare credentials. Select a tunnel with RS_TUNNEL_TOKEN_FILE." >&2
+      return 1
     fi
   fi
-  if [ -e "$token" ] && [ ! -s "$token" ]; then echo "Empty tunnel.token" >&2; return 1; fi
+  return 0
+}
+
+prepare_origin() {
+  check_tunnel_inputs || return 1
+  local token="$SUPPORT/tunnel.token"
+  if [ -n "${RS_TUNNEL_TOKEN_FILE:-}" ] && [ ! -e "$token" ]; then
+    install -m 600 "$RS_TUNNEL_TOKEN_FILE" "$token"
+  fi
   if named_tunnel_ready; then
     log "Using the named Cloudflare tunnel for $PUBLIC_HOST"
     write_named_tunnel_config
@@ -914,6 +942,7 @@ main() {
     *) echo "Usage: ./setup.sh [--verify|--repair-extras]" >&2; return 64 ;;
   esac
   check_session
+  check_tunnel_inputs
   # Run independently of the panel build and public tunnel.
   optional_install "RedButtonQuit" install_redbuttonquit
   ensure_xcode

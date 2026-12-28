@@ -72,3 +72,9 @@ for attempt in range(2):
         server.wait(timeout=5)
 print("PASS fresh deployment, login, version check and remembered session after restart")
 PY
+
+# The new app must satisfy the installed designated requirement. A different
+# executable with a valid signature is not an acceptable replacement.
+check_upgrade_identity "$APP" "$APP"
+if check_upgrade_identity "$APP" "$SUPPORT/capture" 2>/dev/null; then exit 1; fi
+echo "PASS mismatched signing requirement refused"

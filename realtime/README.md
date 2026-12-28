@@ -69,11 +69,14 @@ bash realtime/tests/setup_defaults.sh
 bash realtime/tests/setup_verify.sh
 bash realtime/tests/redbuttonquit_setup.sh
 python3 realtime/tests/watchdog_test.py
+python3 realtime/tests/deploy_test.py
 ./build.sh
 bash realtime/tests/setup_smoke.sh
 ```
 
 Son test derlemeyi geçici dizine kurar, imzaları doğrular ve gerçek sunucuyu yalnızca yerel adreste başlatır. Yeni parolayla giriş yapar ve sunucu yeniden açılınca hatırlanan oturumu denetler. Cloudflare bağlantısı ve macOS izinleri gerçek kurulumda ayrıca kontrol edilmelidir.
+
+Mevcut yerel imza kimliğiyle iki ardışık kurulumu sınamak için `bash realtime/tests/signed_upgrade.sh` kullanılabilir. Test gerçek anahtar zincirindeki imza kimliğini kullanır. Dosyaları geçici dizine yazar ve servisleri başlatmaz.
 
 ## Bilgisayardan kullanım
 
@@ -189,6 +192,7 @@ swiftc -O -parse-as-library -D CADENCE_TEST realtime/*.swift realtime/tests/Synt
 ./target/synthetic-frame 185 > target/synthetic-motion.packet
 python3 realtime/tests/isolated_panel.py
 python3 realtime/tests/watchdog_test.py
+python3 realtime/tests/deploy_test.py
 swiftc -O -parse-as-library -D CADENCE_TEST realtime/*.swift realtime/tests/InputTest.swift -o target/input-test
 ./target/input-test
 ```

@@ -72,6 +72,13 @@ if grep -q kickstart "$tmp/launches"; then exit 1; fi
 mkdir -p "$HOME/.cloudflared"
 touch "$HOME/.cloudflared/cert.pem" "$HOME/.cloudflared/fixture.json"
 PUBLIC_HOST=example.invalid
+touch "$HOME/.cloudflared/other.json"
+if check_tunnel_inputs; then exit 1; fi
+rm "$HOME/.cloudflared/other.json"
+if PUBLIC_HOST='bad host' check_tunnel_inputs; then exit 1; fi
+if RS_TUNNEL_TOKEN_FILE="$tmp/missing" check_tunnel_inputs; then exit 1; fi
+if RS_TUNNEL_TOKEN_FILE="$tmp" check_tunnel_inputs; then exit 1; fi
+test ! -e "$SUPPORT/tunnel.token"
 prepare_origin
 install_agents
 test "$(plutil -extract EnvironmentVariables.RS_ORIGIN raw "$plist")" = https://example.invalid
