@@ -39,3 +39,12 @@ test("RTT summary prefers the live video route and labels alternate clocks",asyn
  assert.deepEqual(roundTrip(0,42,80),{source:"ICE",ms:0});
  assert.equal(roundTrip(undefined,Infinity,undefined),undefined);
 });
+
+test("choose the faster input path without waiting for probes or reacting to small jitter",async()=>{
+ const {preferInputChannel}=await import("../inputRoute.ts");
+ assert.equal(preferInputChannel(42,160),false);
+ assert.equal(preferInputChannel(160,42),true);
+ assert.equal(preferInputChannel(42,55),true);
+ assert.equal(preferInputChannel(undefined,55),true);
+ assert.equal(preferInputChannel(42,undefined),true);
+});

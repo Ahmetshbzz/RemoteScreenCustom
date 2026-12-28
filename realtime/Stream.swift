@@ -490,7 +490,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
     #endif
     releaseStuckModifiers()
     defer { input.release() }
-    while let line = await Task.detached(priority: .userInitiated, operation: { readLine() }).value {
+    try await CommandReader().consume { line in
       if line == "suspend" {
         setFieldScanningPaused(true)
         input.release()
@@ -498,7 +498,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
           capture.cadence.suspend()
           capture.scheduleRepeat()
         }
-        continue
+        return
       }
       if line == "resume" {
         setFieldScanningPaused(false)
@@ -506,15 +506,15 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
           capture.cadence.resume(at: now())
           capture.refresh()
         }
-        continue
+        return
       }
       if line == "release" {
         input.release()
-        continue
+        return
       }
       if line == "idr" {
         capture.queue.async { capture.refresh() }
-        continue
+        return
       }
       if line == "hevc" || line == "hevc:93" || line == "avc" {
         let hevc = line != "avc"
@@ -527,7 +527,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
         if hevc && !capture.wantsHEVC {
           reportEvent(["codecUnavailable": "h265"])
         }
-        continue
+        return
       }
       if line.hasPrefix("idle-fps:"), let value = Int(line.dropFirst(9)) {
         // Ritmi yakalama kuyruğunda değiştir; kodlayıcı ve RTC oturumu aynı kalır.
@@ -537,21 +537,21 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
             reportEvent(["idleFps": value])
           }
         }
-        continue
+        return
       }
       if line.hasPrefix("focus:") {
         let fields = line.dropFirst(6).split(separator: ",")
         let values = fields.compactMap { Int($0) }
         capture.setFocus(fields.count == 4 ? FocusRegion(values) : nil)
-        continue
+        return
       }
       if line.hasPrefix("budget:"), let value = Int(line.dropFirst(7)) {
         capture.adjustBudget(value)
-        continue
+        return
       }
       if let level = Int(line), (0...5).contains(level) {
         if level != capture.quality { try await capture.configure(level) }
-        continue
+        return
       }
       switch input.receive(line) {
       case .accepted:

@@ -18,7 +18,7 @@ import { AutoKeyboardState, fieldContains, targetForTouch, validFieldRect } from
 import { AdaptiveQuality, IdlePresentation, RelativeDelay, positiveDelta } from "./adaptive.ts";
 import { DecoderPolicy } from "./decoderPolicy.ts";
 import { RtcRetryPolicy } from "./rtcPolicy.ts";
-import { InputRouteFence, InputEcho, selectedIcePair, icePath, roundTrip } from "./inputRoute.ts";
+import { preferInputChannel, InputRouteFence, InputEcho, selectedIcePair, icePath, roundTrip } from "./inputRoute.ts";
 import { LatencyTrace } from "./latencyTrace.ts";
 import type { FrameLatencyMetadata } from "./latencyTrace.ts";
 import { streamPreference, wantsHevc } from "./streamPreference.ts";
@@ -582,8 +582,13 @@ export function bindSurface() {
       feedback("Rengi değişen bir hedefe dokun");
     }
     function quietInput(){return !document.hidden&&!suspended&&!pointers.size&&!gesture&&!selection&&flingTimer===null&&!composing&&!virtualDeleteHeld&&!physicalKeys.size&&performance.now()-lastInputAttempt>=120;}
+    function preferChannel(){
+      const now=performance.now();
+      return preferInputChannel(now-lastReply<=3500 ? rtt : undefined,inputEcho.value(now));
+    }
     function tryInputUpgrade(){
       if(!inputFenceSupported||closed||wsOnly||rtcFallbackPending||route!==control||channel?.readyState!=="open"||!quietInput()||inputEcho.value(performance.now())===undefined||control.bufferedAmount>2048||channel.bufferedAmount>2048)return;
+      if(!preferChannel())return;
       const id=routeFence.begin(performance.now());
       if(id!==undefined&&!signal({inputBarrier:id}))routeFence.cancel();
     }
@@ -614,7 +619,7 @@ export function bindSurface() {
         }
       }
       // Keep one ordered path for the entire gesture and keyboard sequence.
-      route ??= channel?.readyState === "open" ? channel : control;
+      route ??= channel?.readyState === "open" && preferChannel() ? channel : control;
       if(route===control)routeFence.cancel();
       if (route.readyState !== "open" && route.readyState !== 1)
         return fail("Giriş bağlantısı kesildi", true);
@@ -871,6 +876,7 @@ export function bindSurface() {
     };
     quality.onchange=qualityChanged;
     control.onopen = () => {
+      signal({ping:performance.now()});
       if (quality.value !== "auto") qualityChanged();
     };
     function startPreview() {
@@ -1051,7 +1057,7 @@ export function bindSurface() {
       if(m.latencyReport){latencyTrace.acceptServer(m.latencyReport,performance.now());return;}
       if(m.inputBarrierAck!==undefined){
         // ACK, yalnız o bariyerden sonra WS'ye yeni giriş gitmediyse geçişi açar.
-        if(routeFence.acknowledge(m.inputBarrierAck,performance.now())&&route===control&&channel?.readyState==="open"&&!wsOnly&&!rtcFallbackPending&&quietInput()&&inputEcho.value(performance.now())!==undefined)route=channel;
+        if(routeFence.acknowledge(m.inputBarrierAck,performance.now())&&route===control&&channel?.readyState==="open"&&!wsOnly&&!rtcFallbackPending&&quietInput()&&inputEcho.value(performance.now())!==undefined&&preferChannel())route=channel;
         return;
       }
       if (m.permissionPending === true && !frames) {

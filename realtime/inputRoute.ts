@@ -86,3 +86,9 @@ export function roundTrip(ice:number|undefined,dc:number|undefined,ws:number|und
   if (valid(dc)) return {source:"DC",ms:dc};
   if (valid(ws)) return {source:"WS",ms:ws};
 }
+
+// A direct channel can still be slower than the tunnel. Prefer ordered DC
+// when the difference is small. Never wait for a measurement to send a key.
+export function preferInputChannel(ws:number|undefined, dc:number|undefined):boolean {
+  return ws===undefined || dc===undefined || dc<=ws+15;
+}
