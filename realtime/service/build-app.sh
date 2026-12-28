@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")"
-APP="$HOME/Applications/Remote Screen.app"
+APP="${RS_APP_PATH:-$HOME/Applications/Remote Screen.app}"
 mkdir -p "$APP/Contents/MacOS"
 cat > "$APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>

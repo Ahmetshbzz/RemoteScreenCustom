@@ -5,7 +5,7 @@ cd "$(dirname "$0")/../.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 export HOME="$tmp"
-unset RS_DISPLAY_MODE RS_TURN_FILE RS_MAC_PASSWORD RS_PANEL_PASSWORD RS_PUBLIC_HOST
+unset RS_TUNNEL_TOKEN_FILE RS_DISPLAY_MODE RS_TURN_FILE RS_MAC_PASSWORD RS_PANEL_PASSWORD RS_PUBLIC_HOST
 source ./setup.sh
 mkdir -p "$SUPPORT" "$AGENTS" "$tmp/bin"
 export PATH="$tmp/bin:$PATH"
@@ -76,6 +76,43 @@ prepare_origin
 install_agents
 test "$(plutil -extract EnvironmentVariables.RS_ORIGIN raw "$plist")" = https://example.invalid
 test "$(plutil -extract ProgramArguments.3 raw "$AGENTS/local.remotescreencustom.tunnel.plist")" = --config
+# A token-managed tunnel must work without cert.pem and survive a reinstall.
+rm "$HOME/.cloudflared/cert.pem" "$SUPPORT/turn.secret"
+printf 'fixture-token' > "$tmp/token"
+printf 'ingress: []\n' > "$SUPPORT/config.yml"
+printf 'https://existing.example.invalid\n' > "$SUPPORT/public-url"
+RS_TUNNEL_TOKEN_FILE="$tmp/token" prepare_origin
+install_agents
+tunnel="$AGENTS/local.remotescreencustom.tunnel.plist"
+test "$(plutil -extract ProgramArguments.6 raw "$tunnel")" = --token-file
+test "$(plutil -extract ProgramArguments.7 raw "$tunnel")" = "$SUPPORT/tunnel.token"
+test "$(stat -f %Lp "$SUPPORT/tunnel.token")" = 600
+test "$(cat "$SUPPORT/config.yml")" = 'ingress: []'
+test "$(plutil -extract EnvironmentVariables.RS_ORIGIN raw "$plist")" = https://existing.example.invalid
+test "$(plutil -extract EnvironmentVariables.RS_RTC_ONLY raw "$plist")" = 0
+printf different > "$tmp/conflict"
+if RS_TUNNEL_TOKEN_FILE="$tmp/conflict" prepare_origin; then exit 1; fi
+cmp "$SUPPORT/tunnel.token" "$tmp/token"
+(
+  launchctl() {
+    if [ "$1" = print ]; then printf 'state = running\n%s\n' "$SUPPORT/tunnel.token"; return; fi
+    echo "$*" >> "$tmp/token-launches"
+  }
+  start_services
+  if grep -q remotescreencustom.tunnel "$tmp/token-launches"; then exit 1; fi
+)
+(
+  failures=0
+  sleep() { :; }
+  launchctl() {
+    if [ "$1" = bootstrap ]; then
+      failures=$((failures+1))
+      test "$failures" -eq 2
+    fi
+  }
+  load_agent local.remotescreencustom.panel
+  test "$failures" = 2
+)
 # A 403, a generic HTML response or an obsolete build is not a passing probe.
 (
   sleep() { :; }

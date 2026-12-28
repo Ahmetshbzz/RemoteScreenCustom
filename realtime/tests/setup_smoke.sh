@@ -6,7 +6,7 @@ cd "$(dirname "$0")/../.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 export HOME="$tmp/Fresh Mac"
-unset RS_MAC_PASSWORD RS_PANEL_PASSWORD RS_DISPLAY_MODE RS_TURN_FILE RS_PUBLIC_HOST
+unset RS_TUNNEL_TOKEN_FILE RS_MAC_PASSWORD RS_PANEL_PASSWORD RS_DISPLAY_MODE RS_TURN_FILE RS_PUBLIC_HOST
 source ./setup.sh
 mkdir -p "$SUPPORT" "$AGENTS" "$tmp/bin"
 # Force ad-hoc signing. Never query or unlock the developer's keychain.
@@ -14,7 +14,7 @@ printf '#!/bin/sh\nexit 1\n' > "$tmp/bin/security"
 touch "$tmp/bin/cloudflared"
 chmod 700 "$tmp/bin/"*
 export PATH="$tmp/bin:$PATH"
-deploy_binaries
+RS_TEST_ADHOC=1 deploy_binaries
 for binary in "$APP" "$SUPPORT"/{bin/remote-screen,display-mode,capture,speaker,receiver}; do
   codesign --verify "$binary"
 done

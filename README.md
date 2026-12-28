@@ -12,16 +12,23 @@ Sanal bir Mac kullanıyorsanız grafik oturumuna, uygulama kurma yetkisine, ekra
 
 ## Hızlı başlangıç
 
-Grok Build macOS makinesinde masaüstü oturumunu açın. Depo kökünde kendi kullanıcınızla çalıştırın. Komutun başına `sudo` eklemeyin.
+Grok Build macOS makinesinde masaüstü oturumunu açın. GitHub CLI özel depoya erişebiliyorsa ve Xcode kuruluysa yeni bir dizine indirip kurulumu tek komutla başlatabilirsiniz.
+
+```sh
+gh repo clone Ahmetshbzz/RemoteScreenCustom RemoteScreenCustom -- --branch main --depth 1 && ./RemoteScreenCustom/setup.sh
+```
+
+Depo zaten varsa güncel depo kökünde kendi kullanıcınızla çalıştırın. Komutun başına `sudo` eklemeyin.
 
 ```sh
 ./setup.sh
 ```
 
-Kurulum paneli derler, Cloudflare tünelini ve kullanıcı oturumunda çalışan servisleri başlatır. Yerel adresin ve tünelin yeni derlenen panel sürümünü sunduğunu doğrular. macOS yönetici onayı isterse sistem penceresinden onaylayın. **Sistem Ayarları → Gizlilik ve Güvenlik** bölümünde Remote Screen için Ekran Kaydı ve Erişilebilirlik izinlerini kontrol edin. İzin değişikliğinde macOS uygulamayı yeniden açmanızı isteyebilir.
+Yerel imza kimliği kullanılamazsa kurulum uygulamayı değiştirmeden durur. Mevcut imza için giriş anahtar zincirinin açık olması gerekir. Kurulum paneli derler, Cloudflare tünelini ve kullanıcı oturumunda çalışan servisleri başlatır. Yerel adresin ve tünelin yeni derlenen panel sürümünü sunduğunu doğrular. macOS yönetici onayı isterse sistem penceresinden onaylayın. **Sistem Ayarları → Gizlilik ve Güvenlik** bölümünde Remote Screen için Ekran Kaydı ve Erişilebilirlik izinlerini kontrol edin. İzin değişikliğinde macOS uygulamayı yeniden açmanızı isteyebilir.
 
 - **Panel parolası** ilk kurulumda rastgele üretilir ve yalnızca kullanıcının okuyabildiği `~/Library/Application Support/RemoteScreenCustom/panel-password` dosyasına kaydedilir. Güncelleme mevcut parolayı ve hatırlanan cihaz kaydını korur. Yeni bir parola için kurulum ortamında `RS_PANEL_PASSWORD` belirleyin. Parola veya tünel adresi değişirse yeniden giriş gerekir.
 - **Mac giriş parolası** varsayılan olarak korunur. Kurulumun bunu değiştirmesini yalnızca açıkça istediğinizde `RS_MAC_PASSWORD` tanımlayın.
+- **Mevcut Cloudflare tüneli** için kurucu önce `~/Library/Application Support/RemoteScreenCustom/tunnel.token` dosyasını arar. Bu dosyayla çalışan tüneli yeniden başlatmaz. Yeni Mac’te aynı tüneli kullanmak için `RS_TUNNEL_TOKEN_FILE` ile depo dışındaki token dosyasını belirtin. Cloudflare tarafında alan adı önceden `http://127.0.0.1:8791` adresine yönlendirilmiş olmalıdır. Farklı bir alan adı için `RS_PUBLIC_HOST` kullanın. Aynı tüneli iki farklı masaüstüne eşzamanlı bağlamayın.
 - **Panel adresi** `~/Library/Application Support/RemoteScreenCustom/public-url` dosyasındadır. Adlandırılmış tünel kimlik bilgileri `~/.cloudflared` içindeyse varsayılan adres `screen.example.com` olur. Diğer durumda geçici bir `trycloudflare.com` adresi kullanılır. Tünel yeniden başlatılınca adres değişebilir. Gözetim servisi yeni adresi algılar ve paneli bu adresle yeniden başlatır.
 - **RedButtonQuit** masaüstü oturumu doğrulanınca, panel derlenmeden önce kurulur ve her oturum açılışında başlar. İlk kullanımda Sistem Ayarları → Gizlilik ve Güvenlik → Erişilebilirlik bölümünden RedButtonQuit’e izin verin. Varsayılan ayarda kırmızı düğmeyle son pencereyi kapatınca uygulama sonlanır. Remote Screen kapsam dışıdır. Yalnız bu adımı tekrarlamak için depo kökünde `bash bootstrap/install-redbuttonquit.sh` çalıştırın.
 - **Ek uygulamalar** arasında ChatGPT, OpenCode, Google Antigravity CLI, BlackHole 2ch ve iTerm2 bulunur. Ek kurulumlardan biri başarısız olursa panel çalışmaya devam eder. BlackHole olmadan sanal ses aktarımı kullanılamayabilir. RedButtonQuit son pencere kapanınca uygulamayı kapatır. Remote Screen hariç tutulur. RedButtonQuit için Erişilebilirlik iznini kullanıcı verir.
@@ -30,7 +37,7 @@ Antigravity CLI ilk açılışta Google hesabıyla giriş ister. OpenCode için 
 
 İlk kurulumda Xcode kontrolünden sonra oturumdaki kullanıcının dil listesinde Türkçe ilk sıraya alınır, Türkçe Q seçilir ve Dock otomatik gizleme kapatılır. Diğer diller ve klavyeler korunur. Dil değişikliğinin tamamlanması için oturumu kapatıp yeniden açın. Sonraki kurulumlar bu üç tercihi değiştirmez.
 
-Kurulum görüntüyü yalnız WebRTC üzerinden iletir. Sinyalleşme için WebSocket kullanılır. Yeni bir Mac'te doğrudan bağlantının engellendiği ağlarda Cloudflare TURN gerekir. İlk satırında anahtar kimliği, ikinci satırında gizli anahtar olan dosyayı depo dışında saklayın ve `RS_TURN_FILE="$HOME/turn.secret" ./setup.sh` çalıştırın. Kurulum dosyayı kullanıcıya özel izinlerle kopyalar. Mevcut TURN dosyası yeni bir dosya belirtilmedikçe korunur. Anahtar yoksa doğrudan WebRTC denenir.
+Panel önce WebRTC dener. TURN yapılandırılmamışsa doğrudan bağlantı kurulamadığında WebSocket üzerinden görüntü aktarımına dönebilir. Kısıtlı ağlarda WebRTC için Cloudflare TURN kullanabilirsiniz. İlk satırında anahtar kimliği, ikinci satırında gizli anahtar olan dosyayı depo dışında saklayın ve `RS_TURN_FILE="$HOME/turn.secret" ./setup.sh` çalıştırın. Kurulum dosyayı kullanıcıya özel izinlerle kopyalar. Mevcut TURN dosyası yeni bir dosya belirtilmedikçe korunur. TURN yapılandırılmışsa yalnız WebRTC kullanılır.
 
 Kurulum, desteklenen Mac'lerde her panel açılışında ana ekranı **2048×1280 Retina piksel** moduna (1024×640 mantıksal, 2×) getirir. Bu mod bulunamazsa mevcut ekran korunur; yazılım yapay olarak görüntüyü büyütmez. Ekran modunu değiştirmemek için `RS_DISPLAY_MODE=keep ./setup.sh` kullanın. Yeni tarayıcıda H.265 tercih edilir. Destek yoksa H.264 denenir. Otomatik kalite tavanı 2048×1280'dür. **Ölçüm** bölümünden codec ve çözünürlük ayrı seçilebilir, ayarlar Safari kapatılıp açıldığında da korunur. Netlik öncelikli H.265 seçiminde tarayıcı yalnız düşük HEVC seviyesi önerirse ve H.264 destekliyorsa panel H.264 ile tam çözünürlüğü hedefler. Düşük profili de kabul etmek için **H.265 · Düşük profil dahil** seçilebilir. Bu durumda 1200×750 / 30 FPS sınırı uygulanabilir. Aktif çözünürlük ölçümde gösterilir, tavan etiketiyle karıştırılmamalıdır. Yazarken kısa aralarda kodlayıcı 400 ms boyunca ek karelerle etkin tutulur. Durgun ekran için 4, 6, 8 veya 10 FPS seçilebilir; hareket sırasında normal hız korunur. Kodlayıcı geçici olarak meşgulse son değişen kare ilk uygun aktif tikte yeniden denenir; boşta tekrar sınırı yeni görüntüyü geciktirmez.
 

@@ -67,7 +67,7 @@ first_login_preferences() {
 prepare_turn() {
   local dest="$SUPPORT/turn.secret" source="${RS_TURN_FILE:-$SUPPORT/turn.secret}"
   if [ -z "${RS_TURN_FILE:-}" ] && [ ! -e "$dest" ]; then
-    echo "TURN anahtarı yok. Yalnız doğrudan WebRTC kullanılabilir. Kısıtlı ağlar için RS_TURN_FILE ayarlayın." >&2
+    echo "TURN anahtarı yok. Doğrudan WebRTC ve WebSocket yedeği kullanılabilir. Kısıtlı ağlar için RS_TURN_FILE ayarlayın." >&2
     return
   fi
   python3 - "$source" "$dest" <<'PYTURN'
@@ -377,6 +377,10 @@ ensure_signing_identity() {
   local sign_dir="$SUPPORT/signing"
   mkdir -p "$sign_dir"
   chmod 700 "$sign_dir"
+  if [ -e "$APP" ] || [ -e "$sign_dir/key.pem" ] || [ -e "$sign_dir/cert.pem" ]; then
+    echo "Existing signing identity unavailable. Unlock or restore the login keychain." >&2
+    return 1
+  fi
   openssl req -x509 -newkey rsa:2048 -sha256 -days 3650 -nodes \
     -keyout "$sign_dir/key.pem" -out "$sign_dir/cert.pem" \
     -subj "/CN=$SIGN_IDENTITY" \
@@ -403,7 +407,8 @@ ensure_signing_identity() {
   # System trust can stall on a GUI certificate dialog; keep setup moving.
   perl -e 'alarm 20; exec @ARGV' sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain "$sign_dir/cert.pem" >/dev/null 2>&1 || true
   if ! security find-identity -v -p codesigning 2>/dev/null | grep -F "$SIGN_IDENTITY" >/dev/null; then
-    echo "Could not create the code-signing identity. Builds will use an ad-hoc signature." >&2
+    echo "Could not create the code-signing identity. Deployment stopped." >&2
+    return 1
   fi
 }
 
@@ -416,22 +421,28 @@ build_and_deploy() {
 
 deploy_binaries() {
   swiftc -O realtime/service/DisplayMode.swift realtime/service/DisplayTool.swift -o target/display-mode
-  RS_MAC_PASSWORD="$MAC_PASSWORD" "$ROOT/realtime/service/build-app.sh"
+  local stage
+  mkdir -p "$HOME_DIR/Applications"
+  stage=$(mktemp -d "$HOME_DIR/Applications/.rs-stage.XXXXXXXX")
+  RS_APP_PATH="$stage/Remote Screen.app" RS_MAC_PASSWORD="$MAC_PASSWORD" "$ROOT/realtime/service/build-app.sh"
   mkdir -p "$SUPPORT/bin"
-  install -m 700 "$ROOT/target/display-mode" "$SUPPORT/display-mode.new"
-  mv -f "$SUPPORT/display-mode.new" "$SUPPORT/display-mode"
-  # Replace by rename so a running panel binary is not overwritten in place.
-  cp "$ROOT/target/release/remote-screen" "$SUPPORT/bin/remote-screen.new"
-  cp "$ROOT/target/capture" "$SUPPORT/capture.new"
-  cp "$ROOT/target/receiver" "$SUPPORT/receiver.new"
-  cp "$ROOT/target/speaker" "$SUPPORT/speaker.new"
-  cp "$ROOT/realtime/service/watchdog.sh" "$SUPPORT/watchdog.sh"
-  mv -f "$SUPPORT/bin/remote-screen.new" "$SUPPORT/bin/remote-screen"
-  mv -f "$SUPPORT/capture.new" "$SUPPORT/capture"
-  mv -f "$SUPPORT/receiver.new" "$SUPPORT/receiver"
-  mv -f "$SUPPORT/speaker.new" "$SUPPORT/speaker"
-  chmod 700 "$SUPPORT/bin/remote-screen" "$SUPPORT/capture" "$SUPPORT/receiver" "$SUPPORT/speaker" "$SUPPORT/watchdog.sh"
-  RS_MAC_PASSWORD="$MAC_PASSWORD" "$ROOT/realtime/service/sign.sh" "$SUPPORT/bin/remote-screen" "$SUPPORT/display-mode" "$SUPPORT/capture" "$SUPPORT/receiver" "$SUPPORT/speaker" "$APP"
+  mkdir "$stage/bin"
+  install -m 700 "$ROOT/target/release/remote-screen" "$stage/bin/remote-screen"
+  local file
+  for file in capture receiver speaker display-mode; do
+    install -m 700 "$ROOT/target/$file" "$stage/$file"
+  done
+  RS_MAC_PASSWORD="$MAC_PASSWORD" "$ROOT/realtime/service/sign.sh" "$stage/bin/remote-screen" "$stage/capture" "$stage/receiver" "$stage/speaker" "$stage/display-mode"
+  for file in bin/remote-screen capture receiver speaker display-mode; do
+    mv -f "$stage/$file" "$SUPPORT/$file"
+  done
+  install -m 700 "$ROOT/realtime/service/watchdog.sh" "$SUPPORT/watchdog.sh"
+  if [ -d "$APP" ]; then mv "$APP" "$stage/previous.app"; fi
+  if ! mv "$stage/Remote Screen.app" "$APP"; then
+    if [ -d "$stage/previous.app" ]; then mv "$stage/previous.app" "$APP"; fi
+    return 1
+  fi
+  rm -rf "$stage"
 }
 
 write_auth() {
@@ -480,13 +491,36 @@ write_plist() {
 }
 
 named_tunnel_ready() {
+  [ -s "$SUPPORT/tunnel.token" ] && return 0
   [ -f "$HOME_DIR/.cloudflared/cert.pem" ] || return 1
   ls "$HOME_DIR/.cloudflared/"*.json >/dev/null 2>&1
 }
 
 write_named_tunnel_config() {
   local creds tunnel_id
-  creds=$(ls "$HOME_DIR/.cloudflared/"*.json | head -n 1)
+  if [ -s "$SUPPORT/tunnel.token" ]; then
+    if [ ! -e "$SUPPORT/config.yml" ]; then
+      printf '{}\n' > "$SUPPORT/config.yml"
+    fi
+    if [ -z "${RS_PUBLIC_HOST:-}" ] && [ -s "$SUPPORT/public-url" ]; then
+      local previous
+      previous=$(cat "$SUPPORT/public-url")
+      case "$previous" in
+        https://*.trycloudflare.com) ;;
+        https://*) PUBLIC_HOST="${previous#https://}" ;;
+      esac
+    fi
+    [[ "$PUBLIC_HOST" =~ ^[a-zA-Z0-9.-]+$ ]] || return 1
+    printf 'https://%s\n' "$PUBLIC_HOST" > "$SUPPORT/public-url"
+    cp "$SUPPORT/public-url" "$SUPPORT/origin"
+    return
+  fi
+  local files=("$HOME_DIR/.cloudflared/"*.json)
+  if [ "${#files[@]}" != 1 ]; then
+    echo "Multiple Cloudflare credentials. Select a tunnel with RS_TUNNEL_TOKEN_FILE." >&2
+    return 1
+  fi
+  creds="${files[0]}"
   tunnel_id=$(basename "$creds" .json)
   cat > "$SUPPORT/config.yml" <<EOF
 tunnel: $tunnel_id
@@ -503,7 +537,11 @@ EOF
 
 install_agents() {
   log "Installing launch agents"
-  local origin ice
+  local origin ice token_args="" rtc_only=0
+  if [ -s "$SUPPORT/turn.secret" ]; then rtc_only=1; fi
+  if [ -s "$SUPPORT/tunnel.token" ]; then
+    token_args="<string>--token-file</string><string>$SUPPORT/tunnel.token</string>"
+  fi
   origin=$(tr -d '[:space:]' < "$SUPPORT/origin")
   ice='[{"urls":["stun:stun.cloudflare.com:3478"],"username":"","credential":""}]'
 
@@ -517,7 +555,7 @@ install_agents() {
 		<key>RS_AUTH_FILE</key>
 		<string>$SUPPORT/auth.secret</string>
 		<key>RS_RTC_ONLY</key>
-		<string>1</string>
+		<string>$rtc_only</string>
 		<key>RS_ICE</key>
 		<string>$ice</string>
 		<key>RS_ORIGIN</key>
@@ -569,6 +607,7 @@ EOF
 		<string>--config</string>
 		<string>$SUPPORT/config.yml</string>
 		<string>run</string>
+		$token_args
 	</array>
 	<key>RunAtLoad</key>
 	<true/>
@@ -647,7 +686,13 @@ load_agent() {
   fi
   launchctl enable "gui/$UID_NUM/$label"
   # RunAtLoad starts the job. A second kickstart would kill a starting tunnel.
-  launchctl bootstrap "gui/$UID_NUM" "$plist"
+  # bootout may return before launchd releases the label.
+  local attempt=0
+  until launchctl bootstrap "gui/$UID_NUM" "$plist"; do
+    attempt=$((attempt+1))
+    [ "$attempt" -lt 8 ] || return 1
+    sleep 0.5
+  done
 }
 
 wait_for_quick_tunnel() {
@@ -670,6 +715,16 @@ wait_for_quick_tunnel() {
 }
 
 prepare_origin() {
+  local token="$SUPPORT/tunnel.token"
+  if [ -n "${RS_TUNNEL_TOKEN_FILE:-}" ]; then
+    [ -s "$RS_TUNNEL_TOKEN_FILE" ] || { echo "Empty or missing tunnel token" >&2; return 1; }
+    if [ -e "$token" ]; then
+      cmp -s "$RS_TUNNEL_TOKEN_FILE" "$token" || { echo "Existing tunnel token differs. Preserving it." >&2; return 1; }
+    else
+      install -m 600 "$RS_TUNNEL_TOKEN_FILE" "$token"
+    fi
+  fi
+  if [ -e "$token" ] && [ ! -s "$token" ]; then echo "Empty tunnel.token" >&2; return 1; fi
   if named_tunnel_ready; then
     log "Using the named Cloudflare tunnel for $PUBLIC_HOST"
     write_named_tunnel_config
@@ -687,37 +742,28 @@ start_services() {
   fi
   load_agent local.remotescreencustom.panel
   if named_tunnel_ready; then
-    load_agent local.remotescreencustom.tunnel
+    if [ -s "$SUPPORT/tunnel.token" ] &&
+       launchctl print "gui/$UID_NUM/local.remotescreencustom.tunnel" 2>/dev/null |
+         awk -v token="$SUPPORT/tunnel.token" '/state = running/ {running=1} index($0,token) {matched=1} END {exit !(running && matched)}'; then
+      log "Keeping the active token tunnel"
+    else
+      load_agent local.remotescreencustom.tunnel
+    fi
   fi
   load_agent local.remotescreencustom.watchdog
 }
 
-tcc_allowed() {
-  local service="$1"
-  local client="$2"
-  local value
-  value=$(sudo sqlite3 "/Library/Application Support/com.apple.TCC/TCC.db" \
-    "SELECT auth_value FROM access WHERE service='$service' AND client='$client' LIMIT 1;" 2>/dev/null || true)
-  [ "$value" = "2" ]
+panel_permissions_ready() {
+  local last
+  last=$(grep '^Screen Recording:' "$SUPPORT/panel.log" 2>/dev/null | tail -1 || true)
+  [ "$last" = "Screen Recording: true, Accessibility: true" ]
 }
 
 grant_permissions() {
   log "Granting Accessibility and Screen Recording"
-  # The panel is already running as a LaunchAgent. Do not open another copy.
-  open -a ChatGPT >/dev/null 2>&1 || true
-  if [ -d "$HOME_DIR/.codex/computer-use/Codex Computer Use.app" ]; then
-    open "$HOME_DIR/.codex/computer-use/Codex Computer Use.app" >/dev/null 2>&1 || true
-  fi
-  if [ -d "$HOME_DIR/.codex/skydive/Skydive.app" ]; then
-    open "$HOME_DIR/.codex/skydive/Skydive.app" >/dev/null 2>&1 || true
-  elif [ -d /Applications/ChatGPT.app/Contents/Resources/Skydive.app ]; then
-    open /Applications/ChatGPT.app/Contents/Resources/Skydive.app >/dev/null 2>&1 || true
-  fi
-  sleep 2
-  "$ROOT/realtime/service/grant-privacy.sh" \
-    "Remote Screen" "ChatGPT" "Codex" "Codex Computer Use" "Skydive" || true
+  "$ROOT/realtime/service/grant-privacy.sh" "Remote Screen" || true
   sleep 1
-  launchctl kickstart -k "gui/$UID_NUM/local.remotescreencustom.panel" >/dev/null 2>&1 || true
+  if ! panel_permissions_ready; then launchctl kickstart -k "gui/$UID_NUM/local.remotescreencustom.panel"; fi
   sleep 2
 }
 
@@ -748,9 +794,16 @@ health_check() {
   if [ -f "$SUPPORT/panel-password" ]; then
     echo "Panel password file: $SUPPORT/panel-password"
   fi
-  if tcc_allowed kTCCServiceScreenCapture local.remotescreencustom.panel && tcc_allowed kTCCServiceAccessibility local.remotescreencustom.panel; then
+  local actual
+  actual=$("$SUPPORT/display-mode" keep)
+  echo "Display: $actual (requested $DISPLAY_MODE)"
+  if [ "$DISPLAY_MODE" != keep ] && [ "$actual" != "$DISPLAY_MODE" ]; then
+    warnings+=("Display $DISPLAY_MODE unavailable, active $actual")
+  fi
+  if panel_permissions_ready; then
     echo "Remote Screen permissions: granted"
   else
+    warnings+=("Remote Screen permissions")
     echo "Check Screen Recording and Accessibility for Remote Screen in System Settings."
   fi
   if ! wait_for_panel "$public_url" "$version" 12; then
@@ -761,6 +814,7 @@ health_check() {
 }
 
 main() {
+  unset RS_TEST_ADHOC
   check_session
   # Run independently of the panel build and public tunnel.
   optional_install "RedButtonQuit" install_redbuttonquit
@@ -770,14 +824,14 @@ main() {
   ensure_homebrew
   ensure_toolchain
   prepare_turn
-  optional_install "Local code signing" ensure_signing_identity
+  ensure_signing_identity
   build_and_deploy
   write_auth
   prepare_origin
   install_agents
   start_services
   optional_install "ChatGPT" install_chatgpt
-  grant_permissions
+  if ! panel_permissions_ready; then grant_permissions; fi
   health_check
   optional_install "BlackHole 2ch" install_blackhole
   optional_install "iTerm2" install_iterm2

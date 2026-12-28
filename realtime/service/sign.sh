@@ -11,10 +11,15 @@ if security find-identity -v -p codesigning 2>/dev/null | grep -F "$IDENTITY" >/
     security unlock-keychain -p "$PASSWORD" "$KEYCHAIN" >/dev/null 2>&1 || true
     security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$PASSWORD" "$KEYCHAIN" >/dev/null 2>&1 || true
   fi
-  # A locked key can make codesign wait on a GUI prompt. Fall back if it stalls.
+  # A locked key can make codesign wait on a GUI prompt. Stop before replacing installed files.
   if perl -e 'alarm 20; exec @ARGV' codesign --force --sign "$IDENTITY" --timestamp=none "$@"; then
     exit 0
   fi
-  echo "Stable signing stalled; using an ad-hoc signature." >&2
+  echo "Stable signing failed." >&2
+  exit 1
+fi
+if [ "${RS_TEST_ADHOC:-0}" != 1 ]; then
+  echo "Missing signing identity: $IDENTITY" >&2
+  exit 1
 fi
 codesign --force --sign - "$@"

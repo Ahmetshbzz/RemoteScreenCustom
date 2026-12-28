@@ -65,8 +65,21 @@ if [ ! -f "$AGENT" ]; then
 PLIST
 fi
 /usr/bin/plutil -lint "$AGENT"
-if ! /bin/launchctl print "gui/$(id -u)/$LABEL" >/dev/null 2>&1; then
-  /bin/launchctl bootstrap "gui/$(id -u)" "$AGENT" || echo "RedButtonQuit login item will be loaded at the next login." >&2
+job="gui/$(id -u)/$LABEL"
+/bin/launchctl enable "$job"
+if ! /bin/launchctl print "$job" >/dev/null 2>&1; then
+  /bin/launchctl bootstrap "gui/$(id -u)" "$AGENT"
 fi
-/usr/bin/open -g "$APP" || echo "Open RedButtonQuit from Applications." >&2
-printf '%s\n' 'RedButtonQuit installed. If prompted, enable Accessibility in System Settings.'
+/bin/launchctl print "$job" >/dev/null
+if ! /usr/bin/pgrep -u "$(id -u)" -x RedButtonQuit >/dev/null; then
+  /usr/bin/open -g "$APP"
+fi
+for attempt in {1..15}; do
+  if /usr/bin/pgrep -u "$(id -u)" -x RedButtonQuit >/dev/null; then
+    echo "RedButtonQuit running. If prompted, enable Accessibility in System Settings."
+    exit 0
+  fi
+  sleep 1
+done
+echo "RedButtonQuit failed to start." >&2
+exit 1
