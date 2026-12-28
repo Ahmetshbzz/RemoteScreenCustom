@@ -182,7 +182,7 @@ Fiziksel iPhone'da sıcaklık ve pil tüketimi ayrıca ölçülmelidir. Aynı Wi
 
 ### Yalıtılmış uçtan uca regresyon
 
-Bu kontrol ekranı, gerçek klavyeyi, sistem sesini veya mikrofonu kullanmaz. VideoToolbox ile sabit sentetik piksel kodlanır; gerçek Rust sunucusu rastgele bir loopback portunda geçici hesap ve sahte yerel yardımcılarla çalıştırılır. Playwright WebKit ve Chromium kurulu olmalıdır. Gerekirse `NODE_PATH`, `WEBKIT_PATH` ve `CHROMIUM_PATH` ile kurulu Playwright yollarını seçin.
+Bu kontrol ekranı, gerçek klavyeyi, sistem sesini veya mikrofonu kullanmaz. VideoToolbox ile sabit sentetik piksel kodlanır; gerçek Rust sunucusu rastgele bir loopback portunda geçici hesap ve sahte yerel yardımcılarla çalıştırılır. Test sırasında tarayıcı ve sunucu, yalnızca 127.0.0.1 üzerinde çalışan geçici bir STUN yanıtlayıcısını kullanır. Bu, WebKit’in harici STUN hizmetine ihtiyaç duymadan bağlantı adayı oluşturmasını sağlar. NAT geçişi ve TURN aktarımı bu düzenekte ölçülmez. Playwright WebKit ve Chromium kurulu olmalıdır. Gerekirse `NODE_PATH`, `WEBKIT_PATH` ve `CHROMIUM_PATH` ile kurulu Playwright yollarını seçin.
 
 ```sh
 npm --prefix realtime run build
@@ -190,6 +190,7 @@ cargo build --release --locked
 swiftc -O -parse-as-library -D CADENCE_TEST realtime/*.swift realtime/tests/SyntheticFrame.swift -o target/synthetic-frame
 ./target/synthetic-frame > target/synthetic.packet
 ./target/synthetic-frame 185 > target/synthetic-motion.packet
+python3 realtime/tests/loopback_stun_test.py
 python3 realtime/tests/isolated_panel.py
 python3 realtime/tests/watchdog_test.py
 python3 realtime/tests/deploy_test.py

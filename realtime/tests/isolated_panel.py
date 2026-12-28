@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Real Rust and browser integration against synthetic AVC / PCM and mock input."""
 import hashlib
+import json
 import os
 from pathlib import Path
 import secrets
@@ -12,6 +13,8 @@ import tempfile
 import time
 import urllib.request
 
+from loopback_stun import LoopbackStun
+
 ROOT = Path(__file__).resolve().parents[2]
 
 def helper(path, code):
@@ -19,7 +22,7 @@ def helper(path, code):
     path.chmod(0o700)
 
 def run():
-    with tempfile.TemporaryDirectory(prefix="remote-screen-isolated-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="remote-screen-isolated-") as tmp, LoopbackStun() as stun:
         base=Path(tmp)
         (base/"bin").mkdir()
         binary=Path(os.environ.get("RS_TEST_BINARY",str(ROOT/"target/release/remote-screen")))
@@ -147,6 +150,7 @@ while True:
                             "-o", str(base/"capture")], check=True)
             env["RS_TYPING_LOG"] = str(base/"typing.jsonl")
         server_env={"PATH":os.environ["PATH"],"HOME":str(base),"RS_PORT":str(port),"RS_AUTH_FILE":str(auth)}
+        server_env["RS_ICE"] = json.dumps([{"urls":[stun.url],"username":"","credential":""}])
         if os.environ.get("RS_TEST_DISPLAY_RESTORE")=="1":
             # Simulate a virtual display that is still at 1x on login.
             # The test never reconfigures the host display.

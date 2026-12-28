@@ -886,6 +886,30 @@ install_extras() {
   optional_install "OpenCode" install_opencode
 }
 
+# Check the saved WebRTC configuration without displaying ICE credentials.
+has_ice_server() {
+  python3 - "$1" <<'PYICE'
+import json, plistlib, re, sys
+try:
+    with open(sys.argv[1], "rb") as f:
+        raw = plistlib.load(f)["EnvironmentVariables"]["RS_ICE"]
+    servers = json.loads(raw)
+    if not isinstance(servers, list) or not servers:
+        sys.exit(1)
+    for server in servers:
+        urls = server["urls"]
+        if not isinstance(urls, list) or not urls:
+            sys.exit(1)
+        for url in urls:
+            match = re.fullmatch(r"(?:stun|turn|turns):(?:[a-zA-Z0-9.-]+|\[[a-fA-F0-9:]+\])"
+                                 r"(?::([0-9]{1,5}))?(?:\?transport=(?:tcp|udp))?", url)
+            if not match or (match[1] and not 1 <= int(match[1]) <= 65535):
+                sys.exit(1)
+except (OSError, ValueError, KeyError, TypeError, plistlib.InvalidFileException):
+    sys.exit(1)
+PYICE
+}
+
 verify_install() {
   local job file mode plist
   for job in panel tunnel watchdog redbuttonquit; do
@@ -913,6 +937,7 @@ verify_install() {
   for file in "$APP" "$SUPPORT"/{bin/remote-screen,capture,receiver,speaker,display-mode}; do
     codesign --verify --strict "$file" && codesign -dvvv "$file" 2>&1 | grep -Fx "Authority=$SIGN_IDENTITY" >/dev/null || warnings+=("Signature $file")
   done
+  has_ice_server "$AGENTS/local.remotescreencustom.panel.plist" || warnings+=("Missing or invalid WebRTC ICE configuration")
   mode=$(plutil -extract EnvironmentVariables.RS_DISPLAY_MODE raw "$AGENTS/local.remotescreencustom.panel.plist" 2>/dev/null || true)
   [ "$mode" = "$DISPLAY_MODE" ] || warnings+=("LaunchAgent display $mode, expected $DISPLAY_MODE")
   health_check || warnings+=("Panel health check")

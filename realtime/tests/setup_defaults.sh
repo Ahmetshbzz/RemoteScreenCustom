@@ -26,6 +26,14 @@ printf 'https://example.invalid\n' > "$SUPPORT/origin"
 install_agents
 plist="$AGENTS/local.remotescreencustom.panel.plist"
 plutil -lint "$plist"
+has_ice_server "$plist"
+cp "$plist" "$tmp/invalid-ice.plist"
+for invalid in '[]' 'bad json' '[{"urls":["stun:example.invalid:65536"]}]' '[{"urls":[]}]' '[{"urls":["stun:"]}]' '[{"urls":["https://example.invalid"]}]'; do
+  plutil -replace EnvironmentVariables.RS_ICE -string "$invalid" "$tmp/invalid-ice.plist"
+  if has_ice_server "$tmp/invalid-ice.plist"; then exit 1; fi
+done
+plutil -replace EnvironmentVariables.RS_ICE -string '[{"urls":["turns:relay.example:443?transport=tcp"]}]' "$tmp/invalid-ice.plist"
+has_ice_server "$tmp/invalid-ice.plist"
 test "$(plutil -extract EnvironmentVariables.RS_RTC_ONLY raw "$plist")" = 1
 test "$(plutil -extract EnvironmentVariables.RS_DISPLAY_MODE raw "$plist")" = 2048x1280
 test "$(plutil -extract RunAtLoad raw "$plist")" = true
