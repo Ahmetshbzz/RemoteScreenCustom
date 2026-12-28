@@ -66,6 +66,8 @@ macOS’ta depo kökünden çalıştırın. Kurulum testleri geçici bir kullan�
 
 ```sh
 bash realtime/tests/setup_defaults.sh
+bash realtime/tests/setup_verify.sh
+bash realtime/tests/redbuttonquit_setup.sh
 python3 realtime/tests/watchdog_test.py
 ./build.sh
 bash realtime/tests/setup_smoke.sh

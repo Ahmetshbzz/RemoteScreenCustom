@@ -26,9 +26,25 @@ import Foundation
     signal(SIGTERM, SIG_IGN)
     termination.setEventHandler { if server.isRunning { server.terminate() } }
     termination.resume()
-    fputs(
-      "Screen Recording: \(CGPreflightScreenCaptureAccess()), Accessibility: \(AXIsProcessTrusted())\n",
-      stderr)
+    // Recheck from the actual GUI process, without requesting new grants.
+    // A notification carries no commands or user data. Bound repeated probes.
+    let pid = ProcessInfo.processInfo.processIdentifier
+    func reportPermissions() {
+      let screen = CGPreflightScreenCaptureAccess()
+      let access = AXIsProcessTrusted()
+      fputs("[permissions] pid=\(pid) screen=\(screen) access=\(access)\n", stderr)
+    }
+    var token: Int32 = 0
+    var lastProbe = -Double.infinity
+    let name = "local.remotescreencustom.permissions.\(pid)"
+    let registered = notify_register_dispatch(name, &token, .main) { _ in
+      let time = ProcessInfo.processInfo.systemUptime
+      guard time - lastProbe >= 0.25 else { return }
+      lastProbe = time
+      reportPermissions()
+    } == NOTIFY_STATUS_OK
+    defer { if registered { notify_cancel(token) } }
+    reportPermissions()
     app.run()
   }
 }

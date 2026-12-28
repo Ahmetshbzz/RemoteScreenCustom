@@ -753,18 +753,59 @@ start_services() {
   load_agent local.remotescreencustom.watchdog
 }
 
+running_pid() {
+  local info
+  info=$(launchctl print "gui/$UID_NUM/local.remotescreencustom.$1" 2>/dev/null) || return 1
+  printf '%s\n' "$info" | awk '
+    $1=="state" && $2=="=" && $3=="running" {running=1}
+    $1=="pid" && $2=="=" && $3~/^[1-9][0-9]*$/ {pid=$3}
+    END {if (running && pid) print pid; else exit 1}'
+}
+
 panel_permissions_ready() {
-  local last
-  last=$(grep '^Screen Recording:' "$SUPPORT/panel.log" 2>/dev/null | tail -1 || true)
-  [ "$last" = "Screen Recording: true, Accessibility: true" ]
+  local pid offset result attempt version
+  pid=$(running_pid panel) || return 1
+  version=$(plutil -extract CFBundleVersion raw "$APP/Contents/Info.plist" 2>/dev/null) || return 1
+  if [ "$version" = 1 ]; then
+    echo "Legacy panel cannot confirm current permissions. Update the launcher." >&2
+    return 1
+  fi
+  offset=$(stat -f %z "$SUPPORT/panel.log") || return 1
+  for attempt in {1..12}; do
+    if (( attempt % 4 == 1 )); then
+      notifyutil -z 0 -p "local.remotescreencustom.permissions.$pid" || return 1
+    fi
+    sleep 0.1
+    result=$(tail -c "+$((offset+1))" "$SUPPORT/panel.log" | grep -F "[permissions] pid=$pid " | tail -1 || true)
+    if [ -n "$result" ]; then
+      [ "$result" = "[permissions] pid=$pid screen=true access=true" ] &&
+        [ "$(running_pid panel)" = "$pid" ]
+      return
+    fi
+  done
+  return 1
+}
+
+verify_display() {
+  local details actual logical hz
+  details=$(swift "$ROOT/realtime/service/InspectDisplay.swift") || return 1
+  read -r actual logical hz <<< "$details"
+  [[ "$actual" =~ ^[0-9]+x[0-9]+$ && "$logical" =~ ^[0-9]+x[0-9]+$ ]] || return 1
+  echo "Display: $actual pixels, $logical logical, $hz Hz (requested $DISPLAY_MODE)"
+  if [ "$DISPLAY_MODE" != keep ] && [ "$actual" != "$DISPLAY_MODE" ]; then
+    warnings+=("Display $DISPLAY_MODE unavailable, active $actual")
+  elif [ "$DISPLAY_MODE" = 2048x1280 ] && [ "$logical" != 1024x640 ]; then
+    warnings+=("Expected 2x Retina, found $logical logical")
+  fi
 }
 
 grant_permissions() {
   log "Granting Accessibility and Screen Recording"
   "$ROOT/realtime/service/grant-privacy.sh" "Remote Screen" || true
   sleep 1
-  if ! panel_permissions_ready; then launchctl kickstart -k "gui/$UID_NUM/local.remotescreencustom.panel"; fi
-  sleep 2
+  if ! panel_permissions_ready; then
+    echo "Check macOS permissions. Reopen Remote Screen if macOS requests it." >&2
+  fi
 }
 
 wait_for_panel() {
@@ -796,12 +837,7 @@ health_check() {
   if [ -f "$SUPPORT/panel-password" ]; then
     echo "Panel password file: $SUPPORT/panel-password"
   fi
-  local actual
-  actual=$("$SUPPORT/display-mode" keep) || return 1
-  echo "Display: $actual (requested $DISPLAY_MODE)"
-  if [ "$DISPLAY_MODE" != keep ] && [ "$actual" != "$DISPLAY_MODE" ]; then
-    warnings+=("Display $DISPLAY_MODE unavailable, active $actual")
-  fi
+  verify_display || warnings+=("Cannot inspect display")
   if panel_permissions_ready; then
     echo "Remote Screen permissions: granted"
   else
@@ -823,8 +859,18 @@ install_extras() {
 }
 
 verify_install() {
-  local job file mode
+  local job file mode plist
   for job in panel tunnel watchdog redbuttonquit; do
+    plist="$AGENTS/local.remotescreencustom.$job.plist"
+    plutil -lint "$plist" >/dev/null 2>&1 &&
+      [ "$(plutil -extract Label raw "$plist" 2>/dev/null)" = "local.remotescreencustom.$job" ] &&
+      [ "$(plutil -extract RunAtLoad raw "$plist" 2>/dev/null)" = true ] || warnings+=("Login configuration $job")
+  done
+  for job in panel tunnel; do
+    running_pid "$job" >/dev/null || warnings+=("Inactive service $job")
+  done
+  # The watchdog is periodic and the login helper exits after opening the app.
+  for job in watchdog redbuttonquit; do
     launchctl print "gui/$UID_NUM/local.remotescreencustom.$job" >/dev/null 2>&1 || warnings+=("LaunchAgent $job")
   done
   pgrep -u "$UID_NUM" -x RedButtonQuit >/dev/null || warnings+=("RedButtonQuit")

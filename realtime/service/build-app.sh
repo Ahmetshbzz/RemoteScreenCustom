@@ -10,9 +10,9 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 <key>CFBundleIdentifier</key><string>local.remotescreencustom.panel</string>
 <key>CFBundleExecutable</key><string>Panel</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleVersion</key><string>2</string>
 <key>LSUIElement</key><true/>
 </dict></plist>
 PLIST
-swiftc -O -parse-as-library Panel.swift -o "$APP/Contents/MacOS/Panel"
+swiftc -O -parse-as-library -import-objc-header PanelBridge.h Panel.swift -o "$APP/Contents/MacOS/Panel"
 ./sign.sh "$APP"

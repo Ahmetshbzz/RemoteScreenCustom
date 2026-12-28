@@ -24,7 +24,7 @@ Depo zaten varsa güncel depo kökünde kendi kullanıcınızla çalıştırın.
 ./setup.sh
 ```
 
-**Kurulum sonucu.** Kurucu eksik bileşenleri listeleyip 2 koduyla çıkar. Panel çalışmaya devam edebilir. Aynı derleme dizininde `./setup.sh --verify` servisleri yeniden başlatmadan durumu denetler. `./setup.sh --repair-extras` ek uygulama kurucularını yeniden çalıştırır ve doğrulamayı tekrarlar. Open Design yapılandırması yerel dosyalardan kontrol edilir. Hesap oturumları ve RedButtonQuit’in Erişilebilirlik onayı ayrıca gerekebilir.
+**Kurulum sonucu.** Kurucu eksik bileşenleri listeleyip 2 koduyla çıkar. Panel çalışmaya devam edebilir. Aynı derleme dizininde `./setup.sh --verify` servisleri yeniden başlatmadan durumu denetler. Panel ve tünelin çalıştığını, oturum açılış kayıtlarını ve 2048×1280 modunda 2× ölçeği kontrol eder. Panel, Ekran Kaydı ve Erişilebilirlik durumunu her denetimde yeniden okur. Yanıt vermeyen eski başlatıcılarda denetim eksik kalır. `./setup.sh --repair-extras` ek uygulama kurucularını yeniden çalıştırır ve doğrulamayı tekrarlar. Open Design yapılandırması yerel dosyalardan kontrol edilir. Hesap oturumları ve RedButtonQuit’in Erişilebilirlik onayı ayrıca gerekebilir.
 
 Yerel imza kimliği kullanılamazsa kurulum uygulamayı değiştirmeden durur. Mevcut imza için giriş anahtar zincirinin açık olması gerekir. Kurulum paneli derler, Cloudflare tünelini ve kullanıcı oturumunda çalışan servisleri başlatır. Yerel adresin ve tünelin yeni derlenen panel sürümünü sunduğunu doğrular. macOS yönetici onayı isterse sistem penceresinden onaylayın. **Sistem Ayarları → Gizlilik ve Güvenlik** bölümünde Remote Screen için Ekran Kaydı ve Erişilebilirlik izinlerini kontrol edin. İzin değişikliğinde macOS uygulamayı yeniden açmanızı isteyebilir.
 
