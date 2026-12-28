@@ -95,7 +95,7 @@ mod tests {
         assert_eq!(fs::read(dir.join("foto.png")).await.unwrap(),b"original");
         assert_eq!(fs::read(dir.join("foto (2).png")).await.unwrap(),b"second");
         assert_eq!(save_file(&dir,"never.txt",b"denied",||false).await.unwrap_err(),Code::UNAUTHORIZED);
-        assert_eq!(fs::read_dir(&dir).await.unwrap().next_entry().await.unwrap().is_some(),true);
+        assert!(fs::read_dir(&dir).await.unwrap().next_entry().await.unwrap().is_some());
         assert!(!dir.join("never.txt").exists());
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(),2);
         fs::remove_dir_all(&dir).await.unwrap();

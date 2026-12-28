@@ -76,6 +76,7 @@ import VideoToolbox
     }
     var cadence = FrameCadence()
     cadence.setIdleFPS(6)
+    cadence.focused = zoom && !baseline
     let filter = FocusFilter()
     let focus = FocusRegion([250,250,750,750])!
     var costs = [Double]()

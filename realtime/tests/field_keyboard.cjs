@@ -25,6 +25,14 @@ const password=require('node:fs').readFileSync(0,'utf8').trim();
   await page.locator('#hideKeyboard').click();await page.evaluate(()=>{delete visualViewport.height;delete visualViewport.offsetTop;visualViewport.dispatchEvent(new Event('resize'));});
   // A late positive reply without a software keyboard must time out instead of leaving a green ghost.
   await tap(.5,.92);await page.waitForTimeout(1300);assert.equal(await hidden(),true);assert.equal(await active(),false);
-  console.log(`PASS ${process.env.ENGINE}: blocked tab, mapped trusted focus, viewport-only activation, late rejection ignored, late confirmation no ghost`);
+  // Hardware keyboards and floating keyboards need not shrink visualViewport.
+  await tap(.5,.72);
+  await page.waitForFunction(()=>document.activeElement?.id==='text');
+  await page.keyboard.insertText('s');
+  await page.evaluate(()=>visualViewport.dispatchEvent(new Event('resize')));
+  await page.waitForTimeout(1100);
+  assert.equal(await active(),true);
+  assert.equal(await page.locator('#text').inputValue(),'s');
+  console.log(`PASS ${process.env.ENGINE}: blocked tab, viewport and real input activation, late rejection ignored, keyboard retained without resize`);
  } finally {await browser.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

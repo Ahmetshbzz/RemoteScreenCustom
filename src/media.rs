@@ -306,7 +306,8 @@ fn select_rtc_codec(remote: &RTCSessionDescription, prefer_hevc: bool, prefer_de
     if avc { RtcVideoCodec::Avc } else { low_hevc.unwrap_or(RtcVideoCodec::Avc) }
 }
 // Yalnız codec bilgisi: SDP, ICE adresleri, SDP kimlikleri ve sırlar loglanmaz.
-fn hevc_offer_summary(remote: &RTCSessionDescription) -> Vec<(Option<u8>, Option<u8>, Option<u8>, Option<u8>, bool)> {
+type HevcOfferSummary = (Option<u8>, Option<u8>, Option<u8>, Option<u8>, bool);
+fn hevc_offer_summary(remote: &RTCSessionDescription) -> Vec<HevcOfferSummary> {
     let Ok(sdp) = remote.unmarshal() else { return Vec::new(); };
     let Some(video) = sdp.media_descriptions.iter().find(|m| m.media_name.media == "video"
         && m.media_name.port.value != 0) else { return Vec::new(); };
@@ -391,20 +392,25 @@ fn input_control_id(value: &Value, key: &str) -> Option<u64> {
     if fields.len() != 1 { return None; }
     fields.get(key)?.as_u64().filter(|id| (1..=2_147_483_647).contains(id))
 }
-async fn rtc(
-    offer: Value,
+struct RtcOffer {
+    description: Value,
     prefer_hevc: bool,
     prefer_detail: bool,
+    trickle: bool,
+}
+
+async fn rtc(
+    offer: RtcOffer,
     ice: Vec<RTCIceServer>,
     mut candidates: mpsc::Receiver<RTCIceCandidateInit>,
-    trickle: bool,
     mut frames: watch::Receiver<Option<Frame>>,
     tx: mpsc::Sender<Value>,
     commands: mpsc::Sender<ControlPacket>,
     latency:Arc<LatencyTrace>,
 ) -> Result<()> {
     let offered = Instant::now();
-    let remote: RTCSessionDescription = serde_json::from_value(offer)?;
+    let RtcOffer { description, prefer_hevc, prefer_detail, trickle } = offer;
+    let remote: RTCSessionDescription = serde_json::from_value(description)?;
     let codec = select_rtc_codec(&remote, prefer_hevc && cfg!(target_os = "macos"), prefer_detail);
     let detail_fallback = cfg!(target_os = "macos") && prefer_detail && prefer_hevc
         && codec == RtcVideoCodec::Avc
@@ -628,6 +634,21 @@ fn valid_input(v: &Value) -> bool {
             .is_some_and(|s| s.encode_utf16().count() <= 512)
     };
     if v.get("latencyProbe").is_some() && (v["kind"]!="tap" || !bounded("latencyProbe",1,2_147_483_647)){return false;}
+    if let Some(offset) = v.get("endOffset") {
+        if v.get("editID").is_none() || !bounded("endOffset", -512, 512) || !bounded("move", -512, 512) {
+            return false;
+        }
+        let offset = offset.as_i64().unwrap();
+        let movement = v["move"].as_i64().unwrap();
+        if offset.signum() != movement.signum() || offset.abs() < movement.abs() {
+            return false;
+        }
+    }
+    if v.get("editID").is_some()
+        && (v["kind"] != "edit" || v.get("expected").is_none() || !bounded("editID", 1, 2_147_483_647))
+    {
+        return false;
+    }
     match v["kind"].as_str() {
         Some("move" | "right" | "dragMove" | "dragEnd") => point(),
         Some("dragStart") => point() && (v.get("clicks").is_none() || bounded("clicks",1,2)),
@@ -642,7 +663,7 @@ fn valid_input(v: &Value) -> bool {
         Some("text") => text(),
         Some("edit") => text() && bounded("move", -512, 512) && bounded("erase", 0, 512)
             && v.get("expected").is_none_or(|expected| {
-                v["move"] == 0 && bounded("erase", 2, 512) && expected.as_str()
+                (v["move"] == 0 || v.get("endOffset").is_some()) && bounded("erase", 2, 512) && expected.as_str()
                     .is_some_and(|text| (1..=512).contains(&text.encode_utf16().count()))
             }),
         Some("key") => {
@@ -769,7 +790,7 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
     let mut websocket_only = false;
     let mut hevc_requested = false;
     let mut rtc_hevc_active = false;
-    send(&mut ws, json!({"ice":browser_ice,"displayPixels":display_pixels,"rtcOnly":rtc_only,"focusSupported":cfg!(target_os = "macos"),"idleFpsSupported":cfg!(target_os = "macos"),"fieldProbeSupported":cfg!(target_os = "macos"),"inputFenceSupported":true,"latencyTraceSupported":cfg!(target_os = "macos")})).await?;
+    send(&mut ws, json!({"ice":browser_ice,"displayPixels":display_pixels,"rtcOnly":rtc_only,"focusSupported":cfg!(target_os = "macos"),"idleFpsSupported":cfg!(target_os = "macos"),"fieldProbeSupported":cfg!(target_os = "macos"),"inputFenceSupported":true,"editAckSupported":cfg!(target_os = "macos"),"latencyTraceSupported":cfg!(target_os = "macos")})).await?;
     let mut window = Instant::now();
     let mut count = 0;
     let mut last_level = Instant::now() - Duration::from_secs(5);
@@ -811,6 +832,9 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
                         send(&mut ws, json!({"permissionPending":true})).await?;
                     } else if cfg!(target_os = "macos") && let Some(fps) = idle_fps(&value["idleFps"]) {
                         send(&mut ws,json!({"idleFps":fps})).await?;
+                    } else if let Some(id) = value["editAck"].as_u64().filter(|n| (1..=2_147_483_647).contains(n))
+                        && let Some(accepted) = value["accepted"].as_bool() {
+                        send(&mut ws, json!({"editAck":id,"accepted":accepted})).await?;
                     } else if value["textChanged"] == true {
                         send(&mut ws, json!({"textChanged":true})).await?;
                     } else if value["inputRejected"] == true {
@@ -953,16 +977,24 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
                 if v["offer"].is_object() {
                     if !websocket_only && let Some(candidates) = candidate_rx.take() {
                         eprintln!("[rtc] browser_hevc_capability={} hevc_blocked={} prefer_hevc={}", v["hevcCapability"] == true, v["hevcBlocked"] == true, v["preferHevc"] == true);
-                        stream.spawn(rtc(v["offer"].clone(),v["preferHevc"] == true,v["preferDetail"] != false,server_ice.clone(),candidates,v["trickle"] == true,s.frames.subscribe(),tx.clone(),commands.clone(),latency.clone()));
+                        let offer = RtcOffer {
+                            description: v["offer"].clone(),
+                            prefer_hevc: v["preferHevc"] == true,
+                            prefer_detail: v["preferDetail"] != false,
+                            trickle: v["trickle"] == true,
+                        };
+                        stream.spawn(rtc(
+                            offer, server_ice.clone(), candidates, s.frames.subscribe(),
+                            tx.clone(), commands.clone(), latency.clone(),
+                        ));
                     }
                     continue
                 }
                 if v["fallback"] == true {
                     ensure!(!rtc_only, "WebRTC required");
-                    let state = match v["iceState"].as_str() {
-                        Some(s @ ("new" | "checking" | "connected" | "completed" | "failed" | "disconnected" | "closed")) => s,
-                        _ => "unknown",
-                    };
+                    let state = v["iceState"].as_str().filter(|s| matches!(*s,
+                        "new" | "checking" | "connected" | "completed" | "failed" | "disconnected" | "closed"
+                    )).unwrap_or("unknown");
                     eprintln!("[rtc] browser_requested_websocket ice={state} hevc_active={rtc_hevc_active}");
                     input.write_all(b"release\n").await?;
                     drag=None;
@@ -1335,6 +1367,25 @@ mod tests {
         assert!(!valid_input(&json!({"kind":"edit","move":0,"erase":3,"text":"","expected":"😀".repeat(257)})));
     }
     #[test]
+    fn only_verified_range_edits_can_request_an_ack() {
+        let mut v = json!({"kind":"edit","move":0,"erase":3,"text":"","expected":"İ😀x","editID":1});
+        assert!(valid_input(&v));
+        v["move"] = json!(-2);
+        v["endOffset"] = json!(-3);
+        assert!(valid_input(&v));
+        for invalid in [json!(1), json!(0), json!(-1), json!(-513), json!("3")] {
+            v["endOffset"] = invalid;
+            assert!(!valid_input(&v));
+        }
+        v["endOffset"] = json!(-3);
+        for id in [json!(0), json!(-1), json!(true), json!(1.1), json!(2_147_483_648_u64)] {
+            v["editID"] = id;
+            assert!(!valid_input(&v));
+        }
+        assert!(!valid_input(&json!({"kind":"edit","move":0,"erase":2,"text":"","editID":2})));
+        assert!(!valid_input(&json!({"kind":"text","text":"x","expected":"ab","editID":2})));
+    }
+    #[test]
     fn hevc_and_avc_frames_cannot_cross_negotiated_codec() {
         let hevc = fixture_frame(1,true,&[0x26,1,0x55]);
         let avc = fixture_frame(1,false,&[0x65,0x55]);
@@ -1419,7 +1470,10 @@ mod tests {
             let (answer_tx,mut answer_rx)=mpsc::channel(16);
             let (commands_tx,mut commands_rx)=mpsc::channel(16);
             let server_needs_relay = !server_ice.is_empty();
-            let task=tokio::spawn(rtc(offer,prefer_hevc,true,server_ice,candidates,!prefer_hevc,frames_rx,answer_tx,commands_tx,Arc::new(LatencyTrace::default())));
+            let task = tokio::spawn(rtc(
+                RtcOffer { description: offer, prefer_hevc, prefer_detail: true, trickle: !prefer_hevc },
+                server_ice, candidates, frames_rx, answer_tx, commands_tx, Arc::new(LatencyTrace::default()),
+            ));
             let message=timeout(Duration::from_secs(8),answer_rx.recv()).await?.unwrap();
             assert_eq!(message["rtcCodec"],codec.name());
             let answer:RTCSessionDescription=serde_json::from_value(message["answer"].clone())?;

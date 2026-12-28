@@ -19,7 +19,8 @@ enum InputResult: Equatable { case accepted, rejected, textChanged, permissionLo
 @MainActor
 final class Input {
   private let permissions: () -> Bool
-  private let selectRange: @MainActor (String) -> TextSelectionResult
+  private let selectRange: @MainActor (String, Int) -> TextSelectionResult
+  private let releaseModifiers: () -> Void
   private let postEditEvent: (CGEvent, pid_t?) -> Void
   private let readField: (Int, CGPoint) -> Void
   private let probeStart: (Int, Double, Double) -> Void
@@ -31,7 +32,8 @@ final class Input {
        probeStart: @escaping (Int, Double, Double) -> Void = { _, _, _ in },
        probePosted: @escaping (Int, Double) -> Void = { _, _ in },
        beforeInput: @escaping (Double, Interaction) -> Void = { _, _ in },
-       selectRange: @escaping @MainActor (String) -> TextSelectionResult = { selectTextBeforeCaret($0) },
+       selectRange: @escaping @MainActor (String, Int) -> TextSelectionResult = { selectTextBeforeCaret($0, endOffset: $1) },
+       releaseModifiers: @escaping () -> Void = releaseStuckModifiers,
        postEditEvent: @escaping (CGEvent, pid_t?) -> Void = { event, pid in
          if let pid { event.postToPid(pid) }
          else { event.post(tap: .cghidEventTap) }
@@ -43,20 +45,34 @@ final class Input {
     self.beforeInput = beforeInput
     self.selectRange = selectRange
     self.postEditEvent = postEditEvent
+    self.releaseModifiers = releaseModifiers
   }
-  func receive(_ line: String) -> InputResult {
+  func receive(_ line: String, reply: ([String: Any]) -> Void = reportEvent) -> InputResult {
     let receivedAt = now()
     guard permissions() else { return .permissionLost }
     guard let req = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any] else { return .rejected }
+    let editID = req["editID"] as? Int
+    if let raw = req["editID"] {
+      guard req["kind"] as? String == "edit", req["expected"] is String,
+        let number = raw as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+        let editID, (1...2_147_483_647).contains(editID) else { return .rejected }
+    }
     let result = handle(req, receivedAt: receivedAt)
-    if result["textChanged"] as? Bool == true { return .textChanged }
+    // This acknowledges dispatch, never the target application's final content.
+    if let editID {
+      reply(["editAck": editID, "accepted": result["ok"] as? Bool == true])
+    }
+    if result["textChanged"] as? Bool == true {
+      if editID == nil { reply(["textChanged": true]) }
+      return .textChanged
+    }
     return result["ok"] as? Bool == true ? .accepted : .rejected
   }
   private let keyboard = Keyboard()
   var dragging: CGPoint?
   private var dragClicks: Int64 = 1
   func release() {
-    releaseStuckModifiers()
+    releaseModifiers()
     guard let p = dragging else { return }
     dragging = nil
     postMouse(.leftMouseUp, at: p, button: .left, clicks: dragClicks)
@@ -105,27 +121,36 @@ final class Input {
           }
         }
       }
+      // A disagreement about Unicode segmentation must not silently downgrade
+      // an exact-range edit to a series of unverified Backspace events.
+      let endOffset = req["endOffset"] as? Int ?? 0
+      if req["expected"] != nil {
+        guard let expected = req["expected"] as? String, erase > 1,
+          (-512...512).contains(endOffset), endOffset.signum() == move.signum(), abs(endOffset) >= abs(move),
+          expected.count == erase, expected.utf16.count <= 512
+        else { return ["ok": false, "textChanged": true] }
+      }
       beforeInput(now(), .keyboard)
-      press(move < 0 ? 123 : 124, abs(move))
-      if erase > 1, move == 0, let expected = req["expected"] as? String,
-        expected.count == erase, expected.utf16.count <= 512 {
-        switch selectRange(expected) {
-        case .selected(let pid): target = pid; press(51, 1)
-        case .unavailable: press(51, erase)
-        case .changed: return ["ok": false, "textChanged": true]
-        }
-      } else {
+      func keyEdit() {
+        press(move < 0 ? 123 : 124, abs(move))
         press(51, erase)
       }
+      if let expected = req["expected"] as? String {
+        switch selectRange(expected, endOffset) {
+        case .selected(let pid): target = pid; press(51, 1)
+        case .unavailable: keyEdit()
+        case .changed: return ["ok": false, "textChanged": true]
+        }
+      } else { keyEdit() }
       if !text.isEmpty { keyboard.events(for: text, emit: post) }
-      releaseStuckModifiers()
+      releaseModifiers()
     } else if kind == "text" {
       guard let text = req["text"] as? String, text.utf16.count <= 512 else {
         return ["ok": false, "error": "bad text"]
       }
       beforeInput(now(), .keyboard)
-      keyboard.events(for: text) { $0.post(tap: .cghidEventTap) }
-      releaseStuckModifiers()
+      keyboard.events(for: text) { postEditEvent($0, nil) }
+      releaseModifiers()
     } else if kind == "key" {
       let codes: [String: CGKeyCode] = [
         "Backspace": 51, "Enter": 36, "Escape": 53, "Tab": 48, "ArrowLeft": 123, "ArrowRight": 124,
@@ -139,7 +164,7 @@ final class Input {
       if ["Tab","Enter","Escape"].contains(key) { invalidateFieldMap() }
       let shifted = req["shift"] as? Bool == true
       func keyEvent(_ code: CGKeyCode, down: Bool, flags: CGEventFlags) {
-        controlKeyEvent(code, down: down, flags: flags)?.post(tap: .cghidEventTap)
+        if let event = controlKeyEvent(code, down: down, flags: flags) { postEditEvent(event, nil) }
       }
       // Flag-only Shift olayları fiziksel tuşu basılı bırakabilir.
       if shifted { keyEvent(56, down: true, flags: .maskShift) }
@@ -167,7 +192,7 @@ final class Input {
         let postAt = now()
         beforeInput(postAt, .tap)
         if let probeID { probeStart(probeID, receivedAt, postAt) }
-        releaseStuckModifiers()
+        releaseModifiers()
         for type in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
           postMouse(type, at: point, button: .left, clicks: req["clicks"] as? Int == 2 ? 2 : 1)
         }
@@ -175,7 +200,7 @@ final class Input {
         if let id = req["tapID"] as? Int { checkFocus(id, at: point) }
         else { invalidateFieldMap() }
       } else if kind == "right" {
-        releaseStuckModifiers()
+        releaseModifiers()
         postMouse(.mouseMoved, at: point, button: .left)
         for type in [CGEventType.rightMouseDown, .rightMouseUp] {
           postMouse(type, at: point, button: .right)

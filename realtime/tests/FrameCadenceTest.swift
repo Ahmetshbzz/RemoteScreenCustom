@@ -258,11 +258,14 @@ import VideoToolbox
         let t = Double(i) * 0.020
         precondition(scroll.shouldSubmitSample(at: t, meaningful: true, force: false))
         scroll.submitted(at: t, generation: scroll.latestGeneration)
-        precondition(!scroll.shouldRepeat(at: t + 0.074, force: false))
-        precondition(scroll.shouldRepeat(at: t + 0.076, force: false) == (i >= 2))
+        precondition(!scroll.shouldRepeat(at: t + 0.049, force: false))
+        precondition(scroll.shouldRepeat(at: t + 0.051, force: false) == (i >= 2))
       }
-      let t = 0.120 + 0.075
+      let t = 0.120 + 0.050
       precondition(scroll.nextRepeat(at: 0.12, force: false) == t)
+      var zoomed = scroll
+      zoomed.focused = true
+      precondition(zoomed.nextRepeat(at: 0.12, force: false) == 0.120 + 0.075)
       var hidden = scroll
       hidden.suspend()
       precondition(hidden.nextRepeat(at: t, force: false) == nil)
@@ -459,9 +462,9 @@ import VideoToolbox
         c.submitted(at: 0.001, generation: c.latestGeneration)
         precondition(!c.shouldSubmitSample(at: 0.010, meaningful: false, force: false, localized: true))
         precondition(!c.shouldSubmitSample(at: 0.055, meaningful: false, force: false))
-        precondition(c.localizedPending && !c.shouldRepeat(at: 0.100, force: false))
+        precondition(c.localizedPending && !c.shouldRepeat(at: 0.067, force: false))
         let due = c.nextRepeat(at: 0.055, force: false)!
-        precondition(abs(due - 0.101) < 1e-9 && c.shouldRepeat(at: due, force: false))
+        precondition(abs(due - (0.001 + 1.0/15)) < 1e-9 && c.shouldRepeat(at: due, force: false))
         var hidden = c
         hidden.suspend()
         precondition(!hidden.localizedPending && hidden.nextRepeat(at: 1, force: true) == nil)
@@ -476,7 +479,7 @@ import VideoToolbox
             c.submitted(at: t, generation: c.latestGeneration)
           }
         }
-        precondition((17...20).contains(sent))
+        precondition((24...30).contains(sent))
         precondition(c.shouldSubmitSample(at: 3, meaningful: true, force: false))
         c.submitted(at: 3, generation: c.latestGeneration)
         c.willPostInput(at: 3.001, keyboard: true)
@@ -507,7 +510,7 @@ import VideoToolbox
       try encode(hd, at: deadline)
       try check(VTCompressionSessionCompleteFrames(encoder, untilPresentationTimeStamp: .invalid))
       precondition(packets.count == 2)
-      print("PASS Retina patch: immediate first update, 100 ms final deadline, unchanged idle and input bypass")
+      print("PASS Retina patch: immediate first update, 67 ms final deadline, unchanged idle and input bypass")
     }
     let compareStart = DispatchTime.now().uptimeNanoseconds
     for _ in 0..<120 { precondition(!gate.changed(hd)) }

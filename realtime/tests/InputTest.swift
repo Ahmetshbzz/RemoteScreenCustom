@@ -26,19 +26,22 @@ import AppKit
     let range = rangeBeforeCaret(CFRange(location: 12 + utf16, length: 0), length: utf16)
     precondition(range?.location == 12 && range?.length == utf16)
     precondition(rangeBeforeCaret(CFRange(location: 2, length: 0), length: utf16) == nil)
+    precondition(rangeBeforeCaret(CFRange(location: 12 + utf16 + 2, length: 0), length: utf16, endOffset: -2)?.location == 12)
+    precondition(rangeBeforeCaret(CFRange(location: 12, length: 0), length: utf16, endOffset: utf16)?.location == 12)
+    precondition(rangeBeforeCaret(CFRange(location: Int.max, length: 0), length: 5, endOffset: 2) == nil)
     _ = NSApplication.shared
     let field = NSTextView(frame: NSRect(x: 0, y: 0, width: 500, height: 60))
     let prefix = "önceki taslak "
     field.string = prefix + text
     var selection: TextSelectionResult = .selected(123)
     var posted = [(CGEventType, pid_t?)]()
-    let bulk = Input(permissions: { true }, selectRange: { expected in
-      precondition(expected == text)
+    let bulk = Input(permissions: { true }, selectRange: { expected, offset in
+      precondition(expected == text && (offset == 0 || offset == -2))
       if case .selected = selection {
         field.setSelectedRange(NSRange(location: prefix.utf16.count, length: utf16))
       }
       return selection
-    }, postEditEvent: { event, pid in
+    }, releaseModifiers: {}, postEditEvent: { event, pid in
       precondition(event.getIntegerValueField(.keyboardEventKeycode) == 51)
       posted.append((event.type, pid))
       if pid != nil && event.type == .keyDown, let key = NSEvent(cgEvent: event) {
@@ -55,6 +58,21 @@ import AppKit
     posted.removeAll()
     selection = .changed
     precondition(bulk.receive(edit) == .textChanged && posted.isEmpty)
+    var replies = [[String: Any]]()
+    var request = try! JSONSerialization.jsonObject(with: data) as! [String: Any]
+    request["editID"] = 123
+    request["move"] = -1
+    request["endOffset"] = -2
+    let tagged = String(decoding: try! JSONSerialization.data(withJSONObject: request), as: UTF8.self)
+    precondition(bulk.receive(tagged) { replies.append($0) } == .textChanged)
+    precondition(replies.count == 1 && replies.last?["editAck"] as? Int == 123 && replies.last?["accepted"] as? Bool == false)
+    precondition(posted.isEmpty)
+    selection = .selected(123)
+    field.string = prefix + text + "😀"
+    precondition(bulk.receive(tagged) { replies.append($0) } == .accepted)
+    precondition(replies.count == 2 && replies.last?["accepted"] as? Bool == true)
+    precondition(field.string == prefix + "😀" && posted.count == 2)
+    posted.removeAll()
     selection = .unavailable
     precondition(bulk.receive(edit) == .accepted && posted.count == 2 * text.count)
     print("PASS bulk delete selects exact Unicode range and posts one Backspace; mismatch blocks deletion")

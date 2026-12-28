@@ -409,6 +409,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
     if code == noErr {
       force = false
       // Aralık ve pending yalnız VideoToolbox kabul ettikten sonra ilerler.
+      cadence.focused = focused
       cadence.submitted(at: start, generation: newSample ? frame.generation : nil)
       #if CAPTURE_LATENCY_TRACE
       if let trace, !trace.submissionReported, let event = trace.event("submitted", at: start) {
@@ -568,7 +569,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
       case .rejected:
         reportEvent(["inputRejected": true])
       case .textChanged:
-        reportEvent(["textChanged": true])
+        break // Input already sent the correlated failure.
       case .permissionLost:
         reportEvent(["permissionLost": true])
         input.release()

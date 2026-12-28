@@ -44,8 +44,8 @@ struct FrameCadence {
   static let activeTail = 0.25
   private(set) var suspended = false
   // A terminal update does not imply continuous motion. Send the first one
-  // immediately and retain the newest surface until the next 100 ms slot.
-  private static let localizedInterval = 0.100
+  // immediately and retain the newest surface until the next 15 Hz slot.
+  private static let localizedInterval = 4 * activeInterval
   private var lastLocalized = -Double.infinity
   private(set) var localizedPending = false
   private var lastChange = -Double.infinity
@@ -63,11 +63,14 @@ struct FrameCadence {
 
   // One early inter frame lets the encoder refine text after scrolling.
   // A single change, blinking caret or a slow clock must stay at idle cost.
-  private static let settleDelay = 0.075
+  private static let motionGap = 0.075
+  // A bitrate-limited zoom needs a little more bit budget for sharp text.
+  var focused = false
+  private var settleDelay: Double { focused ? 0.075 : 3 * Self.activeInterval }
   private var motionRun = 0
   private var changedGeneration: UInt64?
   private mutating func changed(at time: Double) {
-    motionRun = time - lastChange < Self.settleDelay ? min(3, motionRun + 1) : 1
+    motionRun = time - lastChange < Self.motionGap ? min(3, motionRun + 1) : 1
     changedGeneration = latestGeneration
     lastChange = time
   }
@@ -161,7 +164,7 @@ struct FrameCadence {
     let typing = burst < typingBurstUntil ? burst : max(earliest, lastSubmit + 0.1)
     if typing < typingUntil && time >= scrollingUntil { return typing }
     let pendingInput = lastInput > lastSubmit && time >= scrollingUntil
-    let quietInterval = motionRun >= 3 ? min(Self.settleDelay, idleInterval) : idleInterval
+    let quietInterval = motionRun >= 3 ? min(settleDelay, idleInterval) : idleInterval
     let interval = pendingInput ? Self.activeInterval * 0.85 : quietInterval
     let normal = max(earliest, lastChange + Self.activeInterval * 1.45, lastSubmit + interval)
     if localizedPending {

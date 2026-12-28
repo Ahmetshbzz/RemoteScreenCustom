@@ -573,6 +573,26 @@ form [type="submit"] {
 .typing-open header {
   display: none;
 }
+.typing-open .bottom:has(#feedback:not(:empty)) {
+  display: block;
+  color: var(--text);
+  padding: 3px 8px;
+}
+#draftWarning {
+  grid-column: 1 / -1;
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  color: var(--error);
+  font-size: 12px;
+  padding-bottom: 4px;
+}
+#typing #copyDraft {
+  flex: none;
+  margin-left: auto;
+  padding: 4px 8px;
+  color: var(--accent);
+}
 
 .typing-open .controls button {
   flex-direction: row;

@@ -25,17 +25,29 @@ import AppKit
     let field = NSTextView(frame: NSRect(x: 0, y: 0, width: 620, height: 160))
     field.isAutomaticTextReplacementEnabled = false
     field.isAutomaticSpellingCorrectionEnabled = false
-    let keyboard = Keyboard()
+    var firstEvent: Double?
+    let input = Input(permissions: { true }, selectRange: { expected, offset in
+      // Simulate an app whose text has changed outside the editor.
+      if expected == "mismatch" { return .changed }
+      let caret = field.selectedRange()
+      guard let range = rangeBeforeCaret(CFRange(location: caret.location, length: caret.length),
+          length: expected.utf16.count, endOffset: offset) else { return .changed }
+      let span = NSRange(location: range.location, length: range.length)
+      guard NSMaxRange(span) <= field.string.utf16.count,
+            (field.string as NSString).substring(with: span) == expected else { return .changed }
+      field.setSelectedRange(span)
+      return .selected(123)
+    }, releaseModifiers: {}, postEditEvent: { event, _ in
+      if firstEvent == nil { firstEvent = Date().timeIntervalSince1970 * 1000 }
+      if event.type == .keyDown, let key = NSEvent(cgEvent: event) { field.keyDown(with: key) }
+    })
     try await CommandReader().consume { line in
       let received = Date().timeIntervalSince1970 * 1000
       guard let message = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
-            message["action"] as? String == "input", message["kind"] as? String == "text",
-            let text = message["text"] as? String else { return }
-      var firstEvent: Double?
-      keyboard.events(for: text) { event in
-        if firstEvent == nil { firstEvent = Date().timeIntervalSince1970 * 1000 }
-        if event.type == .keyDown, let key = NSEvent(cgEvent: event) { field.keyDown(with: key) }
-      }
+            message["action"] as? String == "input", let kind = message["kind"] as? String,
+            ["text", "edit", "key"].contains(kind) else { return }
+      firstEvent = nil
+      _ = input.receive(line)
       let applied = Date().timeIntervalSince1970 * 1000
       let row: [String: Any] = ["received": received, "event": firstEvent ?? applied, "applied": applied, "value": field.string]
       try log.write(contentsOf: JSONSerialization.data(withJSONObject: row) + Data([10]))

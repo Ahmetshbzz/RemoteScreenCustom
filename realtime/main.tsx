@@ -329,6 +329,10 @@ function Surface({ connected, metrics, toggle, desktop }: {connected:boolean|nul
         </button></>}
       </div>
       <div id="typing" hidden>
+        <div id="draftWarning" role="alert" hidden>
+          <span>Gönderim durdu. Taslağı kopyalayıp Mac’teki alanı yeniden seç.</span>
+          <button id="copyDraft" type="button">Kopyala</button>
+        </div>
         <div className="editorRow">
           <button id="privacy" aria-pressed="false" aria-label="Gizli yazım">
             <ShieldCheck />
@@ -338,10 +342,10 @@ function Surface({ connected, metrics, toggle, desktop }: {connected:boolean|nul
             rows={1}
             id="text"
             lang="tr"
-            autoComplete="on"
-            autoCorrect="on"
-            autoCapitalize="sentences"
-            spellCheck={true}
+            autoComplete="off"
+            autoCorrect="off"
+            autoCapitalize="off"
+            spellCheck={false}
             placeholder="Mac’e yaz…"
           />
           <button

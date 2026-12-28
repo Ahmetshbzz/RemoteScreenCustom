@@ -159,6 +159,7 @@ export default function Tools({ surface, closeStats }: {surface:React.RefObject<
     setMsg("");
     try {
       if (operation === "paste") {
+        const target = surface.current?.pasteTarget();
         let text = supplied;
         if (text === undefined) {
           try {
@@ -185,12 +186,28 @@ export default function Tools({ surface, closeStats }: {surface:React.RefObject<
           setMsg("En fazla 16 KB düz metin kopyala.");
           return;
         }
-        const result = await clipboardRequest(operation, signal,text);
-        if (!signal.aborted) {
-          received(result.revision);
-          surface.current?.afterPaste();
+        const finish = target?.(text);
+        if (finish === "selection") {
           if (!inline) close();
-          notify({ done: "Metin Mac panosuna aktarıldı" });
+          return;
+        }
+        if (!finish) {
+          const warning = "İmleci Mac’teki hedefe yerleştirip tekrar dene.";
+          if (inline) notify({done:warning});
+          else setMsg(warning);
+          return;
+        }
+        let delivered = false;
+        try {
+          const result = await clipboardRequest(operation, signal,text);
+          if (!signal.aborted) {
+            delivered = true;
+            received(result.revision);
+            if (!inline) close();
+            notify({ done: "Metin Mac panosuna aktarıldı" });
+          }
+        } finally {
+          finish(delivered);
         }
       } else {
         // Safari requires write() inside the original activation. Resolve data later.
