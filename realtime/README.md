@@ -204,6 +204,12 @@ Gerçek HTTP ve WebSocket oturumu, bozuk girdi sonrası çalışan bağlantı, a
 
 `realtime/` ve `realtime/audio/` altındaki panel kaynakları TS/TSX; `.cjs`/`.mjs` dosyaları izole test araçlarıdır. `npm --prefix realtime run typecheck` strict TypeScript'i, `noUncheckedIndexedAccess` ve `exactOptionalPropertyTypes` dahil, denetler. Ağ kontrol mesajları `controlWire.ts` içinde doğrulanır; panel paketinin ve ses iş parçacıklarının oluşturduğu JavaScript kaynak depoya eklenmez.
 
+### Yazı gecikmesi ve bağlantı geçişi
+
+Yalıtılmış sunucu için yukarıdaki sentetik AVC paketini oluşturduktan sonra `RS_TEST_ONLY=typing_latency.cjs python3 realtime/tests/isolated_panel.py` komutuyla Chromium ve WebKit’i sınayın. Tek motor için `RS_TEST_ENGINE=chromium` veya `RS_TEST_ENGINE=webkit` seçilebilir. `RS_TYPING_ROUTE=DC` gerçek WebRTC veri kanalını, `WS` WebRTC olmadan WebSocket’i, `stall` ise ICE bağlantısının başlamadığı durumu ayrı çalıştırır. DC testi gerçek ICE bağlantısı gerektirir. Bağlantı kurulmazsa test başarısız olur.
+
+Ölçüm aynı Mac’te tarayıcıdaki metin girişinden Rust sunucu, Swift komut okuyucusu ve klavye eşlemesi üzerinden geçici bir NSTextView’a kadar sürer. Deneme, Türkçe karakterler dahil her adımda hedef alanın tam içeriğini karşılaştırır. Sistem geneline tuş göndermez. Teste özel yardımcı, yalnızca yapay metni ve süreleri geçici dizinde tutar. İlk tuşun hazırlanması ile hedef uygulamanın ilk tuşu işlemesi ayrı gösterilir. Fiziksel klavye, macOS izin kontrolü, HID kuyruğu, internet ve görüntünün telefona dönüşü bu süreye dahil değildir.
+
 ### Otomatik klavye regresyonu
 
 ```sh

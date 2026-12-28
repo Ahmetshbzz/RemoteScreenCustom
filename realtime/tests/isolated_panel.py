@@ -141,6 +141,11 @@ while True:
         with socket.socket() as sock:
             sock.bind(("127.0.0.1",0)); port=sock.getsockname()[1]
         env={**os.environ,"RS_TEST_PORT":str(port)}
+        if os.environ.get("RS_TEST_ONLY") == "typing_latency.cjs":
+            subprocess.run(["swiftc", "-O", str(ROOT/"realtime/CommandReader.swift"),
+                            str(ROOT/"realtime/Keyboard.swift"), str(ROOT/"realtime/tests/TypingFixture.swift"),
+                            "-o", str(base/"capture")], check=True)
+            env["RS_TYPING_LOG"] = str(base/"typing.jsonl")
         server_env={"PATH":os.environ["PATH"],"HOME":str(base),"RS_PORT":str(port),"RS_AUTH_FILE":str(auth)}
         if os.environ.get("RS_TEST_DISPLAY_RESTORE")=="1":
             # Simulate a virtual display that is still at 1x on login.
@@ -190,11 +195,15 @@ else:
                     ("network.cjs","chromium"),("network.cjs","webkit"),
                     ("latency.cjs","chromium"),("rtc-long.cjs","chromium"),("hevc_rtc.cjs","chromium")]
                 only=os.environ.get("RS_TEST_ONLY")
+                if only == "typing_latency.cjs":
+                    scenarios = [(only, "chromium"), (only, "webkit")]
+                ran = 0
                 for name,engine in scenarios:
                     if only and name!=only:continue
                     if name in ("transfer.cjs","metrics.cjs","rtc_recovery.cjs","picture.cjs","mobile_idle.cjs","hevc_rtc.cjs","field_keyboard.cjs","file_upload.cjs","clipboard_migration.cjs","input_route.cjs") and not only:continue
                     if name=="rtc-long.cjs" and not only and os.environ.get("RS_TEST_LONG")!="1":continue
                     if os.environ.get("RS_TEST_ENGINE") not in (None,engine):continue
+                    ran += 1
                     env["ENGINE"]=engine
                     if name in ("rtc-long.cjs","latency.cjs"):
                         if not (base/"synthetic-motion.packet").exists():
@@ -239,6 +248,8 @@ else:
                         print("PASS original bytes, Unicode name, no overwrite, no partial files")
                     if name=="transport.cjs":
                         assert (base/"mic-check").read_text()=="960:17"
+                if not ran:
+                    raise ValueError("No matching isolated panel scenarios")
                 print("PASS selected isolated panel scenarios")
             finally:
                 server.terminate()

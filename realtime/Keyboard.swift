@@ -12,6 +12,13 @@ final class Keyboard {
   private var layoutData: CFData?
   private var strokes: [Unicode.Scalar: Stroke] = [:]
 
+  init() {
+    // Input is constructed after capture startup. Resolve the layout while
+    // RTC connects so the first key need not build the printable-key map.
+    // events(for:) still checks for a layout change on every command.
+    refreshLayout()
+  }
+
   private func refreshLayout() {
     guard let source = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
       let property = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData)

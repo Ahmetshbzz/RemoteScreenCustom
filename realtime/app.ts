@@ -796,7 +796,13 @@ export function bindSurface() {
       if (wsOnly || closed || rtcFallbackPending) return;
       clearTimeout(timeout);
       // Codec değişimi ve geçici RTC hatası ayrı, sınırlı yeniden denemelerdir.
-      const recovery = rtcPolicy.failure({
+      // WebKit can stay in ICE "new" without gathering any candidates.
+      // A working WS preview is already interactive. Reopening control here
+      // would discard the mobile editor and interrupt an ordered key sequence.
+      const keepPreview = !rtcOnly && !rtcReady && pc?.iceConnectionState==="new" &&
+        video?.readyState===WebSocket.OPEN && frames>0 && frameWait.hidden &&
+        performance.now()-lastPresentation<2000 && (!route || route===control);
+      const recovery = keepPreview ? "websocket" : rtcPolicy.failure({
         available: rtcAvailable, attemptedHevc: rtcHevcAttempted, codec: rtcCodec, presented: rtcReady,
       });
       if (recovery !== "websocket") {
