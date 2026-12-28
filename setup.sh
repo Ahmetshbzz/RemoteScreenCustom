@@ -276,8 +276,8 @@ install_opencode() {
         echo "Sign in to GitHub to retrieve the Open Design key automatically."
         gh auth login --hostname github.com --git-protocol https --web
       else
-        echo "GitHub CLI is not signed in; continuing without the Open Design key." >&2
-        return 0
+        echo "GitHub CLI is not signed in; Open Design key missing." >&2
+        return 1
       fi
     fi
     local key_tmp
@@ -289,7 +289,7 @@ install_opencode() {
     else
       rm -f "$key_tmp"
       echo "Could not retrieve the Open Design key. Check GitHub account and repository access." >&2
-      return 0
+      return 1
     fi
   fi
   if [ -n "${OPENDESIGN_API_KEY:-}" ]; then
@@ -784,8 +784,10 @@ wait_for_panel() {
 health_check() {
   log "Checking the installed panel locally and through the tunnel"
   local public_url version
-  public_url=$(cat "$SUPPORT/public-url")
-  version=$(shasum -a 256 "$ROOT/target/panel.js" | awk '{print $1}')
+  public_url=$(cat "$SUPPORT/public-url") || return 1
+  [[ "$public_url" =~ ^https://[a-zA-Z0-9.-]+$ ]] || return 1
+  version=$(shasum -a 256 "$ROOT/target/panel.js" | awk '{print $1}') || return 1
+  [[ "$version" =~ ^[a-f0-9]{64}$ ]] || return 1
   if ! wait_for_panel "http://127.0.0.1:$PANEL_PORT" "$version" 20 -H "Host: ${public_url#https://}" --noproxy '*'; then
     echo "Installed panel unavailable. Check $SUPPORT/panel.log" >&2
     return 1
@@ -795,7 +797,7 @@ health_check() {
     echo "Panel password file: $SUPPORT/panel-password"
   fi
   local actual
-  actual=$("$SUPPORT/display-mode" keep)
+  actual=$("$SUPPORT/display-mode" keep) || return 1
   echo "Display: $actual (requested $DISPLAY_MODE)"
   if [ "$DISPLAY_MODE" != keep ] && [ "$actual" != "$DISPLAY_MODE" ]; then
     warnings+=("Display $DISPLAY_MODE unavailable, active $actual")
@@ -813,8 +815,58 @@ health_check() {
   echo "Public panel verified: $public_url"
 }
 
+install_extras() {
+  optional_install "BlackHole 2ch" install_blackhole
+  optional_install "iTerm2" install_iterm2
+  optional_install "Antigravity CLI" install_antigravity_cli
+  optional_install "OpenCode" install_opencode
+}
+
+verify_install() {
+  local job file mode
+  for job in panel tunnel watchdog redbuttonquit; do
+    launchctl print "gui/$UID_NUM/local.remotescreencustom.$job" >/dev/null 2>&1 || warnings+=("LaunchAgent $job")
+  done
+  pgrep -u "$UID_NUM" -x RedButtonQuit >/dev/null || warnings+=("RedButtonQuit")
+  [ -d /Applications/ChatGPT.app ] || warnings+=("ChatGPT")
+  [ -d /Applications/iTerm.app ] || [ -d "$HOME_DIR/Applications/iTerm.app" ] || warnings+=("iTerm2")
+  need agy || warnings+=("Antigravity CLI")
+  need opencode || warnings+=("OpenCode")
+  [ -s "$HOME_DIR/.config/opencode/AGENTS.md" ] || warnings+=("OpenCode AGENTS.md")
+  [ -s "$HOME_DIR/.config/opencode/opendesign.key" ] &&
+    python3 -c 'import json,sys; sys.exit(not json.load(open(sys.argv[1])).get("providers",{}).get("opendesign"))' "$HOME_DIR/.config/opencode/opencode.json" 2>/dev/null || warnings+=("Open Design")
+  system_profiler SPAudioDataType 2>/dev/null | grep -F "BlackHole 2ch" >/dev/null || warnings+=("BlackHole 2ch")
+  for file in "$APP" "$SUPPORT"/{bin/remote-screen,capture,receiver,speaker,display-mode}; do
+    codesign --verify --strict "$file" && codesign -dvvv "$file" 2>&1 | grep -Fx "Authority=$SIGN_IDENTITY" >/dev/null || warnings+=("Signature $file")
+  done
+  mode=$(plutil -extract EnvironmentVariables.RS_DISPLAY_MODE raw "$AGENTS/local.remotescreencustom.panel.plist" 2>/dev/null || true)
+  [ "$mode" = "$DISPLAY_MODE" ] || warnings+=("LaunchAgent display $mode, expected $DISPLAY_MODE")
+  health_check || warnings+=("Panel health check")
+  finish_setup
+}
+
+finish_setup() {
+  if [ "${#warnings[@]}" -gt 0 ]; then
+    printf 'INCOMPLETE: %s\n' "${warnings[@]}" >&2
+    return 2
+  fi
+  echo "Remote Screen verified: $(cat "$SUPPORT/public-url")"
+}
+
 main() {
   unset RS_TEST_ADHOC
+  case "${1:-}" in
+    --verify) verify_install; return ;;
+    --repair-extras)
+      check_session
+      optional_install "RedButtonQuit" install_redbuttonquit
+      optional_install "ChatGPT" install_chatgpt
+      install_extras
+      verify_install
+      return ;;
+    "") ;;
+    *) echo "Usage: ./setup.sh [--verify|--repair-extras]" >&2; return 64 ;;
+  esac
   check_session
   # Run independently of the panel build and public tunnel.
   optional_install "RedButtonQuit" install_redbuttonquit
@@ -832,15 +884,8 @@ main() {
   start_services
   optional_install "ChatGPT" install_chatgpt
   if ! panel_permissions_ready; then grant_permissions; fi
-  health_check
-  optional_install "BlackHole 2ch" install_blackhole
-  optional_install "iTerm2" install_iterm2
-  optional_install "Antigravity CLI" install_antigravity_cli
-  optional_install "OpenCode" install_opencode
-  if [ "${#warnings[@]}" -gt 0 ]; then
-    printf 'Optional setup incomplete: %s\n' "${warnings[@]}" >&2
-  fi
-  echo "Remote Screen ready: $(cat "$SUPPORT/public-url")"
+  install_extras
+  verify_install
 }
 
-if [ "${BASH_SOURCE[0]}" = "$0" ]; then main; fi
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then main "$@"; fi

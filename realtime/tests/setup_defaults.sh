@@ -130,3 +130,16 @@ if "$tmp/display-mode" invalid; then exit 1; fi
 test "$("$tmp/display-mode" keep)" = "$before"
 swift realtime/service/FirstLogin.swift --check
 echo "PASS fresh install defaults"
+
+# A missing optional component must never produce a successful installation.
+warnings=()
+finish_setup > "$tmp/result"
+grep -q 'Remote Screen verified' "$tmp/result"
+warnings=("Antigravity CLI" "OpenCode")
+status=0
+finish_setup > "$tmp/result" 2>&1 || status=$?
+test "$status" = 2
+grep -q 'INCOMPLETE: OpenCode' "$tmp/result"
+if grep -q 'Remote Screen verified' "$tmp/result"; then exit 1; fi
+if main --invalid; then exit 1; fi
+echo "PASS incomplete installation fails without a success banner"
