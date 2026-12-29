@@ -77,4 +77,6 @@ PY
 # executable with a valid signature is not an acceptable replacement.
 check_upgrade_identity "$APP" "$APP"
 if check_upgrade_identity "$APP" "$SUPPORT/capture" 2>/dev/null; then exit 1; fi
-echo "PASS mismatched signing requirement refused"
+check_upgrade_identity "$SUPPORT/capture" "$SUPPORT/capture"
+if check_upgrade_identity "$SUPPORT/capture" "$SUPPORT/speaker" 2>/dev/null; then exit 1; fi
+echo "PASS mismatched launcher and helper signing requirements refused"

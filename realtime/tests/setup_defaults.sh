@@ -128,15 +128,36 @@ cmp "$SUPPORT/tunnel.token" "$tmp/token"
   load_agent local.remotescreencustom.panel
   test "$failures" = 2
 )
-# A 403, a generic HTML response or an obsolete build is not a passing probe.
+# Reject a stale shell and missing or truncated assets, even with a matching tag.
 (
   sleep() { :; }
+  js=$(printf 'new script' | shasum -a 256 | awk '{print $1}')
+  css=$(printf 'new style' | shasum -a 256 | awk '{print $1}')
+  curl() {
+    case "${!#}" in
+      */app.js\?v=*) printf '%s' "$script" ;;
+      */style.css\?v=*) printf '%s' "$style" ;;
+      *) printf '%s' "$html" ;;
+    esac
+  }
+  probe_assets() { wait_for_panel http://example.invalid "$js" "$css" 1; }
+  script='new script'
+  style='new style'
+  html='<script src="/app.js?v=old"></script>'
+  if probe_assets; then exit 1; fi
+  html="<script src=\"/app.js?v=$js\"></script><link href=\"/style.css?v=$css\">"
+  probe_assets
+  if script='stale' probe_assets; then exit 1; fi
+  if style='' probe_assets; then exit 1; fi
+  # Run a verification from a checkout without target/panel.js.
+  ROOT="$tmp/clean"
+  verify_display() { :; }
+  panel_permissions_ready() { :; }
+  health_check
   curl() { return 22; }
-  if wait_for_panel http://example.invalid current 1; then exit 1; fi
-  curl() { echo '<script src="/app.js?v=old"></script>'; }
-  if wait_for_panel http://example.invalid current 1; then exit 1; fi
-  curl() { echo '<script src="/app.js?v=current"></script>'; }
-  wait_for_panel http://example.invalid current 1
+  if probe_assets; then exit 1; fi
+  if health_check; then exit 1; fi
+  echo "PASS asset verification, clean checkout and HTTP errors"
 )
 swiftc -O realtime/service/DisplayMode.swift realtime/service/DisplayTool.swift -o "$tmp/display-mode"
 before=$("$tmp/display-mode" keep)

@@ -421,7 +421,11 @@ build_and_deploy() {
 
 check_upgrade_identity() {
   local installed="$1" candidate="$2" requirement
-  [ -d "$installed" ] || return 0
+  if [ -L "$installed" ]; then
+    echo "Unexpected symlink at installed code path." >&2
+    return 1
+  fi
+  [ -e "$installed" ] || return 0
   requirement=$(codesign -dr - "$installed" 2>&1 | sed -n 's/^# //;s/^designated => //p') || return 1
   if [ -z "$requirement" ] || ! codesign --verify --strict -R "=$requirement" "$candidate"; then
     echo "Signing identity changed. Preserving the installed Remote Screen and its permissions." >&2
@@ -448,6 +452,9 @@ deploy_binaries() {
     codesign --verify --strict "$file"
   done
   check_upgrade_identity "$APP" "$stage/Remote Screen.app"
+  for file in bin/remote-screen capture receiver speaker display-mode; do
+    check_upgrade_identity "$SUPPORT/$file" "$stage/$file"
+  done
   python3 "$ROOT/realtime/service/deploy.py" "$stage" "$SUPPORT" "$APP"
   rm -rf "$stage"
 }
@@ -836,12 +843,31 @@ grant_permissions() {
   fi
 }
 
+asset_matches() {
+  local url="$1" digest="$2" actual
+  shift 2
+  actual=$(curl -fsS --compressed --max-time 10 "$@" "$url?v=$digest" 2>/dev/null |
+    shasum -a 256 | awk '{print $1}') || return 1
+  [ "$actual" = "$digest" ]
+}
+
 wait_for_panel() {
-  local url="$1" version="$2" retries="$3" page
-  shift 3
+  local url="$1" js="$2" css="$3" retries="$4" page file expected
+  shift 4
   while [ "$retries" -gt 0 ]; do
     if page=$(curl -fsS --max-time 4 "$@" "$url/" 2>/dev/null) &&
-        [[ "$page" == *"/app.js?v=$version"* ]]; then
+        [[ "$page" == *"/app.js?v=$js\""* && "$page" == *"/style.css?v=$css\""* ]]; then
+      # Check delivered bytes even when the page references the right build.
+      for file in app.js style.css; do
+        if [ "$file" = app.js ]; then expected="$js"; else expected="$css"; fi
+        if ! asset_matches "$url/$file" "$expected" "$@"; then
+          sleep 1
+          if ! asset_matches "$url/$file" "$expected" "$@"; then
+            echo "Cannot confirm $file at $url." >&2
+            return 1
+          fi
+        fi
+      done
       return 0
     fi
     retries=$((retries - 1))
@@ -852,12 +878,26 @@ wait_for_panel() {
 
 health_check() {
   log "Checking the installed panel locally and through the tunnel"
-  local public_url version
+  local public_url js css local_url page
   public_url=$(cat "$SUPPORT/public-url") || return 1
   [[ "$public_url" =~ ^https://[a-zA-Z0-9.-]+$ ]] || return 1
-  version=$(shasum -a 256 "$ROOT/target/panel.js" | awk '{print $1}') || return 1
-  [[ "$version" =~ ^[a-f0-9]{64}$ ]] || return 1
-  if ! wait_for_panel "http://127.0.0.1:$PANEL_PORT" "$version" 20 -H "Host: ${public_url#https://}" --noproxy '*'; then
+  local_url="http://127.0.0.1:$PANEL_PORT"
+  local loopback=(-H "Host: ${public_url#https://}" --noproxy '*')
+  if [ -f "$ROOT/target/panel.js" ]; then
+    js=$(shasum -a 256 "$ROOT/target/panel.js" | awk '{print $1}') || return 1
+    css=$(shasum -a 256 "$ROOT/realtime/style.css" | awk '{print $1}') || return 1
+  else
+    # Standalone --verify in a clean clone has no build. Pin both assets to
+    # the installed loopback server, never to the public address.
+    echo "No local build. Checking the installed panel against the public address."
+    page=$(curl -fsS --max-time 4 "${loopback[@]}" "$local_url/" 2>/dev/null) || return 1
+    [[ "$page" =~ /app\.js\?v=([a-f0-9]{64})\" ]] || return 1
+    js="${BASH_REMATCH[1]}"
+    [[ "$page" =~ /style\.css\?v=([a-f0-9]{64})\" ]] || return 1
+    css="${BASH_REMATCH[1]}"
+  fi
+  [[ "$js" =~ ^[a-f0-9]{64}$ && "$css" =~ ^[a-f0-9]{64}$ ]] || return 1
+  if ! wait_for_panel "$local_url" "$js" "$css" 20 "${loopback[@]}"; then
     echo "Installed panel unavailable. Check $SUPPORT/panel.log" >&2
     return 1
   fi
@@ -872,7 +912,7 @@ health_check() {
     warnings+=("Remote Screen permissions")
     echo "Check Screen Recording and Accessibility for Remote Screen in System Settings."
   fi
-  if ! wait_for_panel "$public_url" "$version" 12; then
+  if ! wait_for_panel "$public_url" "$js" "$css" 12; then
     echo "Cannot verify the installed panel at $public_url. Check $SUPPORT/tunnel.log and DNS." >&2
     return 1
   fi
