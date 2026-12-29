@@ -3,10 +3,10 @@ import { isRecord } from "./panelTypes.ts";
 import type { LucideIcon } from "lucide-react";
 interface ClipboardNotice {done?:string; revision?:number;}
 type ClipboardOperation = "copy"|"paste"|"selection";
-async function clipboardRequest(operation: ClipboardOperation, signal:AbortSignal, text?:string, revision?:number):Promise<{text?:string;revision:number}> {
+async function clipboardRequest(operation: ClipboardOperation, signal:AbortSignal, text?:string, revision?:number):Promise<{text?:string;revision:number;verified:boolean}> {
   const result=await post("clipboard",{operation,...(text!==undefined?{text}:{}),...(revision!==undefined?{revision}:{})},signal);
   if(!isRecord(result)||typeof result.revision!=="number"||!Number.isSafeInteger(result.revision))throw Error("Pano yanıtı doğrulanamadı.");
-  return {revision:result.revision,...(typeof result.text==="string"?{text:result.text}:{})};
+  return {revision:result.revision,verified:result.verified === true,...(typeof result.text==="string"?{text:result.text}:{})};
 }
 import { desktopLabels } from "./desktopLabels.ts";
 import React, { useState, useRef, useEffect } from "react";
@@ -30,6 +30,7 @@ export default function Tools({ surface, closeStats }: {surface:React.RefObject<
     [msg, setMsg] = useState(""),
     [busy, setBusy] = useState(false);
   const request = useRef<AbortController|null>(null);
+  const autoCopy = useRef<AbortController|null>(null);
   const handled = useRef<number|null>(null);
   const latest = useRef<number|null>(null);
   const [sync, setSync] = useState(() => {
@@ -116,7 +117,6 @@ export default function Tools({ surface, closeStats }: {surface:React.RefObject<
       const value = event.clipboardData?.getData("text/plain");
       if (!value) return;
       event.preventDefault();
-      if (request.current) return;
       transfer("paste", value, undefined, false, true);
     };
     const pastePhone = () => {
@@ -146,8 +146,17 @@ export default function Tools({ surface, closeStats }: {surface:React.RefObject<
     automatic = false,
     inline = false,
   ) {
-    if (request.current) return;
+    // A background clipboard read must not swallow a deliberate paste.
+    if (operation === "paste" && autoCopy.current && request.current === autoCopy.current) {
+      autoCopy.current.abort();
+      request.current = null;
+    }
+    if (request.current) {
+      if (inline) notify({done:"Pano işlemi sürüyor. Biraz bekle."});
+      return;
+    }
     const abort = (request.current = new AbortController());
+    if (automatic) autoCopy.current = abort;
     const { signal } = abort;
     const quick = revision !== undefined;
     const timeout = setTimeout(() => {
@@ -159,7 +168,7 @@ export default function Tools({ surface, closeStats }: {surface:React.RefObject<
     setMsg("");
     try {
       if (operation === "paste") {
-        const target = surface.current?.pasteTarget();
+        const target = surface.current?.pasteTarget(inline);
         let text = supplied;
         if (text === undefined) {
           try {
@@ -187,7 +196,8 @@ export default function Tools({ surface, closeStats }: {surface:React.RefObject<
           return;
         }
         const finish = target?.(text);
-        if (finish === "selection") {
+        if (finish === "typed") {
+          notify(null);
           if (!inline) close();
           return;
         }
@@ -201,10 +211,11 @@ export default function Tools({ surface, closeStats }: {surface:React.RefObject<
         try {
           const result = await clipboardRequest(operation, signal,text);
           if (!signal.aborted) {
-            delivered = true;
+            delivered = result.verified;
             received(result.revision);
             if (!inline) close();
-            notify({ done: "Metin Mac panosuna aktarıldı" });
+            notify({ done: delivered ? "Metin Mac’teki alana eklendi." :
+              "Yapıştırma doğrulanamadı. Mac’teki alanı kontrol et." });
           }
         } finally {
           finish(delivered);
@@ -293,6 +304,7 @@ export default function Tools({ surface, closeStats }: {surface:React.RefObject<
       }
     } finally {
       clearTimeout(timeout);
+      if (autoCopy.current === abort) autoCopy.current = null;
       if (request.current === abort) {
         request.current = null;
         setBusy(false);

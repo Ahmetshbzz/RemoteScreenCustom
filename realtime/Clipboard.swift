@@ -50,38 +50,109 @@ import ApplicationServices
     return true
   }
   let incoming = FileHandle.standardInput.readDataToEndOfFile()
-  guard operation == "--paste",
+  guard operation == "--paste", let target = PasteTarget(),
     let revision = pasteIntoFrontmost(incoming, board: board,
-      frontmost: { NSWorkspace.shared.frontmostApplication?.processIdentifier },
-      deliver: { pid, events in
-        for event in events { event.postToPid(pid) }
+      frontmost: { target.isCurrent() ? target.pid : nil },
+      deliver: { _, events in
+        // Use the same complete HID shortcut as the working desktop keyboard.
+        // A flag-only V posted directly to a PID can be ignored by editors.
+        for event in events { event.post(tap: .cghidEventTap) }
+        releaseStuckModifiers()
       })
   else { return false }
-  FileHandle.standardOutput.write(Data("\(revision)\n".utf8))
+  let verified = target.confirm(String(decoding: incoming, as: UTF8.self))
+  let status = verified ? "verified" : "unverified"
+  FileHandle.standardOutput.write(Data("\(revision)\n\(status)".utf8))
   return true
+}
+
+// AX is used only for the exact pasted span in the original non-secure field.
+// Do not read the whole document, send its content back, or replay an uncertain paste.
+@MainActor private struct PasteTarget {
+  let pid: pid_t
+  let app: AXUIElement
+  let field: AXUIElement?
+  let before: CFRange?
+
+  private static func focused(_ app: AXUIElement) -> AXUIElement? {
+    var value: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &value) == .success,
+      let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+    return (value as! AXUIElement)
+  }
+
+  private static func selection(_ field: AXUIElement) -> CFRange? {
+    var value: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(field, kAXSelectedTextRangeAttribute as CFString, &value) == .success,
+      let value, CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
+    var range = CFRange()
+    guard AXValueGetValue(value as! AXValue, .cfRange, &range), range.location >= 0 else { return nil }
+    return range
+  }
+
+  init?() {
+    guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier else { return nil }
+    self.pid = pid
+    let app = AXUIElementCreateApplication(pid)
+    self.app = app
+    AXUIElementSetMessagingTimeout(app, 0.08)
+    let field = Self.focused(app)
+    self.field = field
+    if let field {
+      AXUIElementSetMessagingTimeout(field, 0.08)
+      var subrole: CFTypeRef?
+      let status = AXUIElementCopyAttributeValue(field, kAXSubroleAttribute as CFString, &subrole)
+      let safe = (status == .success || status == .attributeUnsupported || status == .noValue)
+        && subrole as? String != "AXSecureTextField"
+      before = safe ? Self.selection(field) : nil
+    } else { before = nil }
+  }
+
+  func isCurrent() -> Bool {
+    guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return false }
+    guard let field else { return true }
+    return Self.focused(app).map { CFEqual($0, field) } ?? false
+  }
+
+  func confirm(_ text: String) -> Bool {
+    guard let field, let before else { return false }
+    let expected = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+    let deadline = ProcessInfo.processInfo.systemUptime + 0.45
+    for delay in [0.012, 0.020, 0.040, 0.075, 0.100, 0.120] {
+      if ProcessInfo.processInfo.systemUptime + delay > deadline { break }
+      Thread.sleep(forTimeInterval: delay)
+      guard isCurrent() else { return false }
+      guard let after = Self.selection(field),
+        var span = insertedSpan(before: before, after: after, expected: expected),
+        let range = AXValueCreate(.cfRange, &span) else { continue }
+      var value: CFTypeRef?
+      let status = AXUIElementCopyParameterizedAttributeValue(field,
+        kAXStringForRangeParameterizedAttribute as CFString, range, &value)
+      if status == .parameterizedAttributeUnsupported || status == .notImplemented { return false }
+      if status == .success, value as? String == expected, isCurrent() { return true }
+    }
+    return false
+  }
+}
+
+func insertedSpan(before: CFRange, after: CFRange, expected: String) -> CFRange? {
+  let count = expected.utf16.count
+  guard count > 0, before.location >= 0, after.length == 0,
+        after.location >= count, after.location - count == before.location else { return nil }
+  return CFRange(location: before.location, length: count)
 }
 
 @MainActor func pasteIntoFrontmost(
   _ incoming: Data, board: NSPasteboard, frontmost: () -> pid_t?,
   deliver: (pid_t, [CGEvent]) -> Void
 ) -> Int? {
-  // Use the application's own paste behavior, including undo and formatting.
-  // AXSelectedText setters can return success without inserting any text.
-  guard let target = frontmost(),
-    let (key, _, flags) = shortcutStroke("paste"),
-    let down = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: true),
-    let up = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: false),
-    writePlainText(incoming, to: board)
-  else { return nil }
-  down.flags = flags
-  up.flags = flags
+  guard let target = frontmost(), let events = shortcutEvents("paste"),
+    writePlainText(incoming, to: board) else { return nil }
   let revision = board.changeCount
   // Let the click and pasteboard publication settle before sending the key.
   Thread.sleep(forTimeInterval: 0.045)
   guard readPlainText(board, revision: revision) == incoming, frontmost() == target else { return nil }
-  // Send a single pair to the original process. Avoid global modifier events
-  // and do not retry an operation whose effect cannot be observed here.
-  deliver(target, [down, up])
+  deliver(target, events)
   return revision
 }
 
@@ -116,8 +187,8 @@ func shortcutStroke(_ action: String) -> (CGKeyCode, CGKeyCode, CGEventFlags)? {
   return keys[action]
 }
 
-func shortcut(_ action: String) -> Bool {
-  guard let (key, modifier, flags) = shortcutStroke(action) else { return false }
+func shortcutEvents(_ action: String) -> [CGEvent]? {
+  guard let (key, modifier, flags) = shortcutStroke(action) else { return nil }
   // Press and release the modifier itself. Flag-only events leave Control down,
   // and the next tap then opens a context menu.
   let source = CGEventSource(stateID: .hidSystemState)
@@ -125,7 +196,7 @@ func shortcut(_ action: String) -> Bool {
     let keyDown = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: true),
     let keyUp = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: false),
     let modUp = CGEvent(keyboardEventSource: source, virtualKey: modifier, keyDown: false)
-  else { return false }
+  else { return nil }
   modDown.flags = flags
   // Physical arrow keys also carry the numeric pad and function flags.
   let keyFlags = (123...126).contains(key)
@@ -133,7 +204,12 @@ func shortcut(_ action: String) -> Bool {
   keyDown.flags = keyFlags
   keyUp.flags = keyFlags
   modUp.flags = []
-  for event in [modDown, keyDown, keyUp, modUp] {
+  return [modDown, keyDown, keyUp, modUp]
+}
+
+func shortcut(_ action: String) -> Bool {
+  guard let events = shortcutEvents(action) else { return false }
+  for event in events {
     event.post(tap: .cghidEventTap)
   }
   releaseStuckModifiers()

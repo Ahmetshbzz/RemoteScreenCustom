@@ -25,7 +25,7 @@ async function test(page) {
     }});
     Object.defineProperty(navigator, "clipboard", {value: {
       writeText: async value => { window.copiedDraft = value; },
-      readText: async () => "pano",
+      readText: async () => window.sample ?? "pano",
     }});
   });
   await page.goto("http://127.0.0.1:"+process.env.RS_TEST_PORT+"/");
@@ -63,11 +63,22 @@ async function test(page) {
   }
   await button("keyboard");
   const link = "https://example.invalid/İstanbul";
-  await send(link);
+  const requests = [];
+  await page.route("**/api/clipboard", route => {
+    requests.push(route.request().postDataJSON());
+    return route.fulfill({json:{revision:1}});
+  });
+  await page.evaluate(text => {window.sample=text;},link);
+  await button("pastePhone");
   await applied(link);
+  assert.equal(await value(),link);
+  assert.deepEqual(requests, [], "Single-line paste must reach the Mac text view without a clipboard request");
+  await page.evaluate(()=>{window.sample="pano";});
   await clear();
   await applied("");
-  await send("yen");
+  await page.evaluate(()=>{window.sample="yen";});
+  await button("pastePhone");
+  await page.evaluate(()=>{window.sample="pano";});
   await send("i");
   assert.equal(await value(),"yeni");
   assert.equal(read().at(-1).value,"");
@@ -121,7 +132,13 @@ async function test(page) {
   assert.equal(await page.locator("#draftWarning").isVisible(),false);
   await applied("mismatchmismatchmismatchs");
 
-  // A delayed HTTP completion cannot flush a newer edit. No system clipboard.
+  await button("pastePhone");
+  await send("on");
+  await applied("mismatchmismatchmismatchspanoon");
+  assert.equal(await value(),"spanoon");
+  assert.deepEqual(requests,[]);
+  // A delayed multiline clipboard response must never erase more recent typing.
+  await page.evaluate(()=>{window.sample="iki\nsatır";});
   let complete, posts=0;
   const posted = new Promise(resolve => {
     page.route("**/api/clipboard", route => {
@@ -132,13 +149,24 @@ async function test(page) {
   });
   await button("pastePhone");
   await posted;
-  await send("on");
-  assert.equal(await value(),"spanoon");
+  await send("ş");
   await complete();
-  await page.locator(".clipNotice").getByText("Metin Mac panosuna aktarıldı").waitFor();
-  await applied("mismatchmismatchmismatchson");
-  assert.equal(await value(),"spanoon");
+  await page.locator(".clipNotice").getByText(/doğrulanamadı/).waitFor();
+  assert.equal(await value(),"spanooniki\nsatırş");
+  assert.equal((await page.locator("#draftWarning").isVisible()),true);
+  assert.equal(read().at(-1).value,"mismatchmismatchmismatchspanoon");
   assert.equal(posts,1);
+  await button("hideKeyboard");
+  await button("keyboard");
+  const large = "🌙".repeat(300);
+  await page.evaluate(text=>{window.sample=text;},large);
+  await page.route("**/api/clipboard",route=>route.fulfill({json:{revision:2,verified:false}}));
+  await button("pastePhone");
+  await page.locator("#draftWarning").waitFor();
+  assert.equal(await value(),large);
+  await button("copyDraft");
+  assert.equal(await page.evaluate(()=>window.copiedDraft),large);
+  assert.equal(read().at(-1).value,"mismatchmismatchmismatchspanoon");
   assert.deepEqual(errors,[]);
   console.log("PASS",process.env.ENGINE,"guarded URL and middle deletion, queued typing, rejected and stale ACKs, draft copy, late paste");
 }

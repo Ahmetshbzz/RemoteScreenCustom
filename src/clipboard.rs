@@ -63,5 +63,9 @@ pub async fn transfer(
     let (revision, text) = value.split_once('\n').ok_or(Code::BAD_GATEWAY)?;
     let revision = revision.parse::<i64>().map_err(|_| Code::BAD_GATEWAY)?;
     *s.active.lock().unwrap() = std::time::Instant::now();
+    if op == "--paste" {
+        // A board revision alone says nothing about insertion in the editor.
+        return Ok(Json(json!({"verified": text == "verified", "revision": revision})));
+    }
     Ok(Json(json!({"text":text,"revision":revision})))
 }

@@ -3213,38 +3213,63 @@ export function bindSurface() {
   });
 
   if (globalThis.visualViewport) syncVisualViewport();
-  function pasteTarget() {
+  function pasteTarget(inline:boolean) {
     const revision = fieldRevision;
     const start = editor.selectionStart, end = editor.selectionEnd;
     const original = editor.value;
     return (text:string) => {
-      if (revision !== fieldRevision || composing || pendingEdit || draftOnly ||
+      if (revision !== fieldRevision || composing || draftOnly ||
           editor.value !== original || editor.selectionStart !== start || editor.selectionEnd !== end)
         return null;
-      if (!keyboardOpen() || privateMode) return (_ok:boolean) => {};
-      // The remote selection is not synchronized until an edit is posted.
-      // Replace tracked text through the ordered edit path, never also send ⌘V.
-      if (shadowText && start !== end) {
-        if (shadowText.length - (end-start) + text.length > 512 || /[\r\n\u200b]/.test(text))
-          return null;
-        editor.setRangeText(text, start, end, "end");
-        flushText();
-        return "selection" as const;
+      const empty = original === SENTINEL;
+      const selected = !empty && start !== end;
+      const plain = !/[\x00-\x1f\x7f\u200b\u2028\u2029]/.test(text);
+      // Inline paste must follow the click and any keystrokes on the same
+      // ordered connection. An HTTP pasteboard update cannot prove insertion.
+      if ((inline || selected) && plain && text.length <= 512 &&
+          (empty || original.length - (end-start) + text.length <= 512)) {
+        if (autoKeyboard.state==="pending") confirmAutoKeyboard(true);
+        if (!keyboardOpen()) return null;
+        if (!empty) editor.setRangeText(text, start, end, "end");
+        else {
+          editor.value = text;
+          editor.setSelectionRange(text.length, text.length);
+        }
+        // If a deletion is awaiting confirmation, merge into the same draft.
+        // Never skip ahead of it, or submit an Enter queued for older text.
+        if (pendingEdit) pendingEdit.enter = false;
+        else if (flushText() !== false) syncCaret();
+        return "typed" as const;
       }
+      if (selected || pendingEdit) return null;
+      if (!keyboardOpen() || privateMode) return (_ok:boolean) => {};
       syncCaret();
       if (shadowText && letters(shadowText.slice(0, start)).length !== cursor) return null;
-      const id = waitForEdit(true, 12500);
-      // A normal short paste is editable immediately. A multiline/large paste
-      // moves the Mac caret outside our bounded, single-line local buffer.
-      if (shadowText.length + text.length <= 512 && !/[\r\n\u200b]/.test(text)) {
-        const offset = shadowText ? start : 0;
-        shadowText = shadowText.slice(0,offset) + text + shadowText.slice(offset);
+      const id = waitForEdit(false, 12500);
+      // Keep line breaks in the local draft. Never synthesize Return for a
+      // paste, as that could submit a message or execute a terminal command.
+      text = text.replace(/\r\n?/g, "\n");
+      const offset = shadowText ? start : 0;
+      const pasted = shadowText.slice(0,offset) + text + shadowText.slice(offset);
+      const tracked = pasted.length <= 512 && !pasted.includes(SENTINEL_CHAR);
+      if (tracked) {
+        shadowText = pasted;
         shadow = letters(shadowText);
         cursor = letters(shadowText.slice(0,offset + text.length)).length;
         editor.value = shadowText;
         editor.setSelectionRange(offset + text.length, offset + text.length);
       } else clearEditor();
-      return (ok:boolean) => finishEdit(id, ok);
+      return (ok:boolean) => {
+        if (!ok && !tracked && pendingEdit?.id === id) {
+          // Large pastes cannot join the bounded edit buffer. If insertion is
+          // uncertain, recover the text and any typing while the request ran.
+          const newer = editor.value.split(SENTINEL_CHAR).join("");
+          const at = offset + text.length;
+          editor.value = pasted.slice(0,at) + newer + pasted.slice(at);
+          editor.setSelectionRange(at + newer.length, at + newer.length);
+        }
+        finishEdit(id, ok);
+      };
     };
   }
   function typeText(text:string) {
