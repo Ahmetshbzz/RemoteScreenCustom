@@ -3,7 +3,8 @@ import AppKit
 // No real key / mouse events: an invalid command and dragMove without a
 // held mouse button exercise the helper's actual parser and validation.
 @main struct InputTest {
-  @MainActor static func main() {
+  @MainActor static func main() async {
+    func check(_ condition: Bool) { precondition(condition) }
     var permitted = true
     let input = Input(permissions: { permitted })
     for line in [
@@ -13,14 +14,14 @@ import AppKit
       "{\"action\":\"input\",\"kind\":\"tap\",\"x\":0.5,\"y\":0.5,\"latencyProbe\":true}",
       "{\"action\":\"input\",\"kind\":\"tap\",\"x\":0.5,\"y\":0.5,\"latencyProbe\":-1}"
     ] {
-      precondition(input.receive(line) == .rejected)
+      check(await input.receive(line) == .rejected)
     }
     let valid = "{\"action\":\"input\",\"kind\":\"dragMove\",\"x\":0.5,\"y\":0.5}"
-    precondition(input.receive(valid) == .accepted)
+    check(await input.receive(valid) == .accepted)
     permitted = false
-    precondition(input.receive(valid) == .permissionLost)
+    check(await input.receive(valid) == .permissionLost)
     permitted = true
-    precondition(input.receive(valid) == .accepted)
+    check(await input.receive(valid) == .accepted)
     let text = "https://example.invalid/İ😀"
     let utf16 = text.utf16.count
     let range = rangeBeforeCaret(CFRange(location: 12 + utf16, length: 0), length: utf16)
@@ -52,29 +53,29 @@ import AppKit
       "action":"input", "kind":"edit", "move":0, "erase":text.count, "text":"", "expected":text
     ])
     let edit = String(decoding: data, as: UTF8.self)
-    precondition(bulk.receive(edit) == .accepted)
+    check(await bulk.receive(edit) == .accepted)
     precondition(posted.map(\.0) == [.keyDown, .keyUp] && posted.allSatisfy { $0.1 == 123 })
     precondition(field.string == prefix)
     posted.removeAll()
     selection = .changed
-    precondition(bulk.receive(edit) == .textChanged && posted.isEmpty)
+    check(await bulk.receive(edit) == .textChanged && posted.isEmpty)
     var replies = [[String: Any]]()
     var request = try! JSONSerialization.jsonObject(with: data) as! [String: Any]
     request["editID"] = 123
     request["move"] = -1
     request["endOffset"] = -2
     let tagged = String(decoding: try! JSONSerialization.data(withJSONObject: request), as: UTF8.self)
-    precondition(bulk.receive(tagged) { replies.append($0) } == .textChanged)
+    check(await bulk.receive(tagged) { replies.append($0) } == .textChanged)
     precondition(replies.count == 1 && replies.last?["editAck"] as? Int == 123 && replies.last?["accepted"] as? Bool == false)
     precondition(posted.isEmpty)
     selection = .selected(123)
     field.string = prefix + text + "😀"
-    precondition(bulk.receive(tagged) { replies.append($0) } == .accepted)
+    check(await bulk.receive(tagged) { replies.append($0) } == .accepted)
     precondition(replies.count == 2 && replies.last?["accepted"] as? Bool == true)
     precondition(field.string == prefix + "😀" && posted.count == 2)
     posted.removeAll()
     selection = .unavailable
-    precondition(bulk.receive(edit) == .accepted && posted.count == 2 * text.count)
+    check(await bulk.receive(edit) == .accepted && posted.count == 2 * text.count)
     print("PASS bulk delete selects exact Unicode range and posts one Backspace; mismatch blocks deletion")
     print("PASS input parser: rejected malformed events; retained input state; permission loss distinct")
   }

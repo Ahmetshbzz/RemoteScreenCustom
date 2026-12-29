@@ -209,10 +209,11 @@ export default function Tools({ surface, closeStats }: {surface:React.RefObject<
         }
         let delivered = false;
         try {
-          const result = await clipboardRequest(operation, signal,text);
+          const result = await (surface.current?.orderedPaste(text, signal)
+            ?? clipboardRequest(operation, signal, text));
           if (!signal.aborted) {
             delivered = result.verified;
-            received(result.revision);
+            if (result.revision !== undefined) received(result.revision);
             if (!inline) close();
             notify({ done: delivered ? "Metin Mac’teki alana eklendi." :
               "Yapıştırma doğrulanamadı. Mac’teki alanı kontrol et." });

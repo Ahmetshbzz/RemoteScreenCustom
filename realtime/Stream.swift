@@ -497,6 +497,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
     #endif
     releaseStuckModifiers()
     defer { input.release() }
+    reportEvent(["boardPasteSupported": true])
     try await CommandReader().consume { line in
       if line == "suspend" {
         setFieldScanningPaused(true)
@@ -560,7 +561,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
         if level != capture.quality { try await capture.configure(level) }
         return
       }
-      switch input.receive(line) {
+      switch await input.receive(line) {
       case .accepted:
         capture.queue.async {
           capture.cadence.interacted(at: now())

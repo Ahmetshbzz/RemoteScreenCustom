@@ -2,7 +2,8 @@ import AppKit
 
 // Bu sentetik ağaçta isim, alan değeri, seçim, gerçek pencere ve sistem girdi olayı yok.
 @main struct FieldMapTest {
-  @MainActor static func main() {
+  @MainActor static func main() async {
+    func check(_ condition: Bool) { precondition(condition) }
     let win = CGRect(x: 100, y: 80, width: 900, height: 600)
     let tab = CGRect(x: 110, y: 104, width: 290, height: 30)
     let bar = CGRect(x: 200, y: 127, width: 650, height: 29)
@@ -92,14 +93,14 @@ import AppKit
     precondition(revision.awaitActive() == original + 2)
     var probes = [Int]()
     let input = Input(permissions: { true }, readField: { id, _ in probes.append(id) })
-    precondition(
-      input.receive(#"{"action":"input","kind":"fieldProbe","probeID":7,"x":0.5,"y":0.9}"#)
+    check(
+      await input.receive(#"{"action":"input","kind":"fieldProbe","probeID":7,"x":0.5,"y":0.9}"#)
         == .accepted)
-    precondition(
-      input.receive(#"{"action":"input","kind":"fieldProbe","probeID":-1,"x":0.5,"y":0.9}"#)
+    check(
+      await input.receive(#"{"action":"input","kind":"fieldProbe","probeID":-1,"x":0.5,"y":0.9}"#)
         == .rejected)
-    precondition(
-      input.receive(#"{"action":"input","kind":"fieldProbe","probeID":1,"x":-0.1,"y":0.9}"#)
+    check(
+      await input.receive(#"{"action":"input","kind":"fieldProbe","probeID":1,"x":-0.1,"y":0.9}"#)
         == .rejected)
     precondition(input.dragging == nil && probes == [7])
     print(

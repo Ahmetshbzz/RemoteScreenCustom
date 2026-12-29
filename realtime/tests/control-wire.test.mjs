@@ -57,3 +57,13 @@ test("asset announcements accept exactly two build digests",()=>{
     assert.deepEqual(decodeControlMessage(JSON.stringify({panelAssets})),{});
   }
 });
+
+test("board acknowledgments require a correlated id and verified insertions require a revision",()=>{
+  const decode = data=>decodeControlMessage(JSON.stringify(data));
+  const valid = {boardAck:19,verified:true,revision:32};
+  assert.deepEqual(decode({...valid,text:"ignored"}),valid);
+  assert.deepEqual(decode({boardAck:19,verified:false}),{boardAck:19,verified:false});
+  for(const overrides of [{boardAck:0},{boardAck:true},{verified:"yes"},{revision:1.1},{revision:null}])
+    assert.deepEqual(decode({...valid,...overrides}),{});
+  assert.deepEqual(decode({boardPasteSupported:true}),{boardPasteSupported:true});
+});

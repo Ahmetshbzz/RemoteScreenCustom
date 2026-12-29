@@ -72,6 +72,12 @@ import AppKit
     let field = NSTextView(frame: NSRect(x: 0, y: 0, width: 620, height: 160))
     field.isAutomaticTextReplacementEnabled = false
     field.isAutomaticSpellingCorrectionEnabled = false
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    if FileManager.default.fileExists(atPath: dir.appendingPathComponent("ordered-paste").path) {
+      reportEvent(["boardPasteSupported": true])
+    }
+    var deliveries = 0
     var firstEvent: Double?
     var ignoreTyping = false, hasRange = true
     let input = Input(permissions: { true }, selectRange: { expected, offset in
@@ -89,22 +95,28 @@ import AppKit
       let start = field.selectedRange()
       return TestDestination(field: field, before: hasRange ?
         CFRange(location: start.location, length: start.length) : nil)
-    }, releaseModifiers: {}, postEditEvent: { event, _ in
+    }, pasteboard: { board }, releaseModifiers: {}, postEditEvent: { event, _ in
       if ignoreTyping { return }
       if firstEvent == nil { firstEvent = Date().timeIntervalSince1970 * 1000 }
-      if event.type == .keyDown, let key = NSEvent(cgEvent: event) { field.keyDown(with: key) }
+      if event.type == .keyDown, event.flags.contains(.maskCommand),
+        event.getIntegerValueField(.keyboardEventKeycode) == 9 {
+        deliveries += 1
+        if board.string(forType: .string)?.hasPrefix("ignore-paste") != true {
+          _ = field.readSelection(from: board)
+        }
+      } else if event.type == .keyDown, let key = NSEvent(cgEvent: event) { field.keyDown(with: key) }
     })
     try await CommandReader().consume { line in
       let received = Date().timeIntervalSince1970 * 1000
       guard let message = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
             message["action"] as? String == "input", let kind = message["kind"] as? String,
-            ["text", "edit", "key"].contains(kind) else { return }
+            ["text", "edit", "key", "boardPaste"].contains(kind) else { return }
       firstEvent = nil
       ignoreTyping = message["text"] as? String == "ignored-typing"
       hasRange = message["text"] as? String != "no-range"
-      _ = input.receive(line)
+      _ = await input.receive(line)
       let applied = Date().timeIntervalSince1970 * 1000
-      let row: [String: Any] = ["received": received, "event": firstEvent ?? applied, "applied": applied, "value": field.string]
+      let row: [String: Any] = ["deliveries": deliveries, "received": received, "event": firstEvent ?? applied, "applied": applied, "value": field.string]
       try log.write(contentsOf: JSONSerialization.data(withJSONObject: row) + Data([10]))
     }
   }

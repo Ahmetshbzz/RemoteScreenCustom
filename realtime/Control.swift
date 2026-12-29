@@ -19,6 +19,7 @@ enum InputResult: Equatable { case accepted, rejected, textChanged, permissionLo
 @MainActor
 final class Input {
   private let pasteDestination: @MainActor () -> (any PasteDestination)?
+  private let pasteboard: @MainActor () -> NSPasteboard
   private var checkingPaste = false
   private let permissions: () -> Bool
   private let selectRange: @MainActor (String, Int) -> TextSelectionResult
@@ -36,6 +37,7 @@ final class Input {
        beforeInput: @escaping (Double, Interaction) -> Void = { _, _ in },
        selectRange: @escaping @MainActor (String, Int) -> TextSelectionResult = { selectTextBeforeCaret($0, endOffset: $1) },
        pasteDestination: @escaping @MainActor () -> (any PasteDestination)? = { focusedPasteDestination() },
+       pasteboard: @escaping @MainActor () -> NSPasteboard = { .general },
        releaseModifiers: @escaping () -> Void = releaseStuckModifiers,
        postEditEvent: @escaping (CGEvent, pid_t?) -> Void = { event, pid in
          if let pid { event.postToPid(pid) }
@@ -48,13 +50,23 @@ final class Input {
     self.beforeInput = beforeInput
     self.selectRange = selectRange
     self.pasteDestination = pasteDestination
+    self.pasteboard = pasteboard
     self.postEditEvent = postEditEvent
     self.releaseModifiers = releaseModifiers
   }
-  func receive(_ line: String, reply: @escaping ([String: Any]) -> Void = reportEvent) -> InputResult {
+  func receive(_ line: String, reply: @escaping ([String: Any]) -> Void = reportEvent) async -> InputResult {
     let receivedAt = now()
     guard permissions() else { return .permissionLost }
     guard let req = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any] else { return .rejected }
+    if req["kind"] as? String == "boardPaste" || req["boardID"] != nil {
+      guard req.count == 4, req["action"] as? String == "input", req["kind"] as? String == "boardPaste",
+        let number = req["boardID"] as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+        let id = req["boardID"] as? Int, (1...2_147_483_647).contains(id),
+        let text = req["text"] as? String, (1...16384).contains(text.utf8.count),
+        !text.unicodeScalars.contains(where: { $0.value < 32 && ![9, 10, 13].contains($0.value) })
+      else { return .rejected }
+      return await pasteFromBoard(text, id: id, reply: reply)
+    }
     if let raw = req["pasteID"] {
       guard req["action"] as? String == "input", req["kind"] as? String == "text",
         req["editID"] == nil, req["latencyProbe"] == nil,
@@ -94,6 +106,41 @@ final class Input {
       return .textChanged
     }
     return result["ok"] as? Bool == true ? .accepted : .rejected
+  }
+  // CommandReader awaits publication and dispatch in input order. The main
+  // actor stays free to capture frames while the pasteboard settles.
+  private func pasteFromBoard(_ text: String, id: Int, reply: @escaping ([String: Any]) -> Void) async -> InputResult {
+    guard !checkingPaste, let original = pasteDestination(), original.isCurrent(),
+      let events = shortcutEvents("paste") else {
+      reply(["boardAck": id, "verified": false])
+      return .textChanged
+    }
+    let board = pasteboard()
+    let data = Data(text.utf8)
+    guard writePlainText(data, to: board) else {
+      reply(["boardAck": id, "verified": false])
+      return .textChanged
+    }
+    checkingPaste = true
+    let revision = board.changeCount
+    try? await Task.sleep(for: .milliseconds(45))
+    // Refresh the caret after prior keystrokes, but never switch fields.
+    guard !Task.isCancelled, permissions(), let target = pasteDestination(),
+      original.isCurrent(), readPlainText(board, revision: revision) == data else {
+      checkingPaste = false
+      reply(["boardAck": id, "verified": false, "revision": revision])
+      return .textChanged
+    }
+    let expected = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+    deliverInlinePaste(expected, target: target, send: {
+      beforeInput(now(), .keyboard)
+      for event in events { postEditEvent(event, nil) }
+      releaseModifiers()
+    }, reply: { [weak self] result in
+      self?.checkingPaste = false
+      reply(["boardAck": id, "verified": result == .verified, "revision": revision])
+    })
+    return .accepted
   }
   private let keyboard = Keyboard()
   var dragging: CGPoint?

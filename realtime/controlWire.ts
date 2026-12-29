@@ -8,6 +8,7 @@ export interface CaptureStats {capture?:number;encode?:number;drops?:number;seq?
 export interface ControlMessage {
   displayPixels?:string; detailFallback?:boolean;
   panelAssets?:[string,string];
+  boardPasteSupported?:boolean; boardAck?:number; revision?:number; verified?:boolean;
   pasteAckSupported?:boolean; pasteAck?:number; receipt?:"verified"|"unavailable"|"mismatch";
   editAckSupported?:boolean; editAck?:number; accepted?:boolean;
   error?:string; permissionPending?:boolean; inputRejected?:boolean; textChanged?:boolean; dictation?:boolean; known?:boolean; initial?:boolean;
@@ -54,6 +55,18 @@ export function decodeControlMessage(data:unknown):ControlMessage|null {
     result.panelAssets=[value.panelAssets[0],value.panelAssets[1]];
   }
   if(typeof value.pasteAckSupported==="boolean")result.pasteAckSupported=value.pasteAckSupported;
+  if(typeof value.boardPasteSupported==="boolean")result.boardPasteSupported=value.boardPasteSupported;
+  if(probeId(value.boardAck) && typeof value.verified==="boolean"){
+    const revision = value.revision;
+    if(typeof revision==="number" && Number.isSafeInteger(revision)){
+      result.boardAck=value.boardAck;
+      result.revision=revision;
+      result.verified=value.verified;
+    } else if(!value.verified && revision==null){
+      result.boardAck=value.boardAck;
+      result.verified=false;
+    }
+  }
   if(probeId(value.pasteAck) &&
       (value.receipt==="verified" || value.receipt==="unavailable" || value.receipt==="mismatch")){
     result.pasteAck=value.pasteAck;

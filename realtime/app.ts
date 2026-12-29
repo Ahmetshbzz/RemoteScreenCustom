@@ -342,6 +342,8 @@ export function bindSurface() {
     blockSingle = false;
     fields = [];
     confirmedField=null;fieldProbeSupported=false;editAckSupported=false;pasteAckSupported=false;
+    boardPasteSupported = false;
+    pendingBoard?.finish(false);
     clearTimeout(autoKeyboardTimer);clearTimeout(autoDismissTimer);autoKeyboard.clear();
     document.body.classList.toggle("keyboard-pending",false);
     trustedTap = -Infinity;
@@ -610,7 +612,7 @@ export function bindSurface() {
         control.readyState !== 1 ||
         !frameWait.hidden ||
         !frames ||
-        control.bufferedAmount > 32768
+        control.bufferedAmount > (pendingBoard ? 65536 : 32768)
       ) {
         feedback("Bağlantı hazır değil");
         return false;
@@ -636,12 +638,15 @@ export function bindSurface() {
         (data.kind === "dragMove" || data.kind === "scroll" || data.kind === "move")
       )
         return false;
-      if (route.bufferedAmount > 16384) {
+      if (route.bufferedAmount > (pendingBoard && data.kind !== "boardPaste" ? 51200 : 16384)) {
         fail("Giriş kuyruğu doldu", true);
         return false;
       }
       try {
-        route.send(JSON.stringify(data));
+        const packet = JSON.stringify(data);
+        if (data.kind === "boardPaste" && route === channel && pc?.sctp?.maxMessageSize &&
+            new Blob([packet]).size > pc.sctp.maxMessageSize) return false;
+        route.send(packet);
         return true;
       } catch {
         fail("Giriş bağlantısı kesildi", true);
@@ -1080,6 +1085,11 @@ export function bindSurface() {
         permissionPending = true;
         report({status:"Mac izinleri kontrol ediliyor…"});
         awaitFrame(35000);
+        return;
+      }
+      if (m.boardPasteSupported === true) boardPasteSupported = true;
+      if (m.boardAck !== undefined) {
+        if (pendingBoard?.id === m.boardAck) pendingBoard.finish(m.verified === true, m.revision);
         return;
       }
       if (m.pasteAck !== undefined) {
@@ -3236,6 +3246,32 @@ export function bindSurface() {
   });
 
   if (globalThis.visualViewport) syncVisualViewport();
+  let boardPasteSupported = false, nextBoardID = 0;
+  let pendingBoard: {id:number; finish:(verified:boolean, revision?:number)=>void}|null = null;
+  function orderedPaste(text:string, signal:AbortSignal) {
+    // Only older peers use HTTP. A missing receipt must never cause a replay.
+    if (!boardPasteSupported) return undefined;
+    return new Promise<{verified:boolean; revision:number|undefined}>(resolve => {
+      if (signal.aborted || pendingBoard || /[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(text)) {
+        resolve({verified:false, revision:undefined});
+        return;
+      }
+      nextBoardID = nextBoardID % 2147483647 + 1;
+      const id = nextBoardID;
+      const cancel = () => finish(false);
+      const timer = setTimeout(cancel, 5500);
+      function finish(verified:boolean, revision?:number) {
+        if (pendingBoard?.id !== id) return;
+        pendingBoard = null;
+        clearTimeout(timer);
+        signal.removeEventListener("abort", cancel);
+        resolve({verified,revision});
+      }
+      pendingBoard = {id,finish};
+      signal.addEventListener("abort", cancel, {once:true});
+      if (!send({kind:"boardPaste", boardID:id, text})) cancel();
+    });
+  }
   function pasteTarget(inline:boolean) {
     const revision = fieldRevision;
     const start = editor.selectionStart, end = editor.selectionEnd;
@@ -3310,5 +3346,6 @@ export function bindSurface() {
     shortcut,
     typeText,
     pasteTarget,
+    orderedPaste,
   };
 }

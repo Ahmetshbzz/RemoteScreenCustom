@@ -144,10 +144,11 @@ while True:
         with socket.socket() as sock:
             sock.bind(("127.0.0.1",0)); port=sock.getsockname()[1]
         env={**os.environ,"RS_TEST_PORT":str(port)}
-        if os.environ.get("RS_TEST_ONLY") in ("typing_latency.cjs", "editing.cjs"):
+        if os.environ.get("RS_TEST_ONLY") in ("typing_latency.cjs", "ordered_paste.cjs", "editing.cjs"):
             subprocess.run(["swiftc", "-O", "-parse-as-library", "-D", "CADENCE_TEST",
                             *map(str, sorted((ROOT/"realtime").glob("*.swift"))), str(ROOT/"realtime/tests/TypingFixture.swift"),
                             "-o", str(base/"capture")], check=True)
+            if os.environ.get("RS_TEST_ONLY") == "ordered_paste.cjs": (base/"ordered-paste").touch()
             env["RS_TYPING_LOG"] = str(base/"typing.jsonl")
         server_env={"PATH":os.environ["PATH"],"HOME":str(base),"RS_PORT":str(port),"RS_AUTH_FILE":str(auth)}
         server_env["RS_ICE"] = json.dumps([{"urls":[stun.url],"username":"","credential":""}])
@@ -199,7 +200,7 @@ else:
                     ("network.cjs","chromium"),("network.cjs","webkit"),
                     ("latency.cjs","chromium"),("rtc-long.cjs","chromium"),("hevc_rtc.cjs","chromium")]
                 only=os.environ.get("RS_TEST_ONLY")
-                if only in ("typing_latency.cjs", "editing.cjs", "updates.cjs"):
+                if only in ("typing_latency.cjs", "ordered_paste.cjs", "editing.cjs", "updates.cjs"):
                     scenarios = [(only, "chromium"), (only, "webkit")]
                 ran = 0
                 for name,engine in scenarios:

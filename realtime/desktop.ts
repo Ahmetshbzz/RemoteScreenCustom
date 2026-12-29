@@ -1,6 +1,6 @@
 import type { Point } from "./fieldKeyboard.ts";
-export type InputKind = "tap"|"right"|"move"|"scroll"|"dragStart"|"dragMove"|"dragEnd"|"dragHold"|"fieldProbe"|"text"|"key"|"edit"|"shortcut";
-export type InputCommand = { kind: InputKind; key?: string|undefined; text?: string|undefined; shift?: boolean|undefined; move?: number|undefined; erase?: number|undefined; expected?: string|undefined; editID?: number|undefined; pasteID?: number|undefined; endOffset?: number|undefined; x?: number|undefined; y?: number|undefined; dx?: number|undefined; dy?: number|undefined; tapID?: number|undefined; probeID?: number|undefined; clicks?: number|undefined; latencyProbe?: number|undefined };
+export type InputKind = "tap"|"right"|"move"|"scroll"|"dragStart"|"dragMove"|"dragEnd"|"dragHold"|"fieldProbe"|"text"|"key"|"edit"|"shortcut"|"boardPaste";
+export type InputCommand = { kind: InputKind; key?: string|undefined; text?: string|undefined; shift?: boolean|undefined; move?: number|undefined; erase?: number|undefined; expected?: string|undefined; editID?: number|undefined; boardID?: number|undefined; pasteID?: number|undefined; endOffset?: number|undefined; x?: number|undefined; y?: number|undefined; dx?: number|undefined; dy?: number|undefined; tapID?: number|undefined; probeID?: number|undefined; clicks?: number|undefined; latencyProbe?: number|undefined };
 const commands = new Map([
   ["a", "selectAll"],
   ["c", "copy"],

@@ -456,7 +456,7 @@ async fn rtc(
                 let echo_channel = echo_channel.clone();
                 let last_echo = last_echo.clone();
                 Box::pin(async move {
-                    if msg.is_string && msg.data.len() <= 4096 {
+                    if msg.is_string && input_packet_allowed(&msg.data) {
                         if msg.data.len() <= 64 && let Ok(v)=serde_json::from_slice::<Value>(&msg.data)
                             && v.get("inputPing").is_some() {
                             if let Some(id) = input_control_id(&v,"inputPing") {
@@ -618,6 +618,13 @@ fn keyboard_diag_allowed(event: &str) -> bool {
     matches!(event, "pending_mapped" | "pending_late" | "visible" | "timeout" | "blocked_pending" |
         "ignored_late_block" | "viewport_dismissed" | "blur_closed")
 }
+// A 16 KiB paste can double in JSON when escaping quotes, tabs or newlines.
+// Keep the ordinary DataChannel limit unchanged for all other messages.
+fn input_packet_allowed(data: &[u8]) -> bool {
+    data.len() <= 4096 || (data.len() <= 33 * 1024
+        && serde_json::from_slice::<Value>(data)
+            .is_ok_and(|v| v["kind"] == "boardPaste" && valid_input(&v)))
+}
 fn valid_input(v: &Value) -> bool {
     let point = || {
         ["x", "y"].iter().all(|key| {
@@ -633,6 +640,12 @@ fn valid_input(v: &Value) -> bool {
             .as_str()
             .is_some_and(|s| s.encode_utf16().count() <= 512)
     };
+    if v["kind"] == "boardPaste" || v.get("boardID").is_some() {
+        return v["kind"] == "boardPaste" && bounded("boardID", 1, 2_147_483_647)
+            && v.as_object().is_some_and(|fields| fields.len() == 3)
+            && v["text"].as_str().is_some_and(|text| (1..=16384).contains(&text.len())
+                && text.bytes().all(|b| b >= 32 || matches!(b, b'\t' | b'\n' | b'\r')));
+    }
     if v.get("latencyProbe").is_some() && (v["kind"]!="tap" || !bounded("latencyProbe",1,2_147_483_647)){return false;}
     if v.get("pasteID").is_some()
         && (v["kind"] != "text" || !bounded("pasteID", 1, 2_147_483_647)
@@ -790,6 +803,8 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
     let (commands, mut direct) = mpsc::channel::<ControlPacket>(16);
     let latency=Arc::new(LatencyTrace::default());
     let mut drag: Option<Instant> = None;
+    let mut board_supported = false;
+    let mut board_pending: Option<(u64, Instant, tokio::sync::SemaphorePermit<'_>)> = None;
     tokio::pin!(reader);
     let (tx, mut rx) = mpsc::channel::<Value>(8);
     // Poll packetization and ICE separately from the input loop. Dropping
@@ -845,6 +860,16 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
                         send(&mut ws, json!({"permissionPending":true})).await?;
                     } else if cfg!(target_os = "macos") && let Some(fps) = idle_fps(&value["idleFps"]) {
                         send(&mut ws,json!({"idleFps":fps})).await?;
+                    } else if cfg!(target_os = "macos") && value["boardPasteSupported"] == true {
+                        board_supported = true;
+                        send(&mut ws, json!({"boardPasteSupported":true})).await?;
+                    } else if let Some(id) = value["boardAck"].as_u64()
+                        && board_pending.as_ref().is_some_and(|p| p.0 == id)
+                        && let Some(verified) = value["verified"].as_bool() {
+                        board_pending = None;
+                        let revision = value["revision"].as_i64();
+                        send(&mut ws, json!({"boardAck":id,"revision":revision,
+                            "verified":verified && revision.is_some()})).await?;
                     } else if let Some(id) = value["pasteAck"].as_u64().filter(|n| (1..=2_147_483_647).contains(n))
                         && let Some(receipt @ ("verified" | "unavailable" | "mismatch")) = value["receipt"].as_str() {
                         send(&mut ws, json!({"pasteAck":id,"receipt":receipt})).await?;
@@ -899,6 +924,11 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
             }
             _ = timer.tick() => {
                 latency.expire();
+                if let Some((id, started, _)) = &board_pending
+                    && started.elapsed() >= Duration::from_secs(4) {
+                    send(&mut ws, json!({"boardAck":id,"verified":false})).await?;
+                    board_pending = None;
+                }
                 let limit = if paused.load(std::sync::atomic::Ordering::Relaxed) { 35 } else { 20 };
                 ensure!(heartbeat.elapsed().as_secs() < limit);
                 if drag.is_some_and(|t| t.elapsed().as_secs()>=3) {
@@ -1106,6 +1136,16 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
                 continue;
             }
             match v["kind"].as_str() {
+                Some("boardPaste") => {
+                    let id = v["boardID"].as_u64().unwrap();
+                    if board_supported && !paused.load(std::sync::atomic::Ordering::Relaxed)
+                        && s.frames.borrow().is_some() && let Ok(permit) = s.clipboard.try_acquire() {
+                        board_pending = Some((id, Instant::now(), permit));
+                    } else {
+                        send(&mut ws, json!({"boardAck":id,"verified":false})).await?;
+                        continue;
+                    }
+                }
                 Some("fieldProbe") => {
                     if !cfg!(target_os = "macos") || paused.load(std::sync::atomic::Ordering::Relaxed) || last_field_probe.elapsed().as_millis() < 80 { continue; }
                     last_field_probe = Instant::now();
@@ -1383,6 +1423,27 @@ mod tests {
         assert!(!valid_input(&json!({"kind":"edit","move":0,"erase":3,"text":"","expected":"😀".repeat(257)})));
     }
     #[test]
+    fn only_bounded_plain_board_pastes_can_use_large_packets() {
+        let paste = |text: &str| json!({"kind":"boardPaste","text":text,"boardID":1});
+        for text in ["Türkçe\t😀\n", &"\n".repeat(16384), &"😀".repeat(4096)] {
+            assert!(valid_input(&paste(text)));
+            assert!(input_packet_allowed(paste(text).to_string().as_bytes()));
+        }
+        for text in ["", "\0", &"a".repeat(16385), &"😀".repeat(4097)] {
+            assert!(!valid_input(&paste(text)));
+        }
+        for id in [json!(0), json!(true), json!("1"), json!(2_147_483_648_u64)] {
+            let mut v = paste("x");
+            v["boardID"] = id;
+            assert!(!valid_input(&v));
+        }
+        let mut large = paste(&"x".repeat(8000));
+        large["editID"] = json!(1);
+        assert!(!input_packet_allowed(large.to_string().as_bytes()));
+        assert!(!input_packet_allowed(&[b'x'; 4097]));
+        assert!(!valid_input(&json!({"kind":"text","text":"a","boardID":1})));
+    }
+    #[test]
     fn inline_paste_requires_a_valid_id_and_one_printable_line() {
         for text in ["İş😀", "a".repeat(512).as_str()] {
             assert!(valid_input(&json!({"kind":"text", "text":text, "pasteID":1})));
@@ -1534,6 +1595,10 @@ mod tests {
             let echo=timeout(Duration::from_secs(2),echo_rx.recv()).await?.unwrap();
             assert_eq!(serde_json::from_slice::<Value>(&echo)?,json!({"inputPong":73}));
             assert!(commands_rx.try_recv().is_err());
+            let large = json!({"kind":"boardPaste","boardID":77,"text":"\n".repeat(16384)}).to_string();
+            dc.send_text(large.clone()).await?;
+            let message = timeout(Duration::from_secs(3), commands_rx.recv()).await?.unwrap();
+            assert_eq!(message.data, large.as_bytes());
             for id in ["tap","text","dragEnd"] { dc.send_text(json!({"kind":id}).to_string()).await?; }
             for id in ["tap","text","dragEnd"] {
                 let message=timeout(Duration::from_secs(2),commands_rx.recv()).await?.unwrap();
