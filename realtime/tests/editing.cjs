@@ -26,6 +26,7 @@ async function test(page) {
           }
           if (data.pasteAck) {
             window.receipts.push(data);
+            if (window.dropFirst) { window.dropFirst=false; return; }
             if (window.holdReceipt) {
               window.deliverReceipt = () => fn.call(this,e);
               return;
@@ -75,6 +76,12 @@ async function test(page) {
     if(canFinish) assert.equal(response.canFinishDelete,true);
   }
   await button("keyboard");
+  const suggestions = () => field.evaluate(el=>[el.getAttribute("autocorrect"),el.autocomplete,el.spellcheck]);
+  assert.deepEqual(await suggestions(),["on","on",true]);
+  await button("privacy");
+  assert.deepEqual(await suggestions(),["off","off",false]);
+  await button("privacy");
+  assert.deepEqual(await suggestions(),["on","on",true]);
   const link = "https://example.invalid/İstanbul";
   const requests = [];
   await page.route("**/api/clipboard", route => {
@@ -102,6 +109,25 @@ async function test(page) {
   await reply(true);
   await applied("yeni");
   assert.deepEqual(read().map(r=>r.value),[link,"","yeni"]);
+  // Safari commits a chosen QuickType word as a replacement. The trailing
+  // space can be delivered separately while the Mac checks the changed span.
+  await send(" istanbl");
+  await applied("yeni istanbl");
+  await field.evaluate(el=>{
+    el.setRangeText("İstanbul",5,el.value.length,"end");
+    el.dispatchEvent(new InputEvent("input",{inputType:"insertReplacementText",data:"İstanbul",bubbles:true}));
+  });
+  await send(" ");
+  await page.waitForFunction(()=>window.replies.length,null,{timeout:3000});
+  await reply(true);
+  await applied("yeni İstanbul ");
+  assert.equal(await value(),"yeni İstanbul ");
+  assert.equal(await page.locator("#draftWarning").isVisible(),false);
+  await select(4,14);
+  await page.keyboard.press("Backspace");
+  await page.waitForFunction(()=>window.replies.length,null,{timeout:3000});
+  await reply(true);
+  await applied("yeni");
 
   await send(" İstanbul😀");
   await applied("yeni İstanbul😀");
@@ -189,7 +215,8 @@ async function test(page) {
   const delayed = await posted;
   await send("ş");
   await delayed.fulfill({json:{revision:1}});
-  await page.locator(".clipNotice").getByText(/doğrulanamadı/).waitFor();
+  await page.locator("#draftWarning").waitFor();
+  assert.equal(await page.locator(".clipNotice").isVisible(),false);
   assert.equal(await value(),"spanooniki\nsatırş");
   assert.equal((await page.locator("#draftWarning").isVisible()),true);
   assert.equal(read().at(-1).value,beforeClipboard);
@@ -223,7 +250,11 @@ async function test(page) {
     assert.equal(result.verified,expected);
     const actual = JSON.parse(fs.readFileSync(pasteLog,"utf8"));
     assert.deepEqual(actual,{deliveries:1,value:expected?sample:""});
-    await page.locator(".clipNotice").getByText(expected?/alana eklendi/:/doğrulanamadı/).waitFor({timeout:3000});
+    if (expected) await page.locator(".clipNotice").getByText(/alana eklendi/).waitFor({timeout:3000});
+    else {
+      await page.locator("#confirmPaste").waitFor({timeout:3000});
+      assert.equal(await page.locator(".clipNotice").isVisible(),false);
+    }
     assert.equal(await value(),sample);
     assert.equal(await page.locator("#draftWarning").isVisible(),!expected);
   }
@@ -286,6 +317,7 @@ async function test(page) {
   await release();
   await page.locator("#draftWarning").waitFor({timeout:2500});
   assert.equal(await value(),"ignored-typingş");
+  assert.equal(await page.locator("#confirmPaste").isVisible(),false);
   await applied(beforeClipboard);
   await button("hideKeyboard");
   await button("keyboard");
@@ -300,10 +332,53 @@ async function test(page) {
   assert.equal(await hold("no-range"),"unavailable");
   await page.keyboard.press("Enter");
   await release();
-  await page.locator("#feedback").getByText(/doğrulayamıyor/).waitFor({timeout:2500});
+  await page.locator("#feedback").getByText(/Mac’ten kontrol et/).waitFor({timeout:2500});
   await send("!");
   await applied(beforeClipboard+"Tno-range!");
   assert.equal(await value(),"Tno-range!");
+  let actual = beforeClipboard+"Tno-range!";
+  // The editor inserts once but AX still reports the old end of the field.
+  assert.equal(await hold("late-caret"),"verified");
+  await release();
+  actual += "late-caret";
+  await applied(actual);
+  assert.equal(await page.locator("#draftWarning").isVisible(),false);
+  // Lose one reply. Ask for its result, never send the paste again.
+  const beforeDrop = read().length;
+  await page.evaluate(()=>{
+    window.dropFirst=true;
+    window.receipts=[];
+    navigator.clipboard.readText=async()=>"kayıp";
+  });
+  await page.locator("#pastePhone").tap();
+  await page.waitForFunction(()=>window.receipts.length===2,null,{timeout:3400});
+  const [first,second]=await page.evaluate(()=>window.receipts);
+  assert.deepEqual(first,second);
+  actual += "kayıp";
+  await applied(actual);
+  assert.equal(read().length,beforeDrop+1);
+  assert.equal(await page.locator("#draftWarning").isVisible(),false);
+  // Suppress both replies until the deadline. A late success unlocks only
+  // this field, without dispatching the old Enter or moving the Mac caret.
+  assert.equal(await hold("gecikme"),"verified");
+  await page.keyboard.press("Enter");
+  await page.locator("#confirmPaste").waitFor({timeout:4800});
+  await release();
+  await page.locator("#draftWarning").waitFor({state:"hidden",timeout:1000});
+  actual += "gecikme";
+  await applied(actual);
+  assert.equal(await field.evaluate(el=>el===document.activeElement),true);
+  // Simulate a successful insert into an editor whose result is unreadable.
+  assert.equal(await hold("unreadable-result"),"mismatch");
+  await page.keyboard.press("Enter");
+  await release();
+  await page.locator("#confirmPaste").tap();
+  await send("!");
+  actual += "unreadable-result!";
+  await applied(actual);
+  assert.equal(await value(),actual.slice(beforeClipboard.length));
+  assert.equal(read().length,beforeDrop+4);
+  assert.equal(await page.locator("#draftWarning").isVisible(),false);
   assert.equal(clipboardCalls,3);
   assert.deepEqual(errors,[]);
   console.log("PASS",process.env.ENGINE,"first tap, ordered edits, queued paste, draft recovery, verified and ignored native paste, stale focus, background copy and 512 UTF-16 units");

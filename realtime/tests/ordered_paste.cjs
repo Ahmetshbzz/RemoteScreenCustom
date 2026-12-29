@@ -22,6 +22,10 @@ async function test(page) {
           if (data.boardPasteSupported) window.ready=true;
           if (data.boardAck) {
             window.receipts.push(data);
+            if (window.dropOne) {
+              window.dropOne=false;
+              return;
+            }
             window.release=()=>fn.call(this,e);
             return;
           }
@@ -84,10 +88,19 @@ async function test(page) {
   await page.keyboard.press("Enter");
   await page.locator("#draftWarning").waitFor({timeout:7200});
   await release();
+  await page.locator("#draftWarning").waitFor({state:"hidden",timeout:1200});
   assert.equal(await value(),sample);
   assert.equal(log().at(-1).value,prefix+large+sample);
   assert.equal(log().at(-1).deliveries,4);
   assert.equal(log().length,6);
+  await page.evaluate(()=>{window.dropOne=true;});
+  await paste("geç\nonay");
+  await receipt(true);
+  await release();
+  assert.equal(log().length,7);
+  assert.equal(log().at(-1).value,prefix+large+sample+"geç\nonay");
+  assert.equal(await value(),sample+"geç\nonay");
+  assert.equal(await page.locator("#draftWarning").isVisible(),false);
   assert.equal(requests,0);
   assert.deepEqual(errors,[]);
   console.log("PASS",process.env.ENGINE,"ordered native paste, 16 KiB, pending typing, ignored insert and late receipt without retry");

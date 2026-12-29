@@ -587,6 +587,8 @@ form [type="submit"] {
   font-size: 12px;
   padding-bottom: 4px;
 }
+#draftWarning.confirming { color: inherit; }
+#typing #confirmPaste,
 #typing #finishDelete,
 #typing #copyDraft {
   flex: none;

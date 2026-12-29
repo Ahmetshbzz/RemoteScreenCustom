@@ -3,11 +3,11 @@ import AppKit
 
 @MainActor private final class Probe: PasteDestination {
   var before: CFRange? = CFRange(location: 1, length: 0)
-  var current = true, sends = 0, reads = 0
+  var current = true, sends = 0, reads = 0, publishAt = 3
   func isCurrent() -> Bool { current }
   func inspect(_ expected: String) -> PasteReceipt {
     reads += 1
-    return reads == 3 ? .verified : .mismatch
+    return reads == publishAt ? .verified : .mismatch
   }
   func run(loseFocus: Bool = false) async -> PasteReceipt {
     await withCheckedContinuation { result in
@@ -49,6 +49,16 @@ import AppKit
     precondition(insertedSpan(before: start, after: start, expected: sample) == nil)
     precondition(insertedSpan(before: start, after: end, expected: sample + "a") == nil)
     precondition(insertedSpan(before: start, after: end, expected: "") == nil)
+    let old = CFRange(location: 4, length: 0)
+    let advanced = CFRange(location: 10, length: 0)
+    let shifted = insertedSpan(before: old, after: advanced, expected: "İ😀", priorCount: 8, currentCount: 14)
+    precondition(shifted?.location == 7 && shifted?.length == 3)
+    precondition(insertedSpan(before: old, after: advanced, expected: "İ😀", priorCount: 12, currentCount: 12) == nil)
+    precondition(insertedSpan(before: old, after: advanced, expected: "İ😀") == nil)
+    precondition(insertedSpan(before: old, after: old, expected: "İ😀", priorCount: 4, currentCount: 7)?.location == 4)
+    precondition(insertedSpan(before: old, after: old, expected: "İ😀", priorCount: 4, currentCount: 4) == nil)
+    precondition(insertedSpan(before: old, after: old, expected: "İ😀", priorCount: 9, currentCount: 12) == nil)
+    precondition(insertedSpan(before: old, after: start, expected: "İ😀", priorCount: 4, currentCount: 7) == nil)
     precondition(revision == board.changeCount && sent == 1)
     var focusChecks = 0
     let moved = pasteIntoFrontmost(text, board: board, frontmost: {
@@ -64,6 +74,10 @@ import AppKit
     let delayed = Probe()
     let verified = await delayed.run()
     precondition(verified == .verified && delayed.sends == 1 && delayed.reads == 3)
+    let slow = Probe()
+    slow.publishAt = 8
+    let slowResult = await slow.run()
+    precondition(slowResult == .verified && slow.sends == 1 && slow.reads == 8)
     let switched = Probe()
     let mismatch = await switched.run(loseFocus: true)
     precondition(mismatch == .mismatch && switched.sends == 1 && switched.reads == 0)

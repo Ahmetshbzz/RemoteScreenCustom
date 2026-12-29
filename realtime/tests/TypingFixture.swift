@@ -7,11 +7,14 @@ import AppKit
 @MainActor private struct TestDestination: PasteDestination {
   let field: NSTextView
   let before: CFRange?
+  let priorCount: Int
   func isCurrent() -> Bool { true }
   func inspect(_ expected: String) -> PasteReceipt {
     let end = field.selectedRange()
+    if expected == "unreadable-result" { return .mismatch }
     guard let before, let span = insertedSpan(before: before,
-      after: CFRange(location: end.location, length: end.length), expected: expected)
+      after: expected == "late-caret" ? before : CFRange(location: end.location, length: end.length),
+      expected: expected, priorCount: priorCount, currentCount: field.string.utf16.count)
     else { return .mismatch }
     let value = (field.string as NSString).substring(with: NSRange(location: span.location, length: span.length))
     return value == expected ? .verified : .mismatch
@@ -113,7 +116,7 @@ import AppKit
     }, pasteDestination: {
       let start = field.selectedRange()
       return TestDestination(field: field, before: hasRange ?
-        CFRange(location: start.location, length: start.length) : nil)
+        CFRange(location: start.location, length: start.length) : nil, priorCount: field.string.utf16.count)
     }, pasteboard: { board }, releaseModifiers: {}, postEditEvent: { event, _ in
       if ignoreTyping { return }
       if firstEvent == nil { firstEvent = Date().timeIntervalSince1970 * 1000 }

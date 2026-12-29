@@ -1102,15 +1102,22 @@ export function bindSurface() {
       if (m.boardPasteSupported === true) boardPasteSupported = true;
       if (m.boardAck !== undefined) {
         if (pendingBoard?.id === m.boardAck) pendingBoard.finish(m.verified === true, m.revision);
+        else if (m.verified && pasteRecovery?.boardID === m.boardAck) acceptVisiblePaste();
         return;
       }
       if (m.pasteAck !== undefined) {
+        if (m.receipt === "verified" && pasteRecovery?.lateID === m.pasteAck) {
+          acceptVisiblePaste();
+          return;
+        }
         if (pendingEdit?.source !== "paste" || pendingEdit.id !== m.pasteAck) return;
+        if (m.receipt === "mismatch") traceKeyboard("paste_mismatch");
         if (m.receipt === "unavailable") {
           // Keep terminals and other controls without AX text support usable.
           // Never submit an unconfirmed paste with a queued Enter.
           pendingEdit.enter = false;
-          feedback("Mac bu alanda yapıştırmayı doğrulayamıyor. Metni kontrol et.");
+          traceKeyboard("paste_unavailable");
+          feedback("Bu alanda metni Mac’ten kontrol et.");
         }
         finishEdit(m.pasteAck, m.receipt === "verified" || m.receipt === "unavailable");
         return;
@@ -1571,7 +1578,11 @@ export function bindSurface() {
         try{control.send(JSON.stringify({scrollDiag:event}));}catch{/* Ağ kesintisinde teşhis gönderilmez. */}
       }
     }
-    return { close, input, suspend, wake, traceKeyboard, traceScroll };
+    function checkReceipt(type:"paste"|"board"|"edit",id:number) {
+      if (!closed && !suspended && !document.hidden && control.bufferedAmount < 4096)
+        signal({[type === "board" ? "checkBoard" : type === "paste" ? "checkPaste" : "checkEdit"]:id});
+    }
+    return { close, input, suspend, wake, traceKeyboard, traceScroll, checkReceipt };
   }
   function imageGeometry() {
     const img = $("screen"),
@@ -2814,8 +2825,6 @@ export function bindSurface() {
     privateMode = false,
     automaticPrivacyTap:number|null = null,
     blurTimer:Timer|undefined;
-  // Remote apps may already perform their own corrections. Do not let Safari
-  // independently replace words or punctuation in the local mirror.
   $("copyDraft").onclick = async () => {
     if (!draftOnly || privateMode) return;
     const value = editor.value.split(SENTINEL_CHAR).join("");
@@ -2837,9 +2846,35 @@ export function bindSurface() {
   let editAckSupported = false, pasteAckSupported = false, nextEditID = 0, fieldRevision = 0, draftOnly = false;
   let typingPaused = false;
   let selectionRecovery: {id:number; before:string; at:number; timer:Timer} | null = null;
+  let pasteRecovery: {
+    lateID:number|undefined; boardID:number|undefined; revision:number; largeDraft:string|undefined;
+  } | null = null;
+  function acceptVisiblePaste() {
+    if (!pasteRecovery || pasteRecovery.revision !== fieldRevision || !draftOnly || composing ||
+        pendingEdit || typingPaused || document.hidden || !keyboardOpen() || privateMode ||
+        editor.value !== (pasteRecovery.largeDraft ?? shadowText)) return;
+    // The user confirmed the exact visible mirror, or its original receipt
+    // arrived late. Never replay the text, a caret move, or a queued Enter.
+    if (pasteRecovery.largeDraft !== undefined) {
+      // Like an immediately verified large paste, start a fresh bounded mirror.
+      resetTextBuffer();
+      refocus();
+      return;
+    }
+    clearSelectionRecovery();
+    draftOnly = false;
+    $("draftWarning").hidden = true;
+    const offset = shadow.slice(0,cursor).join("").length;
+    editor.setSelectionRange(offset,offset);
+    refocus();
+  }
+  $("confirmPaste").onclick = acceptVisiblePaste;
   function clearSelectionRecovery() {
     if (selectionRecovery) clearTimeout(selectionRecovery.timer);
     selectionRecovery = null;
+    pasteRecovery = null;
+    $("confirmPaste").hidden = true;
+    $("draftWarning").classList.toggle("confirming",false);
     $("finishDelete").hidden = true;
     $("draftReason").textContent = "Taslak korundu. Kopyalayıp Mac’teki alanı yeniden seç.";
   }
@@ -2864,7 +2899,9 @@ export function bindSurface() {
   };
   let pendingEdit: {
     id: number; before: string; at: number; restore: boolean; timer: Timer; enter: boolean;
-    source: "edit"|"paste"|"clipboard"; queuedPaste: boolean;
+    source: "edit"|"paste"|"clipboard"; queuedPaste: boolean; lookup: Timer|undefined;
+    boardID?:number; largeDraft?:string;
+    replacement?:boolean;
   } | null = null;
   function clearEditor() {
     composing = false;
@@ -2875,7 +2912,10 @@ export function bindSurface() {
     editor.setSelectionRange?.(SENTINEL.length, SENTINEL.length);
   }
   function cancelEdit() {
-    if (pendingEdit) clearTimeout(pendingEdit.timer);
+    if (pendingEdit) {
+      clearTimeout(pendingEdit.timer);
+      clearTimeout(pendingEdit.lookup);
+    }
     pendingEdit = null;
   }
   function resetTextBuffer() {
@@ -2891,7 +2931,7 @@ export function bindSurface() {
     return !!(composing || pendingEdit || shadowText || draftOnly || (editor.value && editor.value !== SENTINEL));
   }
   function pauseTyping(replacing=false) {
-    if (selectionRecovery) clearSelectionRecovery();
+    if (selectionRecovery || pasteRecovery) clearSelectionRecovery();
     clearTimeout(blurTimer);
     clearTimeout(autoDismissTimer);
     if (autoKeyboard.state === "pending" || (keyboardOpen() && privateMode)) {
@@ -2915,9 +2955,12 @@ export function bindSurface() {
     typingPaused = false;
     // No replay of a composition, selection, or keystrokes made while the
     // desktop was hidden. The next real user edit continues a clean mirror.
-    if (composing || editor.value !== (shadowText || SENTINEL)) {
+    if (composing || editor.value.split(SENTINEL_CHAR).join("") !== shadowText) {
       composing = false;
+      if (!draftOnly) traceKeyboard("draft_resume");
       keepDraft();
+    } else if (!shadowText && !draftOnly && !pendingEdit) {
+      clearEditor();
     }
   }
   function waitForEdit(restore:boolean, source:"edit"|"paste"|"clipboard"="edit", prior?:{before:string; at:number}) {
@@ -2925,7 +2968,13 @@ export function bindSurface() {
     const id = nextEditID;
     pendingEdit = {
       id, before:prior?.before ?? shadowText, at:prior?.at ?? cursor, restore, enter:false, source, queuedPaste:false,
-      timer:setTimeout(() => finishEdit(id, false), source === "clipboard" ? 12500 : 3500),
+      lookup:source === "clipboard" ? undefined : setTimeout(() => {
+        if (pendingEdit?.id === id && !typingPaused) live?.checkReceipt?.(source,id);
+      },1800),
+      timer:setTimeout(() => {
+        if (source === "paste") traceKeyboard("paste_timeout");
+        finishEdit(id, false, false, true);
+      }, source === "clipboard" ? 12500 : 3500),
     };
     return id;
   }
@@ -2939,11 +2988,10 @@ export function bindSurface() {
     $("draftWarning").hidden = false;
     return false;
   }
-  function finishEdit(id:number, accepted:boolean, canFinishDelete=false) {
+  function finishEdit(id:number, accepted:boolean, canFinishDelete=false, timedOut=false) {
     const edit = pendingEdit;
     if (!edit || edit.id !== id) return;
-    clearTimeout(edit.timer);
-    pendingEdit = null;
+    cancelEdit();
     if (!accepted) {
       // If the user has typed since dispatch, their newer draft takes priority.
       // Do not guess at the caret or replay an ambiguous edit on timeout.
@@ -2962,15 +3010,23 @@ export function bindSurface() {
         clearEditor();
         return;
       }
+      if (edit.source !== "edit" && !composing && !typingPaused && !document.hidden &&
+          keyboardOpen() && !privateMode && editor.value && editor.value === (edit.largeDraft ?? shadowText)) {
+        pasteRecovery = {revision:fieldRevision, lateID:timedOut && edit.source === "paste" ? id : undefined,
+          boardID:edit.boardID, largeDraft:edit.largeDraft};
+        $("draftWarning").classList.toggle("confirming",true);
+        $("draftReason").textContent = "Metin Mac’te görünüyor mu?";
+        $("confirmPaste").hidden = false;
+      }
       keepDraft();
       return;
     }
     if (typingPaused || document.hidden) {
-      if (editor.value !== (shadowText || SENTINEL)) keepDraft();
+      if (editor.value.split(SENTINEL_CHAR).join("") !== shadowText) keepDraft();
       return;
     }
     if (composing) return;
-    if (flushText(edit.queuedPaste) === false) return;
+    if (flushText(edit.queuedPaste,edit.replacement) === false) return;
     syncCaret();
     if (edit.enter && keyboardOpen() && document.activeElement===editor && !document.hidden && !draftOnly)
       special("Enter");
@@ -3006,9 +3062,13 @@ export function bindSurface() {
   function togglePrivacy() {
     automaticPrivacyTap = null;
     privateMode = !privateMode;
+    // Clear the previous field before allowing keyboard suggestions again.
+    resetTextBuffer();
     $("privacy").setAttribute("aria-pressed", String(privateMode));
     editor.classList.toggle("masked", privateMode);
-    resetTextBuffer();
+    editor.setAttribute("autocorrect",privateMode ? "off" : "on");
+    editor.autocomplete = privateMode ? "off" : "on";
+    editor.spellcheck = !privateMode;
     refocus();
   }
   $("privacy").onclick=togglePrivacy;
@@ -3053,7 +3113,19 @@ export function bindSurface() {
     feedback(message);
     return false;
   }
-  function flushText(inlinePaste=false) {
+  function stripMarkers(raw:string, value:string) {
+    if (raw === value) return;
+    // Keep the native word and its selection intact on the first iPhone
+    // keystroke. Assigning .value can reset the keyboard prediction context.
+    if (raw === SENTINEL + value) {
+      editor.setRangeText("",0,SENTINEL.length,"preserve");
+      return;
+    }
+    const offset = raw.slice(0, editor.selectionStart ?? raw.length).split(SENTINEL_CHAR).join("").length;
+    editor.value = value;
+    editor.setSelectionRange(offset, offset);
+  }
+  function flushText(inlinePaste=false, replacement=false) {
     if (draftOnly || pendingEdit || typingPaused || document.hidden) return;
     const raw = editor.value;
     const value = raw.includes(SENTINEL_CHAR) ? raw.split(SENTINEL_CHAR).join("") : raw;
@@ -3081,10 +3153,7 @@ export function bindSurface() {
       shadow.push(text);
       shadowText = value;
       cursor++;
-      if (raw !== value) {
-        editor.value = value;
-        editor.setSelectionRange?.(value.length, value.length);
-      }
+      stripMarkers(raw,value);
       return;
     }
     const next = letters(value);
@@ -3103,6 +3172,15 @@ export function bindSurface() {
       shadow.at(-1 - tail) === next.at(-1 - tail)
     )
       tail++;
+    // QuickType replaces a word up to the new caret. Leaving a matching
+    // word ending behind requires an extra arrow event before the next space.
+    // Keep only the untouched suffix beyond both carets, never other words.
+    if (replacement && tail && editAckSupported && editor.selectionStart === editor.selectionEnd) {
+      const after = letters(value.slice(editor.selectionEnd)).length;
+      if (after === shadow.length - cursor && after < tail &&
+          !/\s/u.test(next.slice(next.length-tail,next.length-after).join("")))
+        tail = after;
+    }
     const move = shadow.length - tail - cursor,
       erase = shadow.length - tail - from;
     const insert = next.slice(from, next.length - tail).join("");
@@ -3152,13 +3230,7 @@ export function bindSurface() {
     shadowText = value;
     cursor = next.length - tail;
     if (!value || privateMode) clearEditor();
-    else if (editor.value !== value) {
-      // Rewriting the field drops the iPhone suggestion bar, so only do it
-      // when hidden sentinel characters are still mixed into the text.
-      const offset = raw.slice(0, editor.selectionStart ?? raw.length).split(SENTINEL_CHAR).join("").length;
-      editor.value = value;
-      editor.setSelectionRange?.(offset, offset);
-    }
+    else stripMarkers(raw,value);
   }
   function editSelection(backward:boolean) {
     if (composing || draftOnly || typingPaused || document.hidden) return;
@@ -3264,11 +3336,12 @@ export function bindSurface() {
     }
   });
   editor.addEventListener("input", (e) => {
-    if (selectionRecovery) clearSelectionRecovery();
+    if (selectionRecovery || pasteRecovery) clearSelectionRecovery();
     if (autoKeyboard.state==="pending") confirmAutoKeyboard(true);
     if (composing || e.isComposing || draftOnly) return;
     if (pendingEdit) {
       pendingEdit.enter = false;
+      pendingEdit.replacement = e.inputType === "insertReplacementText";
       return;
     }
     if (
@@ -3281,7 +3354,7 @@ export function bindSurface() {
       editSelection(!e.inputType?.endsWith("Forward"));
       return;
     }
-    flushText();
+    flushText(false,e.inputType === "insertReplacementText");
   });
   editor.addEventListener("keydown", (e) => {
     physicalKeys.add(e.code||e.key);
@@ -3355,12 +3428,17 @@ export function bindSurface() {
       }
       nextBoardID = nextBoardID % 2147483647 + 1;
       const id = nextBoardID;
+      if (pendingEdit?.source === "clipboard") pendingEdit.boardID = id;
       const cancel = () => finish(false);
+      const lookup = setTimeout(() => {
+        if (pendingBoard?.id === id && !typingPaused) live?.checkReceipt?.("board",id);
+      },2200);
       const timer = setTimeout(cancel, 5500);
       function finish(verified:boolean, revision?:number) {
         if (pendingBoard?.id !== id) return;
         pendingBoard = null;
         clearTimeout(timer);
+        clearTimeout(lookup);
         signal.removeEventListener("abort", cancel);
         resolve({verified,revision});
       }
@@ -3400,7 +3478,7 @@ export function bindSurface() {
         return "typed" as const;
       }
       if (selected || pendingEdit) return null;
-      if (!keyboardOpen() || privateMode) return (_ok:boolean) => {};
+      if (!keyboardOpen() || privateMode) return (_ok:boolean) => false;
       syncCaret();
       if (shadowText && letters(shadowText.slice(0, start)).length !== cursor) return null;
       const id = waitForEdit(false, "clipboard");
@@ -3418,15 +3496,19 @@ export function bindSurface() {
         editor.setSelectionRange(offset + text.length, offset + text.length);
       } else clearEditor();
       return (ok:boolean) => {
-        if (!ok && !tracked && pendingEdit?.id === id) {
+        if (pendingEdit?.id !== id) return false;
+        if (!ok) traceKeyboard("board_unconfirmed");
+        if (!ok && !tracked) {
           // Large pastes cannot join the bounded edit buffer. If insertion is
           // uncertain, recover the text and any typing while the request ran.
           const newer = editor.value.split(SENTINEL_CHAR).join("");
+          if (!newer) pendingEdit.largeDraft = pasted;
           const at = offset + text.length;
           editor.value = pasted.slice(0,at) + newer + pasted.slice(at);
           editor.setSelectionRange(at + newer.length, at + newer.length);
         }
         finishEdit(id, ok);
+        return draftOnly;
       };
     };
   }

@@ -418,6 +418,10 @@ console.log(
 // beforeinput/input path delivers exactly one deletion.
 sends = [];
 const text = elem("text");
+text.setRangeText = (insert,from,to,mode)=>{
+  text.value=text.value.slice(0,from)+insert+text.value.slice(to);
+  if(mode==="preserve")text.setSelectionRange(text.value.length,text.value.length);
+};
 text.setSelectionRange = (a, b) => {
   text.selectionStart = a;
   text.selectionEnd = b;
@@ -887,10 +891,13 @@ elem("screen").getBoundingClientRect=oldScreenRect;
 delete elem("screen").animate;
 console.log("PASS: immediate single keyboard-close animation");
 elem("privacy").setAttribute=()=>{};
+text.setAttribute=(name,value)=>{text[name]=value;};
 vm.runInContext("focusField(2,true,90);focusField(1,false,90)",sandbox);
 assert.equal(vm.runInContext("privateMode",sandbox),true);
+assert.deepEqual([text.autocorrect,text.autocomplete,text.spellcheck],["off","off",false]);
 vm.runInContext("focusField(1,false,91)",sandbox);
 assert.equal(vm.runInContext("privateMode",sandbox),false);
+assert.deepEqual([text.autocorrect,text.autocomplete,text.spellcheck],["on","on",true]);
 vm.runInContext("togglePrivacy();focusField(1,false,92)",sandbox);
 assert.equal(vm.runInContext("privateMode",sandbox),true);
 vm.runInContext("togglePrivacy();toggleTyping(false)",sandbox);

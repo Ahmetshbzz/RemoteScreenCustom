@@ -332,6 +332,7 @@ function Surface({ connected, metrics, toggle, desktop }: {connected:boolean|nul
         <div id="draftWarning" role="alert" hidden>
           <span id="draftReason">Taslak korundu. Mac’teki alanı kontrol et.</span>
           <button id="finishDelete" type="button" hidden>Seçimi sil</button>
+          <button id="confirmPaste" type="button" hidden>Mac’te doğru</button>
           <button id="copyDraft" type="button">Kopyala</button>
         </div>
         <div className="editorRow">
@@ -343,10 +344,10 @@ function Surface({ connected, metrics, toggle, desktop }: {connected:boolean|nul
             rows={1}
             id="text"
             lang="tr"
-            autoComplete="off"
-            autoCorrect="off"
+            autoComplete="on"
+            autoCorrect="on"
             autoCapitalize="off"
-            spellCheck={false}
+            spellCheck={true}
             placeholder="Mac’e yaz…"
           />
           <button

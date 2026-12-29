@@ -92,8 +92,8 @@ enum PasteReceipt: String { case verified, unavailable, mismatch }
   send()
   guard target.before != nil else { reply(.unavailable); return }
   Task { @MainActor in
-    let deadline = ProcessInfo.processInfo.systemUptime + 0.42
-    for delay in [8, 16, 32, 64, 96, 128] {
+    let deadline = ProcessInfo.processInfo.systemUptime + 1.35
+    for delay in [8, 16, 32, 64, 96, 128, 180, 240, 300] {
       if ProcessInfo.processInfo.systemUptime + Double(delay) / 1000 > deadline { break }
       try? await Task.sleep(for: .milliseconds(delay))
       guard target.isCurrent() else { reply(.mismatch); return }
@@ -114,6 +114,14 @@ enum PasteReceipt: String { case verified, unavailable, mismatch }
   let app: AXUIElement
   let field: AXUIElement?
   let before: CFRange?
+  let priorCount: Int?
+
+  private static func count(_ field: AXUIElement) -> Int? {
+    var value: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(field, kAXNumberOfCharactersAttribute as CFString, &value) == .success,
+      let count = value as? Int, count >= 0 else { return nil }
+    return count
+  }
 
   private static func focused(_ app: AXUIElement) -> AXUIElement? {
     var value: CFTypeRef?
@@ -150,6 +158,7 @@ enum PasteReceipt: String { case verified, unavailable, mismatch }
         && subrole as? String != "AXSecureTextField"
       before = safe ? Self.selection(field) : nil
     } else { before = nil }
+    priorCount = before?.length == 0 ? field.flatMap(Self.count) : nil
   }
 
   func isCurrent() -> Bool {
@@ -160,14 +169,29 @@ enum PasteReceipt: String { case verified, unavailable, mismatch }
 
   func inspect(_ expected: String) -> PasteReceipt {
     guard let field, let before else { return .unavailable }
-    guard let after = Self.selection(field),
-      var span = insertedSpan(before: before, after: after, expected: expected),
+    guard let after = Self.selection(field) else { return .mismatch }
+    let normal = after.location >= before.location && after.location - before.location == expected.utf16.count
+    guard var span = insertedSpan(before: before, after: after, expected: expected,
+        priorCount: priorCount, currentCount: normal ? nil : Self.count(field)),
       let range = AXValueCreate(.cfRange, &span) else { return .mismatch }
     var value: CFTypeRef?
     let status = AXUIElementCopyParameterizedAttributeValue(field,
       kAXStringForRangeParameterizedAttribute as CFString, range, &value)
-    if status == .parameterizedAttributeUnsupported || status == .notImplemented { return .unavailable }
-    return status == .success && value as? String == expected && isCurrent() ? .verified : .mismatch
+    let actual: String?
+    if status == .success, let text = value as? String {
+      actual = text
+    } else {
+      // Some rich editors only implement the attributed form of this query.
+      value = nil
+      let fallback = AXUIElementCopyParameterizedAttributeValue(field,
+        kAXAttributedStringForRangeParameterizedAttribute as CFString, range, &value)
+      if (status == .parameterizedAttributeUnsupported || status == .notImplemented) &&
+          (fallback == .parameterizedAttributeUnsupported || fallback == .notImplemented) {
+        return .unavailable
+      }
+      actual = fallback == .success ? (value as? NSAttributedString)?.string : nil
+    }
+    return actual == expected && isCurrent() ? .verified : .mismatch
   }
 
   func confirm(_ text: String) -> Bool {
@@ -188,10 +212,27 @@ enum PasteReceipt: String { case verified, unavailable, mismatch }
   }
 }
 
-func insertedSpan(before: CFRange, after: CFRange, expected: String) -> CFRange? {
+func insertedSpan(before: CFRange, after: CFRange, expected: String,
+                  priorCount: Int? = nil, currentCount: Int? = nil) -> CFRange? {
   let count = expected.utf16.count
-  guard count > 0, before.location >= 0, after.length == 0,
-        after.location >= count, after.location - count == before.location else { return nil }
+  guard count > 0, before.location >= 0, after.length == 0 else { return nil }
+  // AX may publish the preceding keystrokes and paste in one update. Read
+  // only the expected suffix, never search the document for an older copy.
+  if after.location >= count {
+    let start = after.location - count
+    if start == before.location {
+      return CFRange(location: start, length: count)
+    }
+    if before.length == 0, start > before.location, let priorCount, let currentCount,
+       priorCount >= before.location, currentCount >= after.location,
+       currentCount - priorCount == after.location - before.location {
+      return CFRange(location: start, length: count)
+    }
+  }
+  // At the original end of the document, length can update before the caret.
+  // Require exactly the new extent AND an exact range read by the caller.
+  guard before.length == 0, before.location == after.location, priorCount == before.location,
+        let currentCount, currentCount >= count, currentCount - count == before.location else { return nil }
   return CFRange(location: before.location, length: count)
 }
 

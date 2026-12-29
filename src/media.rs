@@ -392,6 +392,17 @@ fn input_control_id(value: &Value, key: &str) -> Option<u64> {
     if fields.len() != 1 { return None; }
     fields.get(key)?.as_u64().filter(|id| (1..=2_147_483_647).contains(id))
 }
+// Only the last sanitized result on this control socket can be read back.
+// Never retain the text or forward a lookup to the input helper.
+fn cached_receipt(request: &Value, last: &Value) -> Option<Value> {
+    for (key, ack) in [("checkPaste", "pasteAck"), ("checkBoard", "boardAck"), ("checkEdit", "editAck")] {
+        if let Some(id) = input_control_id(request, key)
+            && last[ack].as_u64() == Some(id) {
+            return Some(last.clone());
+        }
+    }
+    None
+}
 struct RtcOffer {
     description: Value,
     prefer_hevc: bool,
@@ -616,7 +627,8 @@ impl Drop for Helper {
 }
 fn keyboard_diag_allowed(event: &str) -> bool {
     matches!(event, "pending_mapped" | "pending_late" | "visible" | "timeout" | "blocked_pending" |
-        "ignored_late_block" | "viewport_dismissed" | "blur_closed")
+        "ignored_late_block" | "viewport_dismissed" | "blur_closed" |
+        "paste_mismatch" | "paste_unavailable" | "paste_timeout" | "board_unconfirmed" | "draft_resume")
 }
 // A 16 KiB paste can double in JSON when escaping quotes, tabs or newlines.
 // Keep the ordinary DataChannel limit unchanged for all other messages.
@@ -825,6 +837,8 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
     let latency=Arc::new(LatencyTrace::default());
     let mut drag: Option<Instant> = None;
     let mut board_supported = false;
+    let mut last_receipt = Value::Null;
+    let mut last_lookup = Instant::now() - Duration::from_secs(1);
     let mut board_pending: Option<(u64, Instant, tokio::sync::SemaphorePermit<'_>)> = None;
     tokio::pin!(reader);
     let (tx, mut rx) = mpsc::channel::<Value>(8);
@@ -890,18 +904,21 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
                         && let Some(verified) = value["verified"].as_bool() {
                         board_pending = None;
                         let revision = value["revision"].as_i64();
-                        send(&mut ws, json!({"boardAck":id,"revision":revision,
-                            "verified":verified && revision.is_some()})).await?;
+                        last_receipt = json!({"boardAck":id,"revision":revision,
+                            "verified":verified && revision.is_some()});
+                        send(&mut ws, last_receipt.clone()).await?;
                     } else if let Some(id) = value["pasteAck"].as_u64().filter(|n| (1..=2_147_483_647).contains(n))
                         && let Some(receipt @ ("verified" | "unavailable" | "mismatch")) = value["receipt"].as_str() {
-                        send(&mut ws, json!({"pasteAck":id,"receipt":receipt})).await?;
+                        last_receipt = json!({"pasteAck":id,"receipt":receipt});
+                        send(&mut ws, last_receipt.clone()).await?;
                     } else if let Some(id) = value["editAck"].as_u64().filter(|n| (1..=2_147_483_647).contains(n))
                         && let Some(accepted) = value["accepted"].as_bool() {
                         let mut ack = json!({"editAck":id,"accepted":accepted});
                         if !accepted && value["canFinishDelete"] == true {
                             ack["canFinishDelete"] = json!(true);
                         }
-                        send(&mut ws, ack).await?;
+                        last_receipt = ack;
+                        send(&mut ws, last_receipt.clone()).await?;
                     } else if value["textChanged"] == true {
                         send(&mut ws, json!({"textChanged":true})).await?;
                     } else if value["inputRejected"] == true {
@@ -1005,6 +1022,15 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
                 let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
                 if let Some(report)=v.get("latencyReport") {
                     if let Some(replies)=latency.report(report){for reply in replies{send(&mut ws,reply).await?;}}
+                    continue;
+                }
+                if ["checkPaste","checkBoard","checkEdit"].iter().any(|key| v.get(*key).is_some()) {
+                    if !paused.load(std::sync::atomic::Ordering::Relaxed)
+                        && last_lookup.elapsed() >= Duration::from_millis(250)
+                        && let Some(result) = cached_receipt(&v, &last_receipt) {
+                        last_lookup = Instant::now();
+                        send(&mut ws, result).await?;
+                    }
                     continue;
                 }
                 if v.get("inputBarrier").is_some() {
@@ -1682,6 +1708,16 @@ mod tests {
             assert!(packet.header.marker);
         }
         Ok(())
+    }
+    #[test]
+    fn receipt_lookup_requires_same_type_and_id() {
+        let last = json!({"pasteAck":7,"receipt":"verified"});
+        assert_eq!(cached_receipt(&json!({"checkPaste":7}), &last), Some(last.clone()));
+        for request in [json!({"checkPaste":6}),json!({"checkBoard":7}),json!({"checkEdit":7}),
+                        json!({"checkPaste":7,"text":"extra"}),json!({"checkPaste":"7"})] {
+            assert!(cached_receipt(&request, &last).is_none());
+        }
+        assert!(cached_receipt(&json!({"checkPaste":7}), &Value::Null).is_none());
     }
     #[test]
     fn keyboard_diagnostics_are_fixed_enums() {

@@ -208,18 +208,21 @@ export default function Tools({ surface, closeStats }: {surface:React.RefObject<
           return;
         }
         let delivered = false;
+        let completed = false;
         try {
           const result = await (surface.current?.orderedPaste(text, signal)
             ?? clipboardRequest(operation, signal, text));
           if (!signal.aborted) {
             delivered = result.verified;
+            completed = true;
+            const hasDraft = finish(delivered);
             if (result.revision !== undefined) received(result.revision);
             if (!inline) close();
-            notify({ done: delivered ? "Metin Mac’teki alana eklendi." :
+            notify(hasDraft ? null : { done: delivered ? "Metin Mac’teki alana eklendi." :
               "Yapıştırma doğrulanamadı. Mac’teki alanı kontrol et." });
           }
         } finally {
-          finish(delivered);
+          if (!completed) finish(false);
         }
       } else {
         // Safari requires write() inside the original activation. Resolve data later.
