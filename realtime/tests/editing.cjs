@@ -3,6 +3,7 @@
 const {webkit, chromium} = require("playwright");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
+const path = require("node:path");
 const password = fs.readFileSync(0,"utf8").trim();
 const engine = process.env.ENGINE === "webkit" ? webkit : chromium;
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -69,7 +70,7 @@ async function test(page) {
     return route.fulfill({json:{revision:1}});
   });
   await page.evaluate(text => {window.sample=text;},link);
-  await button("pastePhone");
+  await page.locator("#pastePhone").tap();
   await applied(link);
   assert.equal(await value(),link);
   assert.deepEqual(requests, [], "Single-line paste must reach the Mac text view without a clipboard request");
@@ -134,27 +135,26 @@ async function test(page) {
 
   await button("pastePhone");
   await send("on");
-  await applied("mismatchmismatchmismatchspanoon");
+  const beforeClipboard = "mismatchmismatchmismatchspanoon";
+  await applied(beforeClipboard);
   assert.equal(await value(),"spanoon");
   assert.deepEqual(requests,[]);
   // A delayed multiline clipboard response must never erase more recent typing.
   await page.evaluate(()=>{window.sample="iki\nsatır";});
-  let complete, posts=0;
-  const posted = new Promise(resolve => {
-    page.route("**/api/clipboard", route => {
-      posts++;
-      complete = () => route.fulfill({json:{revision:1}});
-      resolve();
-    });
+  let onPosted, posts=0;
+  const posted = new Promise(resolve => { onPosted=resolve; });
+  await page.route("**/api/clipboard", route => {
+    posts++;
+    onPosted(route);
   });
   await button("pastePhone");
-  await posted;
+  const delayed = await posted;
   await send("ş");
-  await complete();
+  await delayed.fulfill({json:{revision:1}});
   await page.locator(".clipNotice").getByText(/doğrulanamadı/).waitFor();
   assert.equal(await value(),"spanooniki\nsatırş");
   assert.equal((await page.locator("#draftWarning").isVisible()),true);
-  assert.equal(read().at(-1).value,"mismatchmismatchmismatchspanoon");
+  assert.equal(read().at(-1).value,beforeClipboard);
   assert.equal(posts,1);
   await button("hideKeyboard");
   await button("keyboard");
@@ -166,9 +166,70 @@ async function test(page) {
   assert.equal(await value(),large);
   await button("copyDraft");
   assert.equal(await page.evaluate(()=>window.copiedDraft),large);
-  assert.equal(read().at(-1).value,"mismatchmismatchmismatchspanoon");
+  assert.equal(read().at(-1).value,beforeClipboard);
+
+  // Use the real HTTP endpoint and helper launch, even for a target that
+  // ignores the shortcut. Only the Mac desktop and phone clipboard are fakes.
+  await page.unroute("**/api/clipboard");
+  const pasteLog = path.join(path.dirname(process.env.RS_TYPING_LOG), "paste.json");
+  let clipboardCalls = 0;
+  page.on("request", req => { if(req.url().endsWith("/api/clipboard")) clipboardCalls++; });
+  for (const [sample, expected] of [["satır 1\nsatır 2 🚀",true],["ignore-paste\nikinci",false]]) {
+    await button("hideKeyboard");
+    await button("keyboard");
+    await page.evaluate(text=>{window.sample=text;},sample);
+    const response = page.waitForResponse(res=>res.url().endsWith("/api/clipboard"),{timeout:5000});
+    await page.locator("#pastePhone").tap();
+    const result = await (await response).json();
+    assert.deepEqual(Object.keys(result).sort(),["revision","verified"]);
+    assert.equal(result.verified,expected);
+    const actual = JSON.parse(fs.readFileSync(pasteLog,"utf8"));
+    assert.deepEqual(actual,{deliveries:1,value:expected?sample:""});
+    await page.locator(".clipNotice").getByText(expected?/alana eklendi/:/doğrulanamadı/).waitFor({timeout:3000});
+    assert.equal(await value(),sample);
+    assert.equal(await page.locator("#draftWarning").isVisible(),!expected);
+  }
+  assert.equal(clipboardCalls,2);
+  // Do not leak an earlier clipboard read into a newly selected field.
+  await button("hideKeyboard");
+  await button("keyboard");
+  await page.evaluate(()=>{
+    navigator.clipboard.readText = () => new Promise(resolve => { window.finishRead=resolve; });
+  });
+  await page.locator("#pastePhone").tap();
+  await page.waitForFunction(()=>window.finishRead!==undefined,null,{timeout:2000});
+  await button("hideKeyboard");
+  await button("keyboard");
+  await page.evaluate(()=>window.finishRead("wrong field"));
+  await page.locator(".clipNotice").getByText(/İmleci/).waitFor({timeout:2500});
+  assert.equal(await value(),"");
+
+  // A pending background Mac -> phone copy used to swallow the first tap.
+  // Test the largest allowed inline paste while the background read is held.
+  const boundary = "İş😀".repeat(128);
+  let onCopy;
+  const copyRequest = new Promise(resolve => { onCopy=resolve; });
+  await page.route("**/api/clipboard", route=>onCopy(route));
+  await page.evaluate(sample=>{
+    navigator.clipboard.readText=async()=>sample;
+    navigator.clipboard.write=async([item])=>{await item.getType("text/plain");window.autoCopied=true;};
+    Object.defineProperty(navigator,"userActivation",{value:{isActive:true}});
+    window.dispatchEvent(new CustomEvent("clipboard-change",{detail:{clipboard:400,available:true}}));
+  },boundary);
+  const background = await copyRequest;
+  assert.equal(background.request().postDataJSON().operation,"copy");
+  await page.locator("#pastePhone").tap();
+  await applied(beforeClipboard+boundary);
+  await background.fulfill({json:{revision:400,text:"background"}});
+  assert.equal(await value(),boundary);
+  await clear();
+  await reply(true);
+  await applied(beforeClipboard);
+  assert.equal(await value(),"");
+  assert.equal(await page.evaluate(()=>!!window.autoCopied),false);
+  assert.equal(clipboardCalls,3);
   assert.deepEqual(errors,[]);
-  console.log("PASS",process.env.ENGINE,"guarded URL and middle deletion, queued typing, rejected and stale ACKs, draft copy, late paste");
+  console.log("PASS",process.env.ENGINE,"first tap, ordered edits, queued paste, draft recovery, verified and ignored native paste, stale focus, background copy and 512 UTF-16 units");
 }
 (async()=>{
   const browser = await engine.launch({executablePath:engine===chromium?process.env.CHROMIUM_PATH:process.env.WEBKIT_PATH});

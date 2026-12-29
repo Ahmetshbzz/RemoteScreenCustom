@@ -215,7 +215,7 @@ Yalıtılmış sunucu için yukarıdaki sentetik AVC paketini oluşturduktan son
 
 Ölçüm aynı Mac’te tarayıcıdaki metin girişinden Rust sunucu, Swift komut okuyucusu ve klavye eşlemesi üzerinden geçici bir NSTextView’a kadar sürer. Deneme, Türkçe karakterler dahil her adımda hedef alanın tam içeriğini karşılaştırır. Sistem geneline tuş göndermez. Teste özel yardımcı, yalnızca yapay metni ve süreleri geçici dizinde tutar. İlk tuşun hazırlanması ile hedef uygulamanın ilk tuşu işlemesi ayrı gösterilir. Fiziksel klavye, macOS izin kontrolü, HID kuyruğu, internet ve görüntünün telefona dönüşü bu süreye dahil değildir.
 
-`RS_TEST_ONLY=editing.cjs python3 realtime/tests/isolated_panel.py` ile aynı yalıtılmış düzenekte tam bağlantı silme, emoji yanındaki orta bölümü değiştirme, silerken yazma, geciken veya reddedilen yanıtlar ve taslak kopyalama sınanır. Metin alanı özel bir NSTextView, pano yapaydır. Uygulamalar arası Erişilebilirlik sorgularını ve gerçek iPhone klavyesini ayrıca doğrulamak gerekir.
+`RS_TEST_ONLY=editing.cjs python3 realtime/tests/isolated_panel.py` ile aynı yalıtılmış düzenekte tam bağlantı silme, emoji yanındaki orta bölümü değiştirme, silerken yazma, geciken veya reddedilen yanıtlar ve taslak kopyalama sınanır. İlk dokunuşta yapıştırma, bekleyen otomatik kopyalama, değişen odak ve 512 UTF-16 biriminde toplu silme için özel bir NSTextView içeriği karşılaştırılır. Çok satırlı metinde Rust pano uç noktası Swift yardımcısını başlatır. Yardımcı özel bir pano ve metin alanıyla ⌘V’yi işleyen ve yok sayan iki hedefi sınar. Test sistem panosuna dokunmaz. Uygulamalar arası Erişilebilirlik sorgularını ve gerçek iPhone klavyesini ayrıca doğrulamak gerekir.
 
 ### Otomatik klavye regresyonu
 
