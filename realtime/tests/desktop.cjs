@@ -105,6 +105,12 @@ const engine = process.env.ENGINE === "chromium" ? chromium : webkit;
       ["copy", "paste", "cut", "redo", "mission"],
     );
     assert(sent.some((c) => c.key === "ArrowRight" && c.shift));
+    await screen.dispatchEvent("keydown",{key:"Enter",code:"Enter"});
+    await page.keyboard.down("Enter");
+    await page.keyboard.down("Enter");
+    await page.keyboard.up("Enter");
+    assert.equal(await page.evaluate(()=>commands.filter(c=>c.key==="Enter").length),1,
+      "Only the initial explicit Return may be sent");
     await page.keyboard.press("Shift+Escape");
     assert.notEqual(await cursor(),"none");
     const releasedCount=await page.evaluate(()=>commands.length);
@@ -136,9 +142,12 @@ const engine = process.env.ENGINE === "chromium" ? chromium : webkit;
     if (await page.locator("#fullscreen").isVisible()) {
       await page.click("#fullscreen");
       await page.waitForFunction(() => !!document.fullscreenElement);
+      // The fullscreen promise resolves before React commits the menu close.
+      await page.locator('#desktopMenu[aria-expanded="false"]').waitFor();
       await openMenu();
       await page.click("#fullscreen");
       await page.waitForFunction(() => !document.fullscreenElement);
+      await page.locator('#desktopMenu[aria-expanded="false"]').waitFor();
       console.log("PASS fullscreen enter and exit");
     }
     await openMenu();
