@@ -244,7 +244,8 @@ async fn socket(
         Ok(permit) => permit,
         Err(_) if control => {
             // Safari may discard a suspended tab without closing its socket.
-            // Only the same authenticated session can reclaim a paused slot.
+            // Only this authenticated session can reclaim its paused or
+            // unresponsive control slot. The previous owner exits first.
             let old = s.standby.lock().unwrap().take().ok_or(Code::CONFLICT)?;
             let _ = old.send(());
             tokio::time::timeout(Duration::from_millis(750), slot.acquire_owned())

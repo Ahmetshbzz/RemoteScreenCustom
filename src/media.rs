@@ -752,6 +752,22 @@ fn idle_fps(v: &Value) -> Option<u64> {
     v.as_u64().filter(|fps| matches!(fps, 2 | 4 | 6 | 8 | 10))
 }
 
+// Safari can freeze before sending suspend or closing the previous socket.
+// Offer a handoff after six missed pings, without closing a quiet connection.
+// A fresh heartbeat or real input takes the offer back unless a replacement
+// already claimed it. In that case the old owner must not dispatch more input.
+fn allow_handoff(s: &Session, owner: &mut Option<tokio::sync::oneshot::Sender<()>>, allow: bool) -> bool {
+    if allow {
+        if let Some(sender) = owner.take() {
+            *s.standby.lock().unwrap() = Some(sender);
+        }
+    } else if owner.is_none() {
+        *owner = s.standby.lock().unwrap().take();
+        if owner.is_none() { return false; }
+    }
+    true
+}
+
 pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Result<()> {
     use std::process::Stdio;
     let path = std::env::current_exe()?
@@ -831,6 +847,7 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
     let (handoff_tx, mut handoff_rx) = tokio::sync::oneshot::channel();
     let mut handoff = Some(handoff_tx);
     let mut heartbeat = Instant::now();
+    let mut last_input = heartbeat;
     let mut timer = tokio::time::interval(Duration::from_millis(250));
     loop {
         let mut arrival=Instant::now();
@@ -929,8 +946,12 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
                     send(&mut ws, json!({"boardAck":id,"verified":false})).await?;
                     board_pending = None;
                 }
-                let limit = if paused.load(std::sync::atomic::Ordering::Relaxed) { 35 } else { 20 };
+                let hidden = paused.load(std::sync::atomic::Ordering::Relaxed);
+                let limit = if hidden { 35 } else { 20 };
                 ensure!(heartbeat.elapsed().as_secs() < limit);
+                if !hidden && heartbeat.max(last_input).elapsed() >= Duration::from_secs(6) {
+                    allow_handoff(s, &mut handoff, true);
+                }
                 if drag.is_some_and(|t| t.elapsed().as_secs()>=3) {
                     input.write_all(b"release\n").await?;
                     drag=None;
@@ -1054,15 +1075,10 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
                     continue
                 }
                 if let Some(hidden)=v["suspend"].as_bool(){
+                    if !allow_handoff(s, &mut handoff, hidden) { break; }
                     if hidden {
                         drag = None;
                         latency.clear();
-                        if let Some(sender) = handoff.take() {
-                            *s.standby.lock().unwrap() = Some(sender);
-                        }
-                    } else if handoff.is_none() {
-                        handoff = s.standby.lock().unwrap().take();
-                        if handoff.is_none() { break; }
                     }
                     paused.store(hidden,std::sync::atomic::Ordering::Relaxed);
                     heartbeat=Instant::now();
@@ -1070,6 +1086,8 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
                     continue
                 }
                 if v["ping"].is_number() {
+                    if !paused.load(std::sync::atomic::Ordering::Relaxed)
+                        && !allow_handoff(s, &mut handoff, false) { break; }
                     heartbeat = Instant::now();
                     let stats = s.frames.borrow().as_ref().map(|f| json!({
                         "capture": word(&f.data,0), "encode": word(&f.data,4),
@@ -1135,11 +1153,13 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
                 reject_input(&mut ws).await?;
                 continue;
             }
+            if paused.load(std::sync::atomic::Ordering::Relaxed) { continue; }
+            if !allow_handoff(s, &mut handoff, false) { break; }
+            last_input = Instant::now();
             match v["kind"].as_str() {
                 Some("boardPaste") => {
                     let id = v["boardID"].as_u64().unwrap();
-                    if board_supported && !paused.load(std::sync::atomic::Ordering::Relaxed)
-                        && s.frames.borrow().is_some() && let Ok(permit) = s.clipboard.try_acquire() {
+                    if board_supported && s.frames.borrow().is_some() && let Ok(permit) = s.clipboard.try_acquire() {
                         board_pending = Some((id, Instant::now(), permit));
                     } else {
                         send(&mut ws, json!({"boardAck":id,"verified":false})).await?;
@@ -1147,7 +1167,7 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
                     }
                 }
                 Some("fieldProbe") => {
-                    if !cfg!(target_os = "macos") || paused.load(std::sync::atomic::Ordering::Relaxed) || last_field_probe.elapsed().as_millis() < 80 { continue; }
+                    if !cfg!(target_os = "macos") || last_field_probe.elapsed().as_millis() < 80 { continue; }
                     last_field_probe = Instant::now();
                 }
                 // Refresh a held press without sending fake motion to macOS.
@@ -1422,6 +1442,23 @@ mod tests {
         assert!(!valid_input(&json!({"kind":"edit","move":1,"erase":3,"text":"","expected":"İ😀x"})));
         assert!(!valid_input(&json!({"kind":"edit","move":0,"erase":3,"text":"","expected":"😀".repeat(257)})));
     }
+    #[test]
+    fn silent_control_handoff_is_revocable_until_claimed_by_its_session() {
+        let session = Session::new([0;32], None);
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        let mut owner = Some(tx);
+        assert!(allow_handoff(&session, &mut owner, true));
+        assert!(owner.is_none());
+        assert!(allow_handoff(&session, &mut owner, false));
+        assert!(session.standby.lock().unwrap().is_none());
+        assert!(owner.is_some());
+        assert!(allow_handoff(&session, &mut owner, true));
+        let replacement = session.standby.lock().unwrap().take().unwrap();
+        assert!(!allow_handoff(&session, &mut owner, false));
+        replacement.send(()).unwrap();
+        assert_eq!(rx.try_recv(), Ok(()));
+    }
+
     #[test]
     fn only_bounded_plain_board_pastes_can_use_large_packets() {
         let paste = |text: &str| json!({"kind":"boardPaste","text":text,"boardID":1});

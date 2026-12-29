@@ -20,7 +20,7 @@ LOG="$DIR/watchdog.log"
 STATE="$DIR/watchdog.state"
 note() { printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$LOG"; }
 healthy() { case "$1" in 200|401|403) return 0;; *) return 1;; esac; }
-probe() { curl -s -o /dev/null -w '%{http_code}' --max-time "$1" "$2" || true; }
+probe() { curl --disable -s -o /dev/null -w '%{http_code}' --max-time "$1" "$2" || true; }
 # Never source the state file. Treat missing/corrupt state as a clean start.
 panel_fail=0; tunnel_fail=0; panel_at=0; tunnel_at=0
 if [ -f "$STATE" ] && grep -Eq '^[0-3] [0-3] (0|[1-9][0-9]{0,9}) (0|[1-9][0-9]{0,9})$' "$STATE"; then
@@ -73,14 +73,24 @@ sync_quick_origin() {
   exit 0
 }
 sync_quick_origin
-local_code=$(probe 3 "http://127.0.0.1:${PANEL_PORT}/")
+local_url="http://127.0.0.1:${PANEL_PORT}/"
+# Never let a proxy, curlrc, or a stale last probe restart a live session.
+local_code=$(curl --disable --noproxy '*' -s -o /dev/null -w '%{http_code}' --max-time 3 "$local_url" || true)
 if ! healthy "$local_code"; then
   [ "$panel_fail" -ge 3 ] || panel_fail=$((panel_fail + 1))
   tunnel_fail=0 # origin is unhealthy; public response can't identify a tunnel problem
   if [ "$panel_fail" -ge 3 ] && [ $((now-panel_at)) -ge 120 ]; then
-    panel_at=$now; panel_fail=0; save
-    note "local panel failed 3 consecutive probes (HTTP ${local_code:-000})"
-    restart -k "gui/$UID_NUM/local.remotescreencustom.panel"
+    # Record only transport timings, never headers, cookies or response data.
+    recheck=$(curl --disable --noproxy '*' --connect-timeout 1 --max-time 3 -s -o /dev/null \
+      -w '%{http_code} connect=%{time_connect} first_byte=%{time_starttransfer}' "$local_url" || true)
+    panel_fail=0
+    if healthy "${recheck%% *}"; then
+      note "local panel recovered on final check ($recheck); keeping connections"
+    else
+      panel_at=$now; save
+      note "local panel failed 3 consecutive probes and final check ($recheck)"
+      restart -k "gui/$UID_NUM/local.remotescreencustom.panel"
+    fi
   fi
 else
   panel_fail=0

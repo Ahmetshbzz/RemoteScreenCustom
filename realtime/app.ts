@@ -324,7 +324,11 @@ export function bindSurface() {
     frameWait.classList.toggle("refreshing",true);
     expiry=setTimeout(clearStill,45000);
   }
-  function reset(preserveStill=false) {
+  function reset(preserveStill=false, reconnecting=false) {
+    // The preview can expire independently of the open editor. Do not use
+    // its visibility to decide whether to discard a user's typing.
+    const retainEditor = reconnecting && keyboardOpen() && !privateMode;
+    if (retainEditor) pauseTyping(true);
     if (!preserveStill) clearStill();
     cancelFling();
     motion.cancel();
@@ -364,9 +368,12 @@ export function bindSurface() {
     }
     setMode(mode);
     if (!preserveStill) document.body.classList.remove("connected");
-    document.body.classList.remove("immersive", "typing-open");
+    document.body.classList.remove("immersive");
+    if (retainEditor) return;
+    document.body.classList.remove("typing-open");
     $("typing").hidden = true;
     $("keyboard").classList.remove("active");
+    $("keyboard").setAttribute?.("aria-pressed","false");
     $("text").blur();
     resetTextBuffer();
   }
@@ -384,7 +391,7 @@ export function bindSurface() {
         if(preserveView&&screenBox.naturalWidth){rememberView();saveStill();}
       }
       current.close();
-      if(live===current){live=null;reset(preserveView && !still.hidden);}
+      if(live===current){live=null;reset(preserveView && !still.hidden, preserveView);}
     };
     dispose.suspend = current.suspend;
     dispose.wake = current.wake;
@@ -415,6 +422,7 @@ export function bindSurface() {
     let inputFenceSupported=false,mediaIcePath:string|undefined,dcIcePath:string|undefined,lastInputAttempt=-Infinity;
     let frameDeadline:Timer|undefined, refreshTimer:Timer|undefined, permissionPending = false;
     function awaitFrame(ms:number, refreshAfter=still.hidden ? 1200 : 250) {
+      pauseTyping();
       frameWait.hidden = false;
       clearTimeout(frameDeadline);
       clearTimeout(refreshTimer);
@@ -608,7 +616,10 @@ export function bindSurface() {
     function input(data:InputCommand) {
       lastInputAttempt=performance.now();
       if (
-        (!video && pc?.connectionState !== "connected") ||
+        closed || suspended || document.hidden ||
+        (!video && pc?.connectionState !== "connected" &&
+          !(pc?.connectionState === "disconnected" && performance.now()-lastPresentation < 1200 &&
+            (route === control || channel?.readyState === "open"))) ||
         control.readyState !== 1 ||
         !frameWait.hidden ||
         !frames ||
@@ -672,6 +683,7 @@ export function bindSurface() {
         report({ status: video ? "WS · Bağlı" : "RTC · Bağlı", presented: true });
       }
       repairing=false;
+      if (typingPaused) resumeTyping();
       const idle=(video ? lastWsIdle : stats?.idle)===true &&
         performance.now()-lastInputAttempt>1500 && performance.now()-lastReply<2000;
       cacheFrame(false,idle);
@@ -1431,6 +1443,7 @@ export function bindSurface() {
           repairing=true;
           quietSince=undefined;
           saveStill();
+          pauseTyping();
           frameWait.hidden=false;
           rearmVideo();
           resume();
@@ -1483,7 +1496,7 @@ export function bindSurface() {
       frameWait.hidden = false;
       fields = [];
       tapID++;
-      if (keyboardOpen() || autoKeyboard.state==="pending") toggleTyping(false);
+      pauseTyping();
       // Leave the receiver attached. The Mac suspends capture and forces an IDR on wake.
       signal({ suspend: true });
       return true;
@@ -1499,7 +1512,8 @@ export function bindSurface() {
         closed ||
         control.readyState !== 1 ||
         (video && video.readyState !== 1) ||
-        (!video && pc?.connectionState !== "connected")
+        (!video && pc?.connectionState !== "connected" &&
+          !(pc?.connectionState === "disconnected" && rtcReady && player.srcObject))
       )
         return false;
       const wasSuspended=suspended;
@@ -1518,8 +1532,8 @@ export function bindSurface() {
           // After a long PiP session the preview has expired, so leave the
           // playing video visible behind the small progress indicator.
           frameWait.classList.toggle("refreshing",true);
-          awaitFrame(2000,650);
-        } else awaitFrame(2000);
+          awaitFrame(4000,650);
+        } else awaitFrame(4000);
       }
       lastReply = performance.now();
       rearmVideo();
@@ -1534,10 +1548,17 @@ export function bindSurface() {
       if (!signal({ ping: wakePing })) return closed;
       resume();
       clearTimeout(watchdog);
-      if (!document.hidden) watchdog = setTimeout(
-        () => fail("Bağlantı zaman aşımına uğradı", true),
-        1800,
-      );
+      // On iOS the two paths can thaw seconds apart. If both stay silent,
+      // recover quickly. A live video buys the control path one more probe,
+      // and a fresh pong leaves the bounded first-frame deadline in charge.
+      if (!document.hidden) watchdog = setTimeout(() => {
+        if (closed || suspended || document.hidden) return;
+        if (!frameWait.hidden) return fail("Bağlantı zaman aşımına uğradı", true);
+        if (!signal({ping:performance.now()})) return;
+        watchdog = setTimeout(() => {
+          if (!closed && !suspended && !document.hidden) fail("Bağlantı zaman aşımına uğradı", true);
+        },2500);
+      },1800);
       return true;
     }
     function traceKeyboard(event:string) {
@@ -2426,12 +2447,14 @@ export function bindSurface() {
   globalThis.addEventListener?.("blur", () => {cacheFrame(true);cancelAll();});
   globalThis.addEventListener?.("pagehide", () => {
     cancelAll();
+    pauseTyping();
     saveStill();
     rememberView();
   });
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) {
       cancelAll();
+      pauseTyping();
       saveStill();
       rememberView();
     }
@@ -2670,7 +2693,7 @@ export function bindSurface() {
     if(autoKeyboard.state==="open") {
       clearTimeout(autoDismissTimer);
       if(!softwareKeyboardVisible()) autoDismissTimer=setTimeout(()=>{
-        if (document.activeElement===editor && (composing || pendingEdit || shadowText || draftOnly)) return;
+        if (document.hidden || typingPaused || hasEditorContent()) return;
         if(autoKeyboard.state==="open"&&!softwareKeyboardVisible()) {traceKeyboard("viewport_dismissed");toggleTyping(false);}
       },450);
     }
@@ -2812,6 +2835,7 @@ export function bindSurface() {
   // Only guarded range edits and pastes need a round trip. Keep
   // subsequent changes in the actual textarea, then diff its latest value once.
   let editAckSupported = false, pasteAckSupported = false, nextEditID = 0, fieldRevision = 0, draftOnly = false;
+  let typingPaused = false;
   let pendingEdit: {
     id: number; before: string; at: number; restore: boolean; timer: Timer; enter: boolean;
     source: "edit"|"paste"|"clipboard"; queuedPaste: boolean;
@@ -2830,10 +2854,43 @@ export function bindSurface() {
   }
   function resetTextBuffer() {
     fieldRevision++;
+    typingPaused = false;
     cancelEdit();
     draftOnly = false;
     $("draftWarning").hidden = true;
     clearEditor();
+  }
+  function hasEditorContent() {
+    return !!(composing || pendingEdit || shadowText || draftOnly || (editor.value && editor.value !== SENTINEL));
+  }
+  function pauseTyping(replacing=false) {
+    clearTimeout(blurTimer);
+    clearTimeout(autoDismissTimer);
+    if (autoKeyboard.state === "pending" || (keyboardOpen() && privateMode)) {
+      toggleTyping(false);
+      return;
+    }
+    if (!keyboardOpen()) return;
+    if (!typingPaused) fieldRevision++;
+    typingPaused = true;
+    // Safari may close the system keyboard without an explicit dismissal.
+    // Keep the visible panel editor available for the next user gesture.
+    autoKeyboard.clear();
+    if (pendingEdit) {
+      pendingEdit.enter = false;
+      pendingEdit.queuedPaste = false;
+      // Clipboard abort restores large drafts in pasteTarget's completion.
+      if (replacing && pendingEdit.source !== "clipboard") finishEdit(pendingEdit.id, false);
+    }
+  }
+  function resumeTyping() {
+    typingPaused = false;
+    // No replay of a composition, selection, or keystrokes made while the
+    // desktop was hidden. The next real user edit continues a clean mirror.
+    if (composing || editor.value !== (shadowText || SENTINEL)) {
+      composing = false;
+      keepDraft();
+    }
   }
   function waitForEdit(restore:boolean, source:"edit"|"paste"|"clipboard"="edit") {
     nextEditID = nextEditID % 2147483647 + 1;
@@ -2872,6 +2929,10 @@ export function bindSurface() {
         return;
       }
       keepDraft();
+      return;
+    }
+    if (typingPaused || document.hidden) {
+      if (editor.value !== (shadowText || SENTINEL)) keepDraft();
       return;
     }
     if (composing) return;
@@ -2936,7 +2997,8 @@ export function bindSurface() {
   editor.addEventListener("blur", () => {
     clearTimeout(blurTimer);
     blurTimer = setTimeout(() => {
-      if (keyboardOpen() && document.activeElement !== editor && !pointers.size) {
+      if (keyboardOpen() && !document.hidden && !typingPaused && !hasEditorContent() &&
+          document.activeElement !== editor && !pointers.size) {
         traceKeyboard("blur_closed");toggleTyping(false);
       }
     }, 160);
@@ -2958,7 +3020,7 @@ export function bindSurface() {
     return false;
   }
   function flushText(inlinePaste=false) {
-    if (draftOnly || pendingEdit) return;
+    if (draftOnly || pendingEdit || typingPaused || document.hidden) return;
     const raw = editor.value;
     const value = raw.includes(SENTINEL_CHAR) ? raw.split(SENTINEL_CHAR).join("") : raw;
     if (value === shadowText) return;
@@ -3065,7 +3127,7 @@ export function bindSurface() {
     }
   }
   function editSelection(backward:boolean) {
-    if (composing || draftOnly) return;
+    if (composing || draftOnly || typingPaused || document.hidden) return;
     if (pendingEdit) {
       pendingEdit.enter = false;
       if (!editor.value || editor.value === SENTINEL) return;
@@ -3091,7 +3153,7 @@ export function bindSurface() {
     editSelection(true);
   }
   function special(key:string) {
-    if (draftOnly) return;
+    if (draftOnly || typingPaused || document.hidden) return;
     if (pendingEdit) {
       if (key === "Enter") pendingEdit.enter = true;
       else feedback("Düzenleme sürüyor. Tuşu tekrar dene.");
@@ -3124,7 +3186,7 @@ export function bindSurface() {
   }
   function syncCaret() {
     if (
-      composing || pendingEdit || draftOnly ||
+      composing || pendingEdit || draftOnly || typingPaused || document.hidden ||
       !shadow.length ||
       editor.selectionStart !== editor.selectionEnd ||
       editor.value !== shadowText ||
@@ -3277,7 +3339,7 @@ export function bindSurface() {
     const start = editor.selectionStart, end = editor.selectionEnd;
     const original = editor.value;
     return (text:string) => {
-      if (revision !== fieldRevision || composing || draftOnly ||
+      if (revision !== fieldRevision || composing || draftOnly || typingPaused || document.hidden ||
           editor.value !== original || editor.selectionStart !== start || editor.selectionEnd !== end)
         return null;
       const empty = original === SENTINEL;

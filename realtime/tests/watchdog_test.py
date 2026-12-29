@@ -24,7 +24,7 @@ class WatchdogTest(unittest.TestCase):
         self.calls.touch()
         mocks = {
             "date": '#!/bin/sh\ncase "$1" in +%s) echo "$NOW";; *) echo timestamp;; esac\n',
-            "curl": '#!/bin/sh\nfor url do :; done\ncase "$url" in http://127.0.0.1:*) echo "$LOCAL" | tr -d "\\n";; *) echo "$PUBLIC" | tr -d "\\n";; esac\n',
+            "curl": '#!/bin/sh\nfor url do :; done\ncase "$url" in http://127.0.0.1:*) case " $* " in *" --connect-timeout "*) LOCAL="$RECHECK";; esac; echo "$LOCAL" | tr -d "\\n";; *) echo "$PUBLIC" | tr -d "\\n";; esac\n',
             "launchctl": '#!/bin/sh\nif [ "$1" = print ]; then\n  [ "$RUNNING" = yes ] && printf "\\tstate = running\\n"\nelse\n  echo "$*" >> "$CALLS"\nfi\n',
         }
         for name, body in mocks.items():
@@ -35,11 +35,11 @@ class WatchdogTest(unittest.TestCase):
                     "CALLS": str(self.calls)}
         self.now = 1_800_000_000
 
-    def tick(self, local="403", public="200", running="yes", jump=15):
+    def tick(self, local="403", public="200", running="yes", jump=15, recheck=None):
         self.now += jump
         subprocess.run(["/bin/sh", str(SCRIPT)], check=True,
                        env={**self.env, "NOW": str(self.now), "LOCAL": local,
-                            "PUBLIC": public, "RUNNING": running}, capture_output=True)
+                            "PUBLIC": public, "RUNNING": running, "RECHECK": recheck or local}, capture_output=True)
         return self.calls.read_text().splitlines()
 
     def test_isolated_failures_reset(self):
@@ -53,6 +53,13 @@ class WatchdogTest(unittest.TestCase):
         # Cooldown protects a live session even during a persistent outage.
         for _ in range(5): self.assertEqual(len(self.tick(public="503")), 1)
         self.assertEqual(len(self.tick(public="503", jump=121)), 2)
+
+    def test_recovered_local_panel_keeps_live_connections(self):
+        for _ in range(2): self.assertEqual(self.tick(local="000"), [])
+        self.assertEqual(self.tick(local="000", recheck="403 connect=0.001 first_byte=0.003"), [])
+        self.assertIn("keeping connections", (self.support / "watchdog.log").read_text())
+        for _ in range(2): self.assertEqual(self.tick(local="000"), [])
+        self.assertIn(".panel", self.tick(local="000")[0])
 
     def test_local_outage_never_restarts_tunnel(self):
         for _ in range(2): self.assertEqual(self.tick(local="000", public="502"), [])

@@ -55,9 +55,13 @@ import AppKit
     }
     let packet = try Data(contentsOf: dir.appendingPathComponent("synthetic.packet"))
     let output = dir.appendingPathComponent("typing.jsonl")
-    try Data().write(to: output)
+    // A Mac application outlives the capture helper across a socket replacement.
+    let carry = FileManager.default.fileExists(atPath: dir.appendingPathComponent("keyboard-resume").path)
+    let previous = carry ? try? Data(contentsOf: output).split(separator: 10).last : nil
+    if previous == nil { try Data().write(to: output) }
     let log = try FileHandle(forWritingTo: output)
     defer { try? log.close() }
+    try log.seekToEnd()
     let timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "fixture.frames"))
     timer.schedule(deadline: .now(), repeating: .milliseconds(100))
     let start = ProcessInfo.processInfo.systemUptime
@@ -70,6 +74,11 @@ import AppKit
     timer.resume()
     defer { timer.cancel() }
     let field = NSTextView(frame: NSRect(x: 0, y: 0, width: 620, height: 160))
+    if let previous, let row = try JSONSerialization.jsonObject(with: previous) as? [String: Any],
+      let text = row["value"] as? String {
+      field.string = text
+      field.setSelectedRange(NSRange(location: text.utf16.count, length: 0))
+    }
     field.isAutomaticTextReplacementEnabled = false
     field.isAutomaticSpellingCorrectionEnabled = false
     let board = NSPasteboard.withUniqueName()

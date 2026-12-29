@@ -19,7 +19,7 @@ const password=require("node:fs").readFileSync(0,"utf8").trim();
           super(url,...args);
           if (url.endsWith("/control")) {
             window.controlSocket=this;
-            this.addEventListener("close",()=>{if (window.oldControl===this) window.lostAt=performance.now();});
+            this.addEventListener("close",()=>{if (window.oldControl===this) window.lostAt??=performance.now();},{capture:true});
           }
         }
       };
@@ -47,6 +47,10 @@ const password=require("node:fs").readFileSync(0,"utf8").trim();
     await page.waitForFunction(()=>window.samples>=2,{}, {timeout:8000});
     if (process.env.RS_TEST_ONLY==="warm_resume.cjs") assert.equal(videoSockets,0);
     const before=controls;
+    await page.locator("#keyboard").evaluate(el=>el.click());
+    await page.keyboard.insertText("İstanbul");
+    const editor=page.locator("#text");
+    assert.equal(await editor.inputValue(),"İstanbul");
     for(let i=0;i<2;i++){
       await page.evaluate(()=>{
         Object.defineProperty(player,"readyState",{value:0,configurable:true});
@@ -57,18 +61,40 @@ const password=require("node:fs").readFileSync(0,"utf8").trim();
       assert.ok(await page.evaluate(()=>!resumeFrame.hidden && resumeFrame.width>0 &&
         frameWait.classList.contains("refreshing") && !frameWait.hidden));
       const start=Date.now();
-      await page.evaluate(()=>setHidden(false));
+      await page.evaluate(simulateIceDelay=>{
+        if(simulateIceDelay) {
+          const proto=RTCPeerConnection.prototype;
+          const state=Object.getOwnPropertyDescriptor(proto,"connectionState");
+          Object.defineProperty(proto,"connectionState",{...state,get:()=>"disconnected"});
+          window.restoreIce=()=>Object.defineProperty(proto,"connectionState",state);
+        }
+        setHidden(false);
+      },i===1);
       await live(page);
       assert.ok(await page.evaluate(()=>resumeFrame.hidden));
       assert.equal(controls,before);
+      assert.equal(await editor.inputValue(),"İstanbul");
+      if(i===1){
+        await editor.focus();
+        await page.keyboard.insertText("!");
+        assert.equal(await page.locator("#draftWarning").isVisible(),false);
+        assert.equal(await editor.inputValue(),"İstanbul!");
+        await page.evaluate(()=>window.restoreIce());
+      }
       console.log(process.env.ENGINE,"warm frame in",Date.now()-start,"ms, no new control socket");
     }
+    await page.locator("#hideKeyboard").evaluate(el=>el.click());
     await page.locator("#zoom").click();
     const zoomWidth=await page.evaluate(()=>document.querySelector("#screen").getBoundingClientRect().width);
     assert.ok(zoomWidth>600);
     // A visible control failure must preserve the preview, then present
     // live video over exactly one new authenticated connection.
     const restart=process.env.RS_RESTART_MARKER;
+    if(restart){
+      await page.locator("#keyboard").evaluate(el=>el.click());
+      await page.keyboard.insertText("devam");
+      assert.equal(await editor.inputValue(),"devam");
+    }
     await page.evaluate(reboot=>{
       const original=window.fetch;
       window.fetch=function(path,...args){
@@ -79,7 +105,12 @@ const password=require("node:fs").readFileSync(0,"utf8").trim();
         return original.call(this,path,...args);
       };
       window.oldControl=controlSocket;
-      if (!reboot) oldControl.close();
+      if (!reboot) {
+        // A failing send can trigger recovery before WebKit posts "close".
+        // Measure from the simulated loss, including that dispatch delay.
+        window.lostAt=performance.now();
+        oldControl.close();
+      }
     },Boolean(restart));
     if (restart) {
       require("node:fs").writeFileSync(restart,"ready",{flag:"wx"});
@@ -97,6 +128,14 @@ const password=require("node:fs").readFileSync(0,"utf8").trim();
     assert.ok(Number.isFinite(result.check) && result.check>=0 && result.check<=result.live);
     assert.equal(result.width,zoomWidth);
     assert.equal(controls,before+1);
+    if(restart){
+      assert.equal(await editor.inputValue(),"devam");
+      await editor.focus();
+      await page.keyboard.insertText("!");
+      assert.equal(await editor.inputValue(),"devam!");
+      assert.equal(await page.locator("#draftWarning").isVisible(),false);
+      await page.locator("#hideKeyboard").evaluate(el=>el.click());
+    }
     // A lost control socket must not clear the only visible frame.
     await page.evaluate(()=>{setHidden(true);window.dispatchEvent(new Event("offline"));});
     await page.waitForTimeout(350);
