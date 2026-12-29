@@ -330,7 +330,8 @@ function Surface({ connected, metrics, toggle, desktop }: {connected:boolean|nul
       </div>
       <div id="typing" hidden>
         <div id="draftWarning" role="alert" hidden>
-          <span>Gönderim durdu. Taslağı kopyalayıp Mac’teki alanı yeniden seç.</span>
+          <span id="draftReason">Taslak korundu. Mac’teki alanı kontrol et.</span>
+          <button id="finishDelete" type="button" hidden>Seçimi sil</button>
           <button id="copyDraft" type="button">Kopyala</button>
         </div>
         <div className="editorRow">

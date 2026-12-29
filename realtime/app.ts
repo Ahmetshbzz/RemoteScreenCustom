@@ -1116,7 +1116,7 @@ export function bindSurface() {
         return;
       }
       if (m.editAck !== undefined) {
-        if (pendingEdit?.source === "edit") finishEdit(m.editAck, m.accepted === true);
+        if (pendingEdit?.source === "edit") finishEdit(m.editAck, m.accepted === true, m.canFinishDelete);
         return;
       }
       if (m.textChanged === true) {
@@ -2836,6 +2836,32 @@ export function bindSurface() {
   // subsequent changes in the actual textarea, then diff its latest value once.
   let editAckSupported = false, pasteAckSupported = false, nextEditID = 0, fieldRevision = 0, draftOnly = false;
   let typingPaused = false;
+  let selectionRecovery: {id:number; before:string; at:number; timer:Timer} | null = null;
+  function clearSelectionRecovery() {
+    if (selectionRecovery) clearTimeout(selectionRecovery.timer);
+    selectionRecovery = null;
+    $("finishDelete").hidden = true;
+    $("draftReason").textContent = "Taslak korundu. Kopyalayıp Mac’teki alanı yeniden seç.";
+  }
+  $("finishDelete").onclick = () => {
+    const prior = selectionRecovery;
+    if (!prior || !draftOnly || composing || pendingEdit || typingPaused || document.hidden ||
+        editor.value !== prior.before || !keyboardOpen() || privateMode) return;
+    clearSelectionRecovery();
+    // This command can only finish the original, still-selected range.
+    // The helper discards its one-use reference on any intervening input.
+    const id = waitForEdit(true, "edit", prior);
+    if (!send({kind:"finishDelete",editID:id,previousID:prior.id})) {
+      cancelEdit();
+      return;
+    }
+    draftOnly = false;
+    $("draftWarning").hidden = true;
+    editor.value = shadowText || SENTINEL;
+    const offset = shadowText ? shadow.slice(0,cursor).join("").length : SENTINEL.length;
+    editor.setSelectionRange(offset,offset);
+    refocus();
+  };
   let pendingEdit: {
     id: number; before: string; at: number; restore: boolean; timer: Timer; enter: boolean;
     source: "edit"|"paste"|"clipboard"; queuedPaste: boolean;
@@ -2853,6 +2879,7 @@ export function bindSurface() {
     pendingEdit = null;
   }
   function resetTextBuffer() {
+    clearSelectionRecovery();
     fieldRevision++;
     typingPaused = false;
     cancelEdit();
@@ -2864,6 +2891,7 @@ export function bindSurface() {
     return !!(composing || pendingEdit || shadowText || draftOnly || (editor.value && editor.value !== SENTINEL));
   }
   function pauseTyping(replacing=false) {
+    if (selectionRecovery) clearSelectionRecovery();
     clearTimeout(blurTimer);
     clearTimeout(autoDismissTimer);
     if (autoKeyboard.state === "pending" || (keyboardOpen() && privateMode)) {
@@ -2892,11 +2920,11 @@ export function bindSurface() {
       keepDraft();
     }
   }
-  function waitForEdit(restore:boolean, source:"edit"|"paste"|"clipboard"="edit") {
+  function waitForEdit(restore:boolean, source:"edit"|"paste"|"clipboard"="edit", prior?:{before:string; at:number}) {
     nextEditID = nextEditID % 2147483647 + 1;
     const id = nextEditID;
     pendingEdit = {
-      id, before:shadowText, at:cursor, restore, enter:false, source, queuedPaste:false,
+      id, before:prior?.before ?? shadowText, at:prior?.at ?? cursor, restore, enter:false, source, queuedPaste:false,
       timer:setTimeout(() => finishEdit(id, false), source === "clipboard" ? 12500 : 3500),
     };
     return id;
@@ -2911,7 +2939,7 @@ export function bindSurface() {
     $("draftWarning").hidden = false;
     return false;
   }
-  function finishEdit(id:number, accepted:boolean) {
+  function finishEdit(id:number, accepted:boolean, canFinishDelete=false) {
     const edit = pendingEdit;
     if (!edit || edit.id !== id) return;
     clearTimeout(edit.timer);
@@ -2923,6 +2951,12 @@ export function bindSurface() {
         editor.value = edit.before || SENTINEL;
         const offset = edit.before ? letters(edit.before).slice(0,edit.at).join("").length : SENTINEL.length;
         editor.setSelectionRange(offset, offset);
+        if (canFinishDelete && edit.source === "edit" && edit.before && !privateMode &&
+            keyboardOpen() && !typingPaused && !document.hidden) {
+          selectionRecovery = {id, before:edit.before, at:edit.at, timer:setTimeout(clearSelectionRecovery,14000)};
+          $("draftReason").textContent = "Mac’te metin seçili kaldıysa silmeyi tamamla.";
+          $("finishDelete").hidden = false;
+        }
       }
       if (!edit.before && editor.value === SENTINEL) {
         clearEditor();
@@ -3230,6 +3264,7 @@ export function bindSurface() {
     }
   });
   editor.addEventListener("input", (e) => {
+    if (selectionRecovery) clearSelectionRecovery();
     if (autoKeyboard.state==="pending") confirmAutoKeyboard(true);
     if (composing || e.isComposing || draftOnly) return;
     if (pendingEdit) {

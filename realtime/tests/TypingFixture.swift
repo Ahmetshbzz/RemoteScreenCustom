@@ -92,14 +92,24 @@ import AppKit
     let input = Input(permissions: { true }, selectRange: { expected, offset in
       // Simulate an app whose text has changed outside the editor.
       if expected == "mismatch" { return .changed }
-      let caret = field.selectedRange()
-      guard let range = rangeBeforeCaret(CFRange(location: caret.location, length: caret.length),
-          length: expected.utf16.count, endOffset: offset) else { return .changed }
-      let span = NSRange(location: range.location, length: range.length)
-      guard NSMaxRange(span) <= field.string.utf16.count,
-            (field.string as NSString).substring(with: span) == expected else { return .changed }
-      field.setSelectedRange(span)
-      return .selected(123)
+      let prior = field.selectedRange()
+      // Highlight immediately, publish the new range after stale AX reads.
+      var staleReads = 0
+      return await selectMatchingRange(pid: 123, length: expected.utf16.count, endOffset: offset,
+        current: { true }, selection: {
+          let range = staleReads > 0 ? prior : field.selectedRange()
+          if staleReads > 0 { staleReads -= 1 }
+          return CFRange(location: range.location, length: range.length)
+        }, match: { range in
+          let span = NSRange(location: range.location, length: range.length)
+          return NSMaxRange(span) <= field.string.utf16.count &&
+            (field.string as NSString).substring(with: span) == expected ? .match : .mismatch
+        }, select: { range in
+          field.setSelectedRange(NSRange(location: range.location, length: range.length))
+          if expected == "jdjd jdjdj" { staleReads = 4 }
+          if expected == "geç seçim" { staleReads = 7 }
+          return true
+        })
     }, pasteDestination: {
       let start = field.selectedRange()
       return TestDestination(field: field, before: hasRange ?
@@ -119,7 +129,7 @@ import AppKit
       let received = Date().timeIntervalSince1970 * 1000
       guard let message = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
             message["action"] as? String == "input", let kind = message["kind"] as? String,
-            ["text", "edit", "key", "boardPaste"].contains(kind) else { return }
+            ["text", "edit", "key", "boardPaste", "finishDelete"].contains(kind) else { return }
       firstEvent = nil
       ignoreTyping = message["text"] as? String == "ignored-typing"
       hasRange = message["text"] as? String != "no-range"

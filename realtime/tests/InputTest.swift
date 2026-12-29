@@ -76,6 +76,68 @@ import AppKit
     posted.removeAll()
     selection = .unavailable
     check(await bulk.receive(edit) == .accepted && posted.count == 2 * text.count)
+    posted.removeAll()
+    // A delayed editor can report the old caret, then a collapsed range at
+    // the other end, then the expected selection. Select exactly once.
+    let origin = CFRange(location: 10, length: 0)
+    let span = CFRange(location: 0, length: 10)
+    var writes = 0, reads = 0
+    let late = await selectMatchingRange(pid: 123, length: 10, endOffset: 0,
+      current: { true }, selection: {
+        guard writes > 0 else { return origin }
+        reads += 1
+        if reads == 1 { return origin }
+        if reads == 2 { return CFRange(location: 0, length: 0) }
+        return span
+      }, match: { _ in .match }, select: { _ in writes += 1; return true })
+    guard case .selected(123) = late else { fatalError("late selection lost") }
+    precondition(writes == 1)
+    let existing = await selectMatchingRange(pid: 123, length: 10, endOffset: 0,
+      current: { true }, selection: { span }, match: { _ in .match },
+      select: { _ in fatalError("must not re-select") })
+    guard case .selected(123) = existing else { fatalError("matching selection rejected") }
+    var focused = true
+    let moved = await selectMatchingRange(pid: 123, length: 10, endOffset: 0,
+      current: { focused }, selection: { origin }, match: { _ in .match },
+      select: { _ in focused = false; return true })
+    guard case .changed = moved else { fatalError("wrong field accepted") }
+    var unchanged = true
+    var reported = origin
+    let unresolved = await selectMatchingRange(pid: 123, length: 10, endOffset: 0,
+      current: { focused }, selection: { reported }, match: { _ in unchanged ? .match : .mismatch },
+      select: { _ in true })
+    guard case .changed = unresolved else { fatalError("unfocused range accepted") }
+    focused = true
+    let waiting = await selectMatchingRange(pid: 123, length: 10, endOffset: 0,
+      current: { focused }, selection: { reported }, match: { _ in unchanged ? .match : .mismatch },
+      select: { _ in true })
+    guard case .pending(_, let matches) = waiting else { fatalError("expected pending range") }
+    precondition(!matches())
+    reported = span
+    precondition(matches())
+    unchanged = false
+    precondition(!matches())
+    unchanged = true
+    focused = false
+    precondition(!matches())
+    // A failed explicit completion is consumed even if focus later returns.
+    selection = waiting
+    let finish = #"{"action":"input","kind":"finishDelete","editID":124,"previousID":123}"#
+    check(await bulk.receive(tagged) { replies.append($0) } == .textChanged)
+    precondition(replies.last?["canFinishDelete"] as? Bool == true)
+    check(await bulk.receive(finish) { replies.append($0) } == .textChanged)
+    focused = true
+    check(await bulk.receive(finish) { replies.append($0) } == .textChanged)
+    precondition(posted.isEmpty)
+    check(await bulk.receive(tagged) { replies.append($0) } == .textChanged)
+    bulk.release()
+    check(await bulk.receive(finish) { replies.append($0) } == .textChanged)
+    precondition(posted.isEmpty)
+    check(await bulk.receive(tagged) { replies.append($0) } == .textChanged)
+    check(await bulk.receive(finish) { replies.append($0) } == .accepted)
+    check(await bulk.receive(finish) { replies.append($0) } == .textChanged)
+    precondition(posted.count == 2)
+    print("PASS late AX selection, unchanged exact span, focus loss, release and single-use completion")
     print("PASS bulk delete selects exact Unicode range and posts one Backspace; mismatch blocks deletion")
     print("PASS input parser: rejected malformed events; retained input state; permission loss distinct")
   }

@@ -30,6 +30,10 @@ test("trickled candidates must have a bounded ICE candidate line",()=>{
 
 test("only complete, bounded edit acknowledgments enter the keyboard buffer",()=>{
   const ok = {editAck:17,accepted:false};
+  const pending = {...ok,canFinishDelete:true};
+  assert.deepEqual(decodeControlMessage(JSON.stringify(pending)),pending);
+  assert.deepEqual(decodeControlMessage(JSON.stringify({...pending,accepted:true})),{editAck:17,accepted:true});
+  assert.deepEqual(decodeControlMessage(JSON.stringify({...ok,canFinishDelete:1})),ok);
   assert.deepEqual(decodeControlMessage(JSON.stringify(ok)),ok);
   for(const editAck of [0,1.1,-3,2147483648,"2",null]){
     assert.deepEqual(decodeControlMessage(JSON.stringify({editAck,accepted:true})),{});

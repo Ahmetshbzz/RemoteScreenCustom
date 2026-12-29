@@ -64,14 +64,15 @@ async function test(page) {
     await page.keyboard.press("Backspace");
     await page.waitForFunction(() => window.replies.length, null, {timeout:3000});
   }
-  async function reply(ok) {
+  async function reply(ok,canFinish=false) {
     const response = await page.evaluate(() => {
       const next = window.replies.shift();
       next.send();
       return next.data;
     });
     assert.equal(response.accepted,ok);
-    assert.deepEqual(Object.keys(response).sort(),["accepted","editAck"]);
+    assert.deepEqual(Object.keys(response).sort(),canFinish?["accepted","canFinishDelete","editAck"]:["accepted","editAck"]);
+    if(canFinish) assert.equal(response.canFinishDelete,true);
   }
   await button("keyboard");
   const link = "https://example.invalid/İstanbul";
@@ -120,10 +121,32 @@ async function test(page) {
   await reply(true);
   await applied("");
 
+  await send("jdjd jdjdj");
+  await applied("jdjd jdjdj");
+  await clear();
+  await reply(true);
+  await applied("");
+  assert.equal(await value(),"");
+  assert.equal(await page.locator("#draftWarning").isVisible(),false);
+  await send("geç seçim");
+  await applied("geç seçim");
+  await clear();
+  await reply(false,true);
+  await applied("geç seçim");
+  assert.equal(await value(),"geç seçim");
+  await page.locator("#finishDelete").tap();
+  await page.waitForFunction(()=>window.replies.length,null,{timeout:3000});
+  await reply(true);
+  await applied("");
+  assert.equal(await value(),"");
+  assert.equal(await page.locator("#draftWarning").isVisible(),false);
+  assert.equal(await page.locator("#finishDelete").isVisible(),false);
+
   await send("mismatch");
   await clear();
   await reply(false);
   assert.equal(await value(),"mismatch");
+  assert.equal(await page.locator("#finishDelete").isVisible(),false);
   assert.equal(await page.locator("#draftWarning").isVisible(),true);
   await applied("mismatch");
   await button("hideKeyboard");

@@ -22,7 +22,8 @@ final class Input {
   private let pasteboard: @MainActor () -> NSPasteboard
   private var checkingPaste = false
   private let permissions: () -> Bool
-  private let selectRange: @MainActor (String, Int) -> TextSelectionResult
+  private let selectRange: @MainActor (String, Int) async -> TextSelectionResult
+  private var unfinished: (id: Int, pid: pid_t, expires: Double, check: CheckSelection)?
   private let releaseModifiers: () -> Void
   private let postEditEvent: (CGEvent, pid_t?) -> Void
   private let readField: (Int, CGPoint) -> Void
@@ -35,7 +36,7 @@ final class Input {
        probeStart: @escaping (Int, Double, Double) -> Void = { _, _, _ in },
        probePosted: @escaping (Int, Double) -> Void = { _, _ in },
        beforeInput: @escaping (Double, Interaction) -> Void = { _, _ in },
-       selectRange: @escaping @MainActor (String, Int) -> TextSelectionResult = { selectTextBeforeCaret($0, endOffset: $1) },
+       selectRange: @escaping @MainActor (String, Int) async -> TextSelectionResult = { await selectTextBeforeCaret($0, endOffset: $1) },
        pasteDestination: @escaping @MainActor () -> (any PasteDestination)? = { focusedPasteDestination() },
        pasteboard: @escaping @MainActor () -> NSPasteboard = { .general },
        releaseModifiers: @escaping () -> Void = releaseStuckModifiers,
@@ -58,6 +59,27 @@ final class Input {
     let receivedAt = now()
     guard permissions() else { return .permissionLost }
     guard let req = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any] else { return .rejected }
+    if req["kind"] as? String == "finishDelete" {
+      let pending = unfinished
+      unfinished = nil
+      guard req.count == 4, req["action"] as? String == "input",
+        let id = req["editID"] as? Int, let prior = req["previousID"] as? Int,
+        (1...2_147_483_647).contains(id), (1...2_147_483_647).contains(prior), prior != id,
+        [req["editID"],req["previousID"]].allSatisfy({ ($0 as? NSNumber).map { CFGetTypeID($0) != CFBooleanGetTypeID() } == true })
+      else { return .rejected }
+      guard let pending, pending.id == prior, now() < pending.expires, pending.check(),
+        let down = controlKeyEvent(51, down: true), let up = controlKeyEvent(51, down: false) else {
+        reply(["editAck": id, "accepted": false])
+        return .textChanged
+      }
+      beforeInput(now(), .keyboard)
+      postEditEvent(down, pending.pid)
+      postEditEvent(up, pending.pid)
+      releaseModifiers()
+      reply(["editAck": id, "accepted": true])
+      return .accepted
+    }
+    if req["kind"] as? String != "fieldProbe" { unfinished = nil }
     if req["kind"] as? String == "boardPaste" || req["boardID"] != nil {
       guard req.count == 4, req["action"] as? String == "input", req["kind"] as? String == "boardPaste",
         let number = req["boardID"] as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
@@ -96,10 +118,12 @@ final class Input {
         let number = raw as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
         let editID, (1...2_147_483_647).contains(editID) else { return .rejected }
     }
-    let result = handle(req, receivedAt: receivedAt)
+    let result = await handle(req, receivedAt: receivedAt)
     // This acknowledges dispatch, never the target application's final content.
     if let editID {
-      reply(["editAck": editID, "accepted": result["ok"] as? Bool == true])
+      var ack: [String: Any] = ["editAck": editID, "accepted": result["ok"] as? Bool == true]
+      if unfinished?.id == editID { ack["canFinishDelete"] = true }
+      reply(ack)
     }
     if result["textChanged"] as? Bool == true {
       if editID == nil { reply(["textChanged": true]) }
@@ -146,6 +170,7 @@ final class Input {
   var dragging: CGPoint?
   private var dragClicks: Int64 = 1
   func release() {
+    unfinished = nil
     releaseModifiers()
     guard let p = dragging else { return }
     dragging = nil
@@ -164,7 +189,7 @@ final class Input {
     if type != .mouseMoved { event.setIntegerValueField(.mouseEventClickState, value: clicks) }
     event.post(tap: .cghidEventTap)
   }
-  private func handle(_ req: [String: Any], receivedAt: Double) -> [String: Any] {
+  private func handle(_ req: [String: Any], receivedAt: Double) async -> [String: Any] {
     let action = req["action"] as? String
     guard action == "input" else { return ["ok": false, "error": "unknown action"] }
     let kind = req["kind"] as? String ?? ""
@@ -210,8 +235,17 @@ final class Input {
         press(51, erase)
       }
       if let expected = req["expected"] as? String {
-        switch selectRange(expected, endOffset) {
+        switch await selectRange(expected, endOffset) {
         case .selected(let pid): target = pid; press(51, 1)
+        case .pending(let pid, let check):
+          if text.isEmpty, let id = req["editID"] as? Int {
+            unfinished = (id, pid, now() + 15, check)
+            Task { @MainActor [weak self] in
+              try? await Task.sleep(for: .seconds(15))
+              if self?.unfinished?.id == id { self?.unfinished = nil }
+            }
+          }
+          return ["ok": false, "textChanged": true]
         case .unavailable: keyEdit()
         case .changed: return ["ok": false, "textChanged": true]
         }

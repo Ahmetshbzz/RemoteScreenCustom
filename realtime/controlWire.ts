@@ -10,7 +10,7 @@ export interface ControlMessage {
   panelAssets?:[string,string];
   boardPasteSupported?:boolean; boardAck?:number; revision?:number; verified?:boolean;
   pasteAckSupported?:boolean; pasteAck?:number; receipt?:"verified"|"unavailable"|"mismatch";
-  editAckSupported?:boolean; editAck?:number; accepted?:boolean;
+  editAckSupported?:boolean; editAck?:number; accepted?:boolean; canFinishDelete?:boolean;
   error?:string; permissionPending?:boolean; inputRejected?:boolean; textChanged?:boolean; dictation?:boolean; known?:boolean; initial?:boolean;
   clipboard?:number; available?:boolean; fields?:FieldRect[]; fieldProbe?:number; fieldTap?:number; fieldType?:number; fieldRect?:FieldRect;
   idleFps?:number; ice?:RTCIceServer[]; rtcOnly?:boolean; idleFpsSupported?:boolean; focusSupported?:boolean; fieldProbeSupported?:boolean; inputFenceSupported?:boolean; inputBarrierAck?:number;
@@ -75,6 +75,7 @@ export function decodeControlMessage(data:unknown):ControlMessage|null {
   if(probeId(value.editAck)&&typeof value.accepted==="boolean"){
     result.editAck=value.editAck;
     result.accepted=value.accepted;
+    if (!value.accepted && value.canFinishDelete===true) result.canFinishDelete=true;
   }
   if(probeId(value.inputBarrierAck))result.inputBarrierAck=value.inputBarrierAck;
   const native=nativeLatency(value.latencyTrace);if(native)result.latencyTrace=native;

@@ -646,6 +646,11 @@ fn valid_input(v: &Value) -> bool {
             && v["text"].as_str().is_some_and(|text| (1..=16384).contains(&text.len())
                 && text.bytes().all(|b| b >= 32 || matches!(b, b'\t' | b'\n' | b'\r')));
     }
+    if v["kind"] == "finishDelete" || v.get("previousID").is_some() {
+        return v["kind"] == "finishDelete" && v.as_object().is_some_and(|fields| fields.len() == 3)
+            && bounded("editID", 1, 2_147_483_647) && bounded("previousID", 1, 2_147_483_647)
+            && v["editID"] != v["previousID"];
+    }
     if v.get("latencyProbe").is_some() && (v["kind"]!="tap" || !bounded("latencyProbe",1,2_147_483_647)){return false;}
     if v.get("pasteID").is_some()
         && (v["kind"] != "text" || !bounded("pasteID", 1, 2_147_483_647)
@@ -892,7 +897,11 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
                         send(&mut ws, json!({"pasteAck":id,"receipt":receipt})).await?;
                     } else if let Some(id) = value["editAck"].as_u64().filter(|n| (1..=2_147_483_647).contains(n))
                         && let Some(accepted) = value["accepted"].as_bool() {
-                        send(&mut ws, json!({"editAck":id,"accepted":accepted})).await?;
+                        let mut ack = json!({"editAck":id,"accepted":accepted});
+                        if !accepted && value["canFinishDelete"] == true {
+                            ack["canFinishDelete"] = json!(true);
+                        }
+                        send(&mut ws, ack).await?;
                     } else if value["textChanged"] == true {
                         send(&mut ws, json!({"textChanged":true})).await?;
                     } else if value["inputRejected"] == true {
@@ -1441,6 +1450,19 @@ mod tests {
         assert!(valid_input(&json!({"kind":"edit","move":0,"erase":3,"text":"","expected":"İ😀x"})));
         assert!(!valid_input(&json!({"kind":"edit","move":1,"erase":3,"text":"","expected":"İ😀x"})));
         assert!(!valid_input(&json!({"kind":"edit","move":0,"erase":3,"text":"","expected":"😀".repeat(257)})));
+    }
+    #[test]
+    fn finish_delete_only_accepts_two_distinct_ids() {
+        let valid = json!({"kind":"finishDelete","editID":13,"previousID":12});
+        assert!(valid_input(&valid));
+        for bad in [json!(13),json!(true),json!(0),json!(null),json!("12")] {
+            let mut command = valid.clone();
+            command["previousID"] = bad;
+            assert!(!valid_input(&command));
+        }
+        let mut command = valid;
+        command["text"] = json!("x");
+        assert!(!valid_input(&command));
     }
     #[test]
     fn silent_control_handoff_is_revocable_until_claimed_by_its_session() {
