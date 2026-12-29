@@ -329,10 +329,13 @@ async fn guard(State(app): State<App>, req: Request<Body>, next: Next) -> Respon
     }
     r
 }
-fn credentials() -> anyhow::Result<([u8; 32], [u8; 32])> {
+fn credentials(external: bool) -> anyhow::Result<([u8; 32], [u8; 32])> {
     use std::io::{Read, Write};
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     let path = std::env::var_os("RS_AUTH_FILE");
+    if let Some(ref file) = path {
+        anyhow::ensure!(!std::path::Path::new(file).is_symlink(), "Unexpected verifier symlink");
+    }
     if let Some(ref file) = path
         && std::path::Path::new(file).try_exists()?
     {
@@ -349,7 +352,13 @@ fn credentials() -> anyhow::Result<([u8; 32], [u8; 32])> {
         reader.read_exact(&mut digest)?;
         return Ok((salt, digest));
     }
-    let password = std::env::var("RS_PANEL_PASSWORD").unwrap_or_else(|_| "808080".into());
+    // Only the standalone, loopback-only demo may use its sample password.
+    // An interrupted install must never create a default login on a live tunnel.
+    let password = match std::env::var("RS_PANEL_PASSWORD") {
+        Ok(value) => value,
+        Err(std::env::VarError::NotPresent) if !external && path.is_none() => "808080".into(),
+        Err(_) => anyhow::bail!("Missing panel credentials. Run setup or supply RS_PANEL_PASSWORD."),
+    };
     anyhow::ensure!(
         !password.is_empty() && password.len() <= 256,
         "Invalid length"
@@ -396,7 +405,7 @@ async fn main() -> anyhow::Result<()> {
     } else {
         vec![]
     };
-    let (salt, digest) = credentials()?;
+    let (salt, digest) = credentials(external.is_some())?;
     let device_file = std::env::var_os("RS_AUTH_FILE").map(|mut name| {
         name.push(".device.secret");
         std::path::PathBuf::from(name)

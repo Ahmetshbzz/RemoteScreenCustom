@@ -33,6 +33,26 @@ origin = settings["RS_ORIGIN"]
 host = origin.split("://")[1]
 password = (base / "panel-password").read_text().strip()
 assert len(password) >= 20
+# Missing installer state must not publish a sample password or silently
+# create a verifier. Use only a disposable loopback port and temporary home.
+with socket.socket() as sock:
+    sock.bind(("127.0.0.1",0))
+    port = sock.getsockname()[1]
+missing = base / "missing.secret"
+for external, auth_path in [(True, True), (True, False), (False, True)]:
+    invalid = dict(settings, RS_PORT=str(port))
+    invalid.pop("RS_PANEL_PASSWORD", None)
+    if not external:
+        invalid.pop("RS_ORIGIN", None)
+    if auth_path:
+        invalid["RS_AUTH_FILE"] = str(missing)
+    else:
+        invalid.pop("RS_AUTH_FILE", None)
+    attempt = subprocess.run([base / "bin/remote-screen"], cwd=base, env=invalid,
+                             capture_output=True, timeout=4)
+    assert attempt.returncode and b"Missing panel credentials" in attempt.stderr
+    assert not missing.exists()
+print("PASS missing credentials stop the public or persistent panel")
 for attempt in range(2):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))

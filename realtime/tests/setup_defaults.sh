@@ -48,7 +48,34 @@ optional_install early-exit exit 12
 test ! -e "$tmp/wrong"
 test "${#warnings[@]}" = 2
 
+write_auth preflight
+test ! -e "$SUPPORT/panel-password" && test ! -e "$SUPPORT/auth.secret"
 write_auth
+write_auth verify
+# Simulate interruption between publishing a password and its verifier.
+(
+  SUPPORT="$tmp/partial"
+  mkdir -m 700 "$SUPPORT"
+  cp "$tmp/Library/Application Support/RemoteScreenCustom/panel-password" "$SUPPORT/panel-password"
+  cp "$SUPPORT/panel-password" "$tmp/recorded"
+  write_auth preflight
+  test ! -e "$SUPPORT/auth.secret"
+  if write_auth verify; then exit 1; fi
+  write_auth
+  cmp "$tmp/recorded" "$SUPPORT/panel-password"
+  write_auth verify
+  cp "$SUPPORT/auth.secret" "$tmp/recovered"
+  printf 'different\n' > "$SUPPORT/panel-password"
+  if write_auth preflight || write_auth verify || write_auth; then exit 1; fi
+  cmp "$tmp/recovered" "$SUPPORT/auth.secret"
+  rm "$SUPPORT/panel-password"
+  write_auth
+  test ! -e "$SUPPORT/panel-password"
+  cmp "$tmp/recovered" "$SUPPORT/auth.secret"
+  ln -s "$tmp/recorded" "$SUPPORT/panel-password"
+  if write_auth preflight; then exit 1; fi
+  echo 'PASS interrupted setup, mismatch detection and verifier-only upgrade'
+)
 test "$(stat -f %Lp "$SUPPORT/panel-password")" = 600
 test "$(stat -f %Lp "$SUPPORT/auth.secret")" = 600
 test "$(stat -f %z "$SUPPORT/auth.secret")" = 64

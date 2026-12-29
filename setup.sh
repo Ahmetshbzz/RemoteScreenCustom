@@ -460,39 +460,76 @@ deploy_binaries() {
 }
 
 write_auth() {
-  log "Preparing the panel password"
-  PANEL_PASSWORD="$PANEL_PASSWORD" python3 - "$SUPPORT" <<'PY'
+  if [ "$#" -eq 0 ]; then log "Preparing the panel password"; fi
+  PANEL_PASSWORD="$PANEL_PASSWORD" python3 - "$SUPPORT" "${1:-install}" <<'PYAUTH'
 import hashlib, hmac, os, pathlib, secrets, sys, tempfile
-base = pathlib.Path(sys.argv[1])
+base, mode = pathlib.Path(sys.argv[1]), sys.argv[2]
 auth = base / "auth.secret"
+saved = base / "panel-password"
 password = os.environ["PANEL_PASSWORD"].encode()
-if len(password) > 256 or b"\n" in password or b"\r" in password:
-    sys.exit("Invalid RS_PANEL_PASSWORD (maximum 256 bytes, one line).")
-if auth.is_symlink():
-    sys.exit("Refusing to follow auth.secret symlink")
-if auth.exists():
-    old = auth.read_bytes()
-    if not password:
-        if len(old) != 64:
-            sys.exit("Invalid auth.secret. Set RS_PANEL_PASSWORD to replace it.")
-        auth.chmod(0o600)
-        print("Existing panel password preserved.")
-        sys.exit(0)
-    if len(old) == 64 and hmac.compare_digest(old[32:], hashlib.pbkdf2_hmac("sha256", password, old[:32], 300000)):
-        auth.chmod(0o600)
-        sys.exit(0)
-if not password:
-    password = secrets.token_urlsafe(18).encode()
-salt = os.urandom(32)
-digest = hashlib.pbkdf2_hmac("sha256", password, salt, 300000)
+if mode == "verify":
+    password = b""
+
+def valid(value):
+    return 0 < len(value) <= 256 and b"\n" not in value and b"\r" not in value
+
 def save(path, data):
     with tempfile.NamedTemporaryFile(dir=base, delete=False) as tmp:
         tmp.write(data)
     os.replace(tmp.name, path)
-save(base / "panel-password", password + b"\n")
+
+if password and not valid(password):
+    sys.exit("Invalid RS_PANEL_PASSWORD (maximum 256 bytes, one line).")
+for file in (auth, saved):
+    if file.is_symlink() or (file.exists() and not file.is_file()):
+        sys.exit("Invalid credential file: " + file.name)
+    if file.exists() and file.stat().st_uid != os.getuid():
+        sys.exit("Unexpected credential file owner: " + file.name)
+    if file.exists() and file.stat().st_mode & 0o077 and (mode == "verify" or file == saved):
+        sys.exit("Expected private permissions on " + file.name)
+if mode == "verify" and not auth.exists():
+    sys.exit("Missing panel verifier")
+old = auth.read_bytes() if auth.exists() and auth.stat().st_size == 64 else None
+if auth.exists() and old is None and not password:
+    sys.exit("Invalid auth.secret. Restore the verifier or set RS_PANEL_PASSWORD.")
+stored = None
+if saved.exists() and not password:
+    if saved.stat().st_size > 257:
+        sys.exit("Invalid saved panel password")
+    stored = saved.read_bytes()
+    if stored.endswith(b"\n"):
+        stored = stored[:-1]
+    if not valid(stored):
+        sys.exit("Invalid saved panel password")
+    try:
+        stored.decode("utf-8")
+    except UnicodeDecodeError:
+        sys.exit("Invalid saved panel password")
+    # A previous run may have saved the password just before it was stopped.
+    password = stored
+if old is not None:
+    matches = not password or hmac.compare_digest(
+        old[32:], hashlib.pbkdf2_hmac("sha256", password, old[:32], 300000))
+    if not matches and stored is not None:
+        sys.exit("Panel credentials disagree. Preserving both files. Restore the matching password.")
+    if matches:
+        if mode == "install":
+            auth.chmod(0o600)
+            if password and stored is None:
+                save(saved, password + b"\n")
+            print("Existing panel password preserved.")
+        sys.exit(0)
+if mode != "install":
+    sys.exit(0)
+if not password:
+    password = secrets.token_urlsafe(18).encode()
+salt = os.urandom(32)
+digest = hashlib.pbkdf2_hmac("sha256", password, salt, 300000)
+if stored is None:
+    save(saved, password + b"\n")
 save(auth, salt + digest)
 (base / "auth.secret.device.secret").unlink(missing_ok=True)
-PY
+PYAUTH
 }
 
 write_plist() {
@@ -980,6 +1017,7 @@ verify_install() {
   has_ice_server "$AGENTS/local.remotescreencustom.panel.plist" || warnings+=("Missing or invalid WebRTC ICE configuration")
   mode=$(plutil -extract EnvironmentVariables.RS_DISPLAY_MODE raw "$AGENTS/local.remotescreencustom.panel.plist" 2>/dev/null || true)
   [ "$mode" = "$DISPLAY_MODE" ] || warnings+=("LaunchAgent display $mode, expected $DISPLAY_MODE")
+  write_auth verify || warnings+=("Panel credentials")
   health_check || warnings+=("Panel health check")
   finish_setup
 }
@@ -1015,6 +1053,7 @@ main() {
   set_login_password
   ensure_homebrew
   ensure_toolchain
+  write_auth preflight
   prepare_turn
   ensure_signing_identity
   build_and_deploy
