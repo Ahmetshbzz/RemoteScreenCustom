@@ -521,6 +521,13 @@ function App() {
         )}
       </header>
       <div id="transferNotice"/>
+      <div id="updateNotice" role="status" hidden>
+        <span>Panel güncellendi.</span>
+        <button type="button" onClick={()=>location.reload()}>Yenile</button>
+        <button type="button" aria-label="Daha sonra" onClick={e=>{e.currentTarget.parentElement!.hidden=true;}}>
+          <X size={17}/>
+        </button>
+      </div>
       <main>
         {connected === null && (
           <div className="checking" role="status">

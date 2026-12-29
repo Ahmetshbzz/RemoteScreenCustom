@@ -37,3 +37,23 @@ test("only complete, bounded edit acknowledgments enter the keyboard buffer",()=
   assert.deepEqual(decodeControlMessage('{"editAck":2,"accepted":1}'),{});
   assert.deepEqual(decodeControlMessage('{"editAckSupported":true}'),{editAckSupported:true});
 });
+
+test("paste receipts are bounded, recognized, and never expose native field text",()=>{
+  for(const receipt of ["verified","unavailable","mismatch"]){
+    assert.deepEqual(decodeControlMessage(JSON.stringify({pasteAck:37,receipt,text:"private"})),{pasteAck:37,receipt});
+  }
+  for(const pasteAck of [0,1.1,-3,2147483648,"2",null]){
+    assert.deepEqual(decodeControlMessage(JSON.stringify({pasteAck,receipt:"verified"})),{});
+  }
+  assert.deepEqual(decodeControlMessage('{"pasteAck":1,"receipt":true,"pasteAckSupported":1}'),{});
+  assert.deepEqual(decodeControlMessage('{"pasteAck":1,"receipt":"ok"}'),{});
+  assert.deepEqual(decodeControlMessage('{"pasteAckSupported":true}'),{pasteAckSupported:true});
+});
+
+test("asset announcements accept exactly two build digests",()=>{
+  const versions=["v="+"a".repeat(64),"v="+"4".repeat(64)];
+  assert.deepEqual(decodeControlMessage(JSON.stringify({panelAssets:versions})),{panelAssets:versions});
+  for(const panelAssets of ["1",versions.slice(0,1),[...versions,1],["new",versions[1]],["",[]],null]){
+    assert.deepEqual(decodeControlMessage(JSON.stringify({panelAssets})),{});
+  }
+});

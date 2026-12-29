@@ -18,6 +18,8 @@ enum InputResult: Equatable { case accepted, rejected, textChanged, permissionLo
 
 @MainActor
 final class Input {
+  private let pasteDestination: @MainActor () -> (any PasteDestination)?
+  private var checkingPaste = false
   private let permissions: () -> Bool
   private let selectRange: @MainActor (String, Int) -> TextSelectionResult
   private let releaseModifiers: () -> Void
@@ -33,6 +35,7 @@ final class Input {
        probePosted: @escaping (Int, Double) -> Void = { _, _ in },
        beforeInput: @escaping (Double, Interaction) -> Void = { _, _ in },
        selectRange: @escaping @MainActor (String, Int) -> TextSelectionResult = { selectTextBeforeCaret($0, endOffset: $1) },
+       pasteDestination: @escaping @MainActor () -> (any PasteDestination)? = { focusedPasteDestination() },
        releaseModifiers: @escaping () -> Void = releaseStuckModifiers,
        postEditEvent: @escaping (CGEvent, pid_t?) -> Void = { event, pid in
          if let pid { event.postToPid(pid) }
@@ -44,13 +47,37 @@ final class Input {
     self.probePosted = probePosted
     self.beforeInput = beforeInput
     self.selectRange = selectRange
+    self.pasteDestination = pasteDestination
     self.postEditEvent = postEditEvent
     self.releaseModifiers = releaseModifiers
   }
-  func receive(_ line: String, reply: ([String: Any]) -> Void = reportEvent) -> InputResult {
+  func receive(_ line: String, reply: @escaping ([String: Any]) -> Void = reportEvent) -> InputResult {
     let receivedAt = now()
     guard permissions() else { return .permissionLost }
     guard let req = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any] else { return .rejected }
+    if let raw = req["pasteID"] {
+      guard req["action"] as? String == "input", req["kind"] as? String == "text",
+        req["editID"] == nil, req["latencyProbe"] == nil,
+        let number = raw as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+        let id = raw as? Int, (1...2_147_483_647).contains(id),
+        let text = req["text"] as? String, (1...512).contains(text.utf16.count),
+        !text.unicodeScalars.contains(where: { $0.value < 32 || [127, 0x200b, 0x2028, 0x2029].contains($0.value) })
+      else { return .rejected }
+      guard !checkingPaste else {
+        reply(["pasteAck": id, "receipt": PasteReceipt.mismatch.rawValue])
+        return .textChanged
+      }
+      checkingPaste = true
+      deliverInlinePaste(text, target: pasteDestination(), send: {
+        beforeInput(now(), .keyboard)
+        keyboard.events(for: text) { postEditEvent($0, nil) }
+        releaseModifiers()
+      }, reply: { [weak self] receipt in
+        self?.checkingPaste = false
+        reply(["pasteAck": id, "receipt": receipt.rawValue])
+      })
+      return .accepted
+    }
     let editID = req["editID"] as? Int
     if let raw = req["editID"] {
       guard req["kind"] as? String == "edit", req["expected"] is String,

@@ -199,7 +199,7 @@ else:
                     ("network.cjs","chromium"),("network.cjs","webkit"),
                     ("latency.cjs","chromium"),("rtc-long.cjs","chromium"),("hevc_rtc.cjs","chromium")]
                 only=os.environ.get("RS_TEST_ONLY")
-                if only in ("typing_latency.cjs", "editing.cjs"):
+                if only in ("typing_latency.cjs", "editing.cjs", "updates.cjs"):
                     scenarios = [(only, "chromium"), (only, "webkit")]
                 ran = 0
                 for name,engine in scenarios:

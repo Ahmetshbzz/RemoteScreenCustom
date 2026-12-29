@@ -13,13 +13,24 @@ async function test(page) {
   await page.addInitScript(() => {
     localStorage.setItem("rs-stream-codec","h264");
     window.replies = [];
+    window.receipts = [];
     window.RTCPeerConnection = undefined;
     const descriptor = Object.getOwnPropertyDescriptor(WebSocket.prototype, "onmessage");
     Object.defineProperty(WebSocket.prototype, "onmessage", {...descriptor, set(fn) {
       return descriptor.set.call(this, !fn ? fn : function (e) {
-        if (this.url.endsWith("/control") && typeof e.data === "string" && JSON.parse(e.data).editAck) {
-          window.replies.push({data: JSON.parse(e.data), send: () => fn.call(this,e)});
-          return;
+        if (this.url.endsWith("/control") && typeof e.data === "string") {
+          const data = JSON.parse(e.data);
+          if (data.editAck) {
+            window.replies.push({data, send: () => fn.call(this,e)});
+            return;
+          }
+          if (data.pasteAck) {
+            window.receipts.push(data);
+            if (window.holdReceipt) {
+              window.deliverReceipt = () => fn.call(this,e);
+              return;
+            }
+          }
         }
         return fn.call(this, e);
       });
@@ -72,6 +83,10 @@ async function test(page) {
   await page.evaluate(text => {window.sample=text;},link);
   await page.locator("#pastePhone").tap();
   await applied(link);
+  await page.waitForFunction(()=>window.receipts.length===1,null,{timeout:3000});
+  const receipt = await page.evaluate(()=>window.receipts[0]);
+  assert.equal(receipt.receipt,"verified");
+  assert.deepEqual(Object.keys(receipt).sort(),["pasteAck","receipt"]);
   assert.equal(await value(),link);
   assert.deepEqual(requests, [], "Single-line paste must reach the Mac text view without a clipboard request");
   await page.evaluate(()=>{window.sample="pano";});
@@ -227,6 +242,45 @@ async function test(page) {
   await applied(beforeClipboard);
   assert.equal(await value(),"");
   assert.equal(await page.evaluate(()=>!!window.autoCopied),false);
+  assert.equal(clipboardCalls,3);
+
+  // A field that ignores the key events must retain the entire draft including
+  // newer text. A late failure must never write or submit into another field.
+  const hold = async text=>{
+    await page.evaluate(sample=>{
+      window.holdReceipt=true;
+      window.deliverReceipt=null;
+      navigator.clipboard.readText=async()=>sample;
+    },text);
+    await page.locator("#pastePhone").tap();
+    await page.waitForFunction(()=>!!window.deliverReceipt,null,{timeout:3000});
+    return page.evaluate(()=>window.receipts.at(-1).receipt);
+  };
+  const release=()=>page.evaluate(()=>{window.holdReceipt=false;window.deliverReceipt();});
+  assert.equal(await hold("ignored-typing"),"mismatch");
+  await send("ş");
+  await page.keyboard.press("Enter");
+  await release();
+  await page.locator("#draftWarning").waitFor({timeout:2500});
+  assert.equal(await value(),"ignored-typingş");
+  await applied(beforeClipboard);
+  await button("hideKeyboard");
+  await button("keyboard");
+  assert.equal(await hold("ignored-typing"),"mismatch");
+  await button("hideKeyboard");
+  await button("keyboard");
+  await send("T");
+  await release();
+  await applied(beforeClipboard+"T");
+  assert.equal(await value(),"T");
+  assert.equal(await page.locator("#draftWarning").isVisible(),false);
+  assert.equal(await hold("no-range"),"unavailable");
+  await page.keyboard.press("Enter");
+  await release();
+  await page.locator("#feedback").getByText(/doğrulayamıyor/).waitFor({timeout:2500});
+  await send("!");
+  await applied(beforeClipboard+"Tno-range!");
+  assert.equal(await value(),"Tno-range!");
   assert.equal(clipboardCalls,3);
   assert.deepEqual(errors,[]);
   console.log("PASS",process.env.ENGINE,"first tap, ordered edits, queued paste, draft recovery, verified and ignored native paste, stale focus, background copy and 512 UTF-16 units");

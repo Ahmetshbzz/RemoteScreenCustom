@@ -50,7 +50,7 @@ import ApplicationServices
     return true
   }
   let incoming = FileHandle.standardInput.readDataToEndOfFile()
-  guard operation == "--paste", let target = PasteTarget(),
+  guard operation == "--paste", let target = PasteTarget(timeout: 0.08),
     let revision = pasteIntoFrontmost(incoming, board: board,
       frontmost: { target.isCurrent() ? target.pid : nil },
       deliver: { _, events in
@@ -66,9 +66,50 @@ import ApplicationServices
   return true
 }
 
+enum PasteReceipt: String { case verified, unavailable, mismatch }
+
+@MainActor protocol PasteDestination {
+  var before: CFRange? { get }
+  func isCurrent() -> Bool
+  func inspect(_ expected: String) -> PasteReceipt
+}
+
+@MainActor func focusedPasteDestination() -> (any PasteDestination)? {
+  PasteTarget(timeout: 0.035)
+}
+
+// The browser holds dependent edits until this result. Never block the main
+// actor between observations, never post a second paste, and never send text
+// or selection coordinates back to the browser.
+@MainActor func deliverInlinePaste(
+  _ text: String, target: (any PasteDestination)?, send: () -> Void,
+  reply: @escaping @MainActor (PasteReceipt) -> Void
+) {
+  guard let target, target.isCurrent() else {
+    reply(.mismatch)
+    return
+  }
+  send()
+  guard target.before != nil else { reply(.unavailable); return }
+  Task { @MainActor in
+    let deadline = ProcessInfo.processInfo.systemUptime + 0.42
+    for delay in [8, 16, 32, 64, 96, 128] {
+      if ProcessInfo.processInfo.systemUptime + Double(delay) / 1000 > deadline { break }
+      try? await Task.sleep(for: .milliseconds(delay))
+      guard target.isCurrent() else { reply(.mismatch); return }
+      switch target.inspect(text) {
+      case .verified: reply(.verified); return
+      case .unavailable: reply(.unavailable); return
+      case .mismatch: continue // AX can trail the key events.
+      }
+    }
+    reply(.mismatch)
+  }
+}
+
 // AX is used only for the exact pasted span in the original non-secure field.
 // Do not read the whole document, send its content back, or replay an uncertain paste.
-@MainActor private struct PasteTarget {
+@MainActor private struct PasteTarget: PasteDestination {
   let pid: pid_t
   let app: AXUIElement
   let field: AXUIElement?
@@ -90,19 +131,22 @@ import ApplicationServices
     return range
   }
 
-  init?() {
+  init?(timeout: Float) {
     guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier else { return nil }
     self.pid = pid
     let app = AXUIElementCreateApplication(pid)
     self.app = app
-    AXUIElementSetMessagingTimeout(app, 0.08)
+    AXUIElementSetMessagingTimeout(app, timeout)
     let field = Self.focused(app)
     self.field = field
     if let field {
-      AXUIElementSetMessagingTimeout(field, 0.08)
+      AXUIElementSetMessagingTimeout(field, timeout)
+      var role: CFTypeRef?
+      let readable = AXUIElementCopyAttributeValue(field, kAXRoleAttribute as CFString, &role) == .success
+        && role as? String != "AXSecureTextField"
       var subrole: CFTypeRef?
       let status = AXUIElementCopyAttributeValue(field, kAXSubroleAttribute as CFString, &subrole)
-      let safe = (status == .success || status == .attributeUnsupported || status == .noValue)
+      let safe = readable && (status == .success || status == .attributeUnsupported || status == .noValue)
         && subrole as? String != "AXSecureTextField"
       before = safe ? Self.selection(field) : nil
     } else { before = nil }
@@ -114,22 +158,31 @@ import ApplicationServices
     return Self.focused(app).map { CFEqual($0, field) } ?? false
   }
 
+  func inspect(_ expected: String) -> PasteReceipt {
+    guard let field, let before else { return .unavailable }
+    guard let after = Self.selection(field),
+      var span = insertedSpan(before: before, after: after, expected: expected),
+      let range = AXValueCreate(.cfRange, &span) else { return .mismatch }
+    var value: CFTypeRef?
+    let status = AXUIElementCopyParameterizedAttributeValue(field,
+      kAXStringForRangeParameterizedAttribute as CFString, range, &value)
+    if status == .parameterizedAttributeUnsupported || status == .notImplemented { return .unavailable }
+    return status == .success && value as? String == expected && isCurrent() ? .verified : .mismatch
+  }
+
   func confirm(_ text: String) -> Bool {
-    guard let field, let before else { return false }
+    guard before != nil else { return false }
     let expected = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
     let deadline = ProcessInfo.processInfo.systemUptime + 0.45
     for delay in [0.012, 0.020, 0.040, 0.075, 0.100, 0.120] {
       if ProcessInfo.processInfo.systemUptime + delay > deadline { break }
       Thread.sleep(forTimeInterval: delay)
       guard isCurrent() else { return false }
-      guard let after = Self.selection(field),
-        var span = insertedSpan(before: before, after: after, expected: expected),
-        let range = AXValueCreate(.cfRange, &span) else { continue }
-      var value: CFTypeRef?
-      let status = AXUIElementCopyParameterizedAttributeValue(field,
-        kAXStringForRangeParameterizedAttribute as CFString, range, &value)
-      if status == .parameterizedAttributeUnsupported || status == .notImplemented { return false }
-      if status == .success, value as? String == expected, isCurrent() { return true }
+      switch inspect(expected) {
+      case .verified: return true
+      case .unavailable: return false
+      case .mismatch: continue
+      }
     }
     return false
   }

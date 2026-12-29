@@ -634,6 +634,16 @@ fn valid_input(v: &Value) -> bool {
             .is_some_and(|s| s.encode_utf16().count() <= 512)
     };
     if v.get("latencyProbe").is_some() && (v["kind"]!="tap" || !bounded("latencyProbe",1,2_147_483_647)){return false;}
+    if v.get("pasteID").is_some()
+        && (v["kind"] != "text" || !bounded("pasteID", 1, 2_147_483_647)
+            || !v["text"].as_str().is_some_and(|s| {
+                !s.is_empty() && !s.chars().any(|ch| {
+                    matches!(ch, '\0'..='\x1f' | '\x7f' | '\u{200b}' | '\u{2028}' | '\u{2029}')
+                })
+            }))
+    {
+        return false;
+    }
     if let Some(offset) = v.get("endOffset") {
         if v.get("editID").is_none() || !bounded("endOffset", -512, 512) || !bounded("move", -512, 512) {
             return false;
@@ -790,7 +800,10 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
     let mut websocket_only = false;
     let mut hevc_requested = false;
     let mut rtc_hevc_active = false;
-    send(&mut ws, json!({"ice":browser_ice,"displayPixels":display_pixels,"rtcOnly":rtc_only,"focusSupported":cfg!(target_os = "macos"),"idleFpsSupported":cfg!(target_os = "macos"),"fieldProbeSupported":cfg!(target_os = "macos"),"inputFenceSupported":true,"editAckSupported":cfg!(target_os = "macos"),"latencyTraceSupported":cfg!(target_os = "macos")})).await?;
+    send(&mut ws, json!({"ice":browser_ice,
+        "panelAssets":[super::JS_VERSION.as_str(), super::CSS_VERSION.as_str()],
+        "pasteAckSupported":cfg!(target_os = "macos"),
+        "displayPixels":display_pixels,"rtcOnly":rtc_only,"focusSupported":cfg!(target_os = "macos"),"idleFpsSupported":cfg!(target_os = "macos"),"fieldProbeSupported":cfg!(target_os = "macos"),"inputFenceSupported":true,"editAckSupported":cfg!(target_os = "macos"),"latencyTraceSupported":cfg!(target_os = "macos")})).await?;
     let mut window = Instant::now();
     let mut count = 0;
     let mut last_level = Instant::now() - Duration::from_secs(5);
@@ -832,6 +845,9 @@ pub async fn control(mut ws: WebSocket, s: &Session, ice: &[RTCIceServer]) -> Re
                         send(&mut ws, json!({"permissionPending":true})).await?;
                     } else if cfg!(target_os = "macos") && let Some(fps) = idle_fps(&value["idleFps"]) {
                         send(&mut ws,json!({"idleFps":fps})).await?;
+                    } else if let Some(id) = value["pasteAck"].as_u64().filter(|n| (1..=2_147_483_647).contains(n))
+                        && let Some(receipt @ ("verified" | "unavailable" | "mismatch")) = value["receipt"].as_str() {
+                        send(&mut ws, json!({"pasteAck":id,"receipt":receipt})).await?;
                     } else if let Some(id) = value["editAck"].as_u64().filter(|n| (1..=2_147_483_647).contains(n))
                         && let Some(accepted) = value["accepted"].as_bool() {
                         send(&mut ws, json!({"editAck":id,"accepted":accepted})).await?;
@@ -1366,6 +1382,21 @@ mod tests {
         assert!(!valid_input(&json!({"kind":"edit","move":1,"erase":3,"text":"","expected":"İ😀x"})));
         assert!(!valid_input(&json!({"kind":"edit","move":0,"erase":3,"text":"","expected":"😀".repeat(257)})));
     }
+    #[test]
+    fn inline_paste_requires_a_valid_id_and_one_printable_line() {
+        for text in ["İş😀", "a".repeat(512).as_str()] {
+            assert!(valid_input(&json!({"kind":"text", "text":text, "pasteID":1})));
+        }
+        for text in ["", "x\n", "\t", "a\u{200b}", "z".repeat(513).as_str()] {
+            assert!(!valid_input(&json!({"kind":"text", "text":text, "pasteID":1})));
+        }
+        for bad in [json!(0), json!(2147483648_u64), json!(true), json!("1"), json!(-3)] {
+            assert!(!valid_input(&json!({"kind":"text", "text":"x", "pasteID":bad})));
+        }
+        assert!(!valid_input(&json!({"kind":"key","key":"Enter","pasteID":1})));
+        assert!(!valid_input(&json!({"kind":"text","text":"x","editID":3,"pasteID":1})));
+    }
+
     #[test]
     fn only_verified_range_edits_can_request_an_ack() {
         let mut v = json!({"kind":"edit","move":0,"erase":3,"text":"","expected":"İ😀x","editID":1});

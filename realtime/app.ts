@@ -341,7 +341,7 @@ export function bindSurface() {
     touchPairState = null;
     blockSingle = false;
     fields = [];
-    confirmedField=null;fieldProbeSupported=false;editAckSupported=false;
+    confirmedField=null;fieldProbeSupported=false;editAckSupported=false;pasteAckSupported=false;
     clearTimeout(autoKeyboardTimer);clearTimeout(autoDismissTimer);autoKeyboard.clear();
     document.body.classList.toggle("keyboard-pending",false);
     trustedTap = -Infinity;
@@ -1082,8 +1082,19 @@ export function bindSurface() {
         awaitFrame(35000);
         return;
       }
+      if (m.pasteAck !== undefined) {
+        if (pendingEdit?.source !== "paste" || pendingEdit.id !== m.pasteAck) return;
+        if (m.receipt === "unavailable") {
+          // Keep terminals and other controls without AX text support usable.
+          // Never submit an unconfirmed paste with a queued Enter.
+          pendingEdit.enter = false;
+          feedback("Mac bu alanda yapıştırmayı doğrulayamıyor. Metni kontrol et.");
+        }
+        finishEdit(m.pasteAck, m.receipt === "verified" || m.receipt === "unavailable");
+        return;
+      }
       if (m.editAck !== undefined) {
-        finishEdit(m.editAck, m.accepted === true);
+        if (pendingEdit?.source === "edit") finishEdit(m.editAck, m.accepted === true);
         return;
       }
       if (m.textChanged === true) {
@@ -1144,6 +1155,13 @@ export function bindSurface() {
         if (!rtcOnly && globalThis.VideoDecoder) startPreview();
         awaitFrame(15000);
         editAckSupported=m.editAckSupported===true;
+        pasteAckSupported=m.pasteAckSupported===true;
+        if (m.panelAssets) {
+          const [script, style] = m.panelAssets;
+          const current = document.querySelector('script[src="/app.js?'+script+'"]') &&
+            document.querySelector('link[href="/style.css?'+style+'"]');
+          $("updateNotice").hidden = !!current;
+        }
         inputFenceSupported=m.inputFenceSupported===true;
         latencyTraceSupported=m.latencyTraceSupported===true;
         focusSupported=m.focusSupported===true;
@@ -2781,11 +2799,12 @@ export function bindSurface() {
       }
     }
   };
-  // Only guarded range edits and clipboard writes need a round trip. Keep
+  // Only guarded range edits and pastes need a round trip. Keep
   // subsequent changes in the actual textarea, then diff its latest value once.
-  let editAckSupported = false, nextEditID = 0, fieldRevision = 0, draftOnly = false;
+  let editAckSupported = false, pasteAckSupported = false, nextEditID = 0, fieldRevision = 0, draftOnly = false;
   let pendingEdit: {
     id: number; before: string; at: number; restore: boolean; timer: Timer; enter: boolean;
+    source: "edit"|"paste"|"clipboard"; queuedPaste: boolean;
   } | null = null;
   function clearEditor() {
     composing = false;
@@ -2806,12 +2825,12 @@ export function bindSurface() {
     $("draftWarning").hidden = true;
     clearEditor();
   }
-  function waitForEdit(restore:boolean, timeout=3500) {
+  function waitForEdit(restore:boolean, source:"edit"|"paste"|"clipboard"="edit") {
     nextEditID = nextEditID % 2147483647 + 1;
     const id = nextEditID;
     pendingEdit = {
-      id, before:shadowText, at:cursor, restore, enter:false,
-      timer:setTimeout(() => finishEdit(id, false), timeout),
+      id, before:shadowText, at:cursor, restore, enter:false, source, queuedPaste:false,
+      timer:setTimeout(() => finishEdit(id, false), source === "clipboard" ? 12500 : 3500),
     };
     return id;
   }
@@ -2846,7 +2865,7 @@ export function bindSurface() {
       return;
     }
     if (composing) return;
-    if (flushText() === false) return;
+    if (flushText(edit.queuedPaste) === false) return;
     syncCaret();
     if (edit.enter && keyboardOpen() && document.activeElement===editor && !document.hidden && !draftOnly)
       special("Enter");
@@ -2928,7 +2947,7 @@ export function bindSurface() {
     feedback(message);
     return false;
   }
-  function flushText() {
+  function flushText(inlinePaste=false) {
     if (draftOnly || pendingEdit) return;
     const raw = editor.value;
     const value = raw.includes(SENTINEL_CHAR) ? raw.split(SENTINEL_CHAR).join("") : raw;
@@ -2946,7 +2965,7 @@ export function bindSurface() {
     }
     // Common iPhone append: avoid re-segmenting the entire paragraph.
     // Keep Unicode cluster changes, replacements and IME edits on the diff path.
-    if (cursor === shadow.length && shadow.length < 512 &&
+    if (!inlinePaste && cursor === shadow.length && shadow.length < 512 &&
         value.length === shadowText.length + 1 && value.startsWith(shadowText) &&
         /^[ -~ÇĞİÖŞÜçğıöşü]$/.test(value.slice(-1)) &&
         (!shadow.length || /^[ -~ÇĞİÖŞÜçğıöşü]$/.test(shadow[shadow.length - 1]!))) {
@@ -3002,6 +3021,10 @@ export function bindSurface() {
         : !move && erase === 1 && !insert
           ? { kind: "key", key: "Backspace" }
           : { kind: "edit", move, erase, text: insert, ...(expected ? { expected } : {}) };
+    if (inlinePaste && pasteAckSupported && !privateMode && message.kind === "text" &&
+        insert && !/[\x00-\x1f\x7f\u200b\u2028\u2029]/.test(insert)) {
+      message.pasteID = waitForEdit(false, "paste");
+    }
     if (expected && editAckSupported) {
       if (move) {
         // AX ranges use UTF-16; arrow keys count graphemes. Select in-place
@@ -3016,7 +3039,7 @@ export function bindSurface() {
       message.editID = waitForEdit(!insert);
     }
     if (send(message) === false) {
-      if (message.editID !== undefined) cancelEdit();
+      if (message.editID !== undefined || message.pasteID !== undefined) cancelEdit();
       return insert ? keepDraft() : restoreUnsentText();
     }
     shadow = next;
@@ -3237,15 +3260,17 @@ export function bindSurface() {
         }
         // If a deletion is awaiting confirmation, merge into the same draft.
         // Never skip ahead of it, or submit an Enter queued for older text.
-        if (pendingEdit) pendingEdit.enter = false;
-        else if (flushText() !== false) syncCaret();
+        if (pendingEdit) {
+          pendingEdit.enter = false;
+          pendingEdit.queuedPaste = true;
+        } else if (flushText(true) !== false) syncCaret();
         return "typed" as const;
       }
       if (selected || pendingEdit) return null;
       if (!keyboardOpen() || privateMode) return (_ok:boolean) => {};
       syncCaret();
       if (shadowText && letters(shadowText.slice(0, start)).length !== cursor) return null;
-      const id = waitForEdit(false, 12500);
+      const id = waitForEdit(false, "clipboard");
       // Keep line breaks in the local draft. Never synthesize Return for a
       // paste, as that could submit a message or execute a terminal command.
       text = text.replace(/\r\n?/g, "\n");

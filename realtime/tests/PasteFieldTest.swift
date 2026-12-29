@@ -1,8 +1,26 @@
 // Run standalone with Clipboard.swift. Only use a private pasteboard.
 import AppKit
 
+@MainActor private final class Probe: PasteDestination {
+  var before: CFRange? = CFRange(location: 1, length: 0)
+  var current = true, sends = 0, reads = 0
+  func isCurrent() -> Bool { current }
+  func inspect(_ expected: String) -> PasteReceipt {
+    reads += 1
+    return reads == 3 ? .verified : .mismatch
+  }
+  func run(loseFocus: Bool = false) async -> PasteReceipt {
+    await withCheckedContinuation { result in
+      deliverInlinePaste("a", target: self, send: {
+        sends += 1
+        if loseFocus { current = false }
+      }, reply: { result.resume(returning: $0) })
+    }
+  }
+}
+
 @main struct PasteFieldTest {
-  @MainActor static func main() {
+  @MainActor static func main() async {
     _ = NSApplication.shared
     let field = NSTextView(frame: NSRect(x: 0, y: 0, width: 480, height: 120))
     field.string = "a😀 eski son"
@@ -43,5 +61,18 @@ import AppKit
     }
     precondition(missing == nil)
     print("PASS one complete Command-V, private NSTextView selection, UTF-16 span and focus guard")
+    let delayed = Probe()
+    let verified = await delayed.run()
+    precondition(verified == .verified && delayed.sends == 1 && delayed.reads == 3)
+    let switched = Probe()
+    let mismatch = await switched.run(loseFocus: true)
+    precondition(mismatch == .mismatch && switched.sends == 1 && switched.reads == 0)
+    let blocked = await switched.run()
+    precondition(blocked == .mismatch && switched.sends == 1 && switched.reads == 0)
+    let noRange = Probe()
+    noRange.before = nil
+    let unavailable = await noRange.run()
+    precondition(unavailable == .unavailable && noRange.sends == 1 && noRange.reads == 0)
+    print("PASS delayed paste verification retries reads only, changed focus and unavailable range")
   }
 }

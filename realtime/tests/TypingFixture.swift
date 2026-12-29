@@ -2,6 +2,22 @@
 // Never post keyboard events to the system or access the real display.
 import AppKit
 
+// Only the OS observation is replaced. Production focus guards, timers,
+// retry limits, selection math and receipt handling still run.
+@MainActor private struct TestDestination: PasteDestination {
+  let field: NSTextView
+  let before: CFRange?
+  func isCurrent() -> Bool { true }
+  func inspect(_ expected: String) -> PasteReceipt {
+    let end = field.selectedRange()
+    guard let before, let span = insertedSpan(before: before,
+      after: CFRange(location: end.location, length: end.length), expected: expected)
+    else { return .mismatch }
+    let value = (field.string as NSString).substring(with: NSRange(location: span.location, length: span.length))
+    return value == expected ? .verified : .mismatch
+  }
+}
+
 @main struct TypingFixture {
   // The Rust clipboard handler starts a new helper. Keep its board and editor
   // private too, and record the field separately from the HTTP response.
@@ -57,6 +73,7 @@ import AppKit
     field.isAutomaticTextReplacementEnabled = false
     field.isAutomaticSpellingCorrectionEnabled = false
     var firstEvent: Double?
+    var ignoreTyping = false, hasRange = true
     let input = Input(permissions: { true }, selectRange: { expected, offset in
       // Simulate an app whose text has changed outside the editor.
       if expected == "mismatch" { return .changed }
@@ -68,7 +85,12 @@ import AppKit
             (field.string as NSString).substring(with: span) == expected else { return .changed }
       field.setSelectedRange(span)
       return .selected(123)
+    }, pasteDestination: {
+      let start = field.selectedRange()
+      return TestDestination(field: field, before: hasRange ?
+        CFRange(location: start.location, length: start.length) : nil)
     }, releaseModifiers: {}, postEditEvent: { event, _ in
+      if ignoreTyping { return }
       if firstEvent == nil { firstEvent = Date().timeIntervalSince1970 * 1000 }
       if event.type == .keyDown, let key = NSEvent(cgEvent: event) { field.keyDown(with: key) }
     })
@@ -78,6 +100,8 @@ import AppKit
             message["action"] as? String == "input", let kind = message["kind"] as? String,
             ["text", "edit", "key"].contains(kind) else { return }
       firstEvent = nil
+      ignoreTyping = message["text"] as? String == "ignored-typing"
+      hasRange = message["text"] as? String != "no-range"
       _ = input.receive(line)
       let applied = Date().timeIntervalSince1970 * 1000
       let row: [String: Any] = ["received": received, "event": firstEvent ?? applied, "applied": applied, "value": field.string]

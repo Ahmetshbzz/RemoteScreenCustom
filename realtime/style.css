@@ -1300,3 +1300,28 @@ div.micError button:last-child {
 #desktopZoom span:last-child, .desktop:has(#viewport.zoom) #desktopZoom span:first-of-type { display: none; }
 .desktop:has(#viewport.zoom) #desktopZoom span:last-child { display: inline; }
 .desktop.connected #metrics { top: 32px; max-height: calc(100% - 42px); }
+
+#updateNotice {
+  grid-area: 1 / 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex: none;
+  padding: 3px 8px;
+  background: var(--soft);
+  font-size: 13px;
+}
+.desktop #updateNotice { padding-top: 26px; }
+#updateNotice button {
+  min-width: 42px;
+  min-height: 38px;
+  padding: 4px 10px;
+  color: var(--accent);
+}
+body:not(.connected) #updateNotice,
+.typing-open #updateNotice,
+.keyboard-pending #updateNotice,
+#transferNotice:not(:empty) + #updateNotice {
+  display: none;
+}

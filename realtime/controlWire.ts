@@ -7,6 +7,8 @@ import type { FieldRect } from "./fieldKeyboard.ts";
 export interface CaptureStats {capture?:number;encode?:number;drops?:number;seq?:number;time?:number;hw?:boolean;hevc?:boolean;idle?:boolean;focused?:boolean;}
 export interface ControlMessage {
   displayPixels?:string; detailFallback?:boolean;
+  panelAssets?:[string,string];
+  pasteAckSupported?:boolean; pasteAck?:number; receipt?:"verified"|"unavailable"|"mismatch";
   editAckSupported?:boolean; editAck?:number; accepted?:boolean;
   error?:string; permissionPending?:boolean; inputRejected?:boolean; textChanged?:boolean; dictation?:boolean; known?:boolean; initial?:boolean;
   clipboard?:number; available?:boolean; fields?:FieldRect[]; fieldProbe?:number; fieldTap?:number; fieldType?:number; fieldRect?:FieldRect;
@@ -47,6 +49,16 @@ export function decodeControlMessage(data:unknown):ControlMessage|null {
   for(const key of ["error","rtcCodec"] as const){const v=value[key];if(typeof v==="string")result[key]=v;}
   for(const key of ["permissionPending","editAckSupported","inputRejected","textChanged","dictation","known","initial","available","idleFpsSupported","focusSupported","fieldProbeSupported","inputFenceSupported","latencyTraceSupported","rtcOnly","fallback"] as const){const v=value[key];if(typeof v==="boolean")result[key]=v;}
   for(const key of ["clipboard","fieldProbe","fieldTap","fieldType","idleFps","rtcHevcLevel","pong"] as const){const v=value[key];if(finite(v))result[key]=v;}
+  if(Array.isArray(value.panelAssets) && value.panelAssets.length===2 &&
+      value.panelAssets.every(v=>typeof v==="string" && /^v=[a-f0-9]{64}$/.test(v))){
+    result.panelAssets=[value.panelAssets[0],value.panelAssets[1]];
+  }
+  if(typeof value.pasteAckSupported==="boolean")result.pasteAckSupported=value.pasteAckSupported;
+  if(probeId(value.pasteAck) &&
+      (value.receipt==="verified" || value.receipt==="unavailable" || value.receipt==="mismatch")){
+    result.pasteAck=value.pasteAck;
+    result.receipt=value.receipt;
+  }
   if(probeId(value.editAck)&&typeof value.accepted==="boolean"){
     result.editAck=value.editAck;
     result.accepted=value.accepted;
