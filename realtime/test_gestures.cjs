@@ -797,14 +797,42 @@ assert.equal(sandbox.document.activeElement, text);
 assert.ok(sends.at(-1).tapID);
 console.log("PASS: touch focuses a mapped text field, not an unrelated target");
 
-// Enter yalnız başarılı gönderimde klavyeyi kapatmalı; IME ve çift olay korunur.
+// Only explicit Enter may submit. A text mutation or a delayed result cannot.
 text.blur = () => { sandbox.document.activeElement = null; };
 const openKeyboard = () => vm.runInContext("toggleTyping(true)", sandbox);
+const captureSuccess = sandbox.capture;
+sandbox.capture = event => { sends.push({...event}); return true; };
+const trustedEnter = (overrides={}) => key("keydown",{key:"Enter",code:"Enter",isTrusted:true,...overrides});
+openKeyboard();
+sends=[];
+for (const inputType of ["insertLineBreak","insertParagraph"]) {
+  prevented=false;
+  key("beforeinput",{inputType});
+  assert.equal(prevented,true);
+  text.value=sentinel+"\n";
+  key("input",{inputType,cancelable:false});
+  assert.equal(text.value,sentinel);
+}
+for (const overrides of [{isTrusted:false},{keyCode:229},{repeat:true},{shiftKey:true},
+  {code:"Space"},{isComposing:true},{defaultPrevented:true}]) trustedEnter(overrides);
+enterButton.onclick({isTrusted:false,detail:1});
+assert.deepEqual(sends,[]);
+assert.equal(elem("typing").hidden,false);
+vm.runInContext('waitForEdit(false,"paste")',sandbox);
+trustedEnter();
+enterButton.onclick({isTrusted:true,detail:1});
+vm.runInContext("finishEdit(pendingEdit.id,true)",sandbox);
+assert.deepEqual(sends,[]);
+assert.equal(elem("typing").hidden,false);
+text.value="taslak\n";
+key("input",{inputType:"insertReplacementText"});
+assert.deepEqual(sends,[]);
+assert.equal(elem("draftWarning").hidden,false);
+assert.equal(text.value,"taslak\n");
 for (const submit of [
-  () => key("keydown", { key: "Enter" }),
-  () => key("beforeinput", { inputType: "insertLineBreak" }),
-  () => key("beforeinput", { inputType: "insertParagraph" }),
-  () => enterButton.onclick(),
+  () => trustedEnter(),
+  () => trustedEnter({code:"NumpadEnter"}),
+  () => enterButton.onclick({isTrusted:true,detail:1}),
 ]) {
   openKeyboard();
   sends = [];
@@ -821,9 +849,8 @@ sends = [];
 key("keydown", { key: "Enter", isComposing: true });
 assert.deepEqual(sends, []);
 assert.equal(elem("typing").hidden, false);
-const captureSuccess = sandbox.capture;
 sandbox.capture = () => false;
-key("keydown", { key: "Enter" });
+trustedEnter();
 assert.equal(elem("typing").hidden, false);
 assert.equal(sandbox.document.activeElement, text);
 sandbox.capture = captureSuccess;

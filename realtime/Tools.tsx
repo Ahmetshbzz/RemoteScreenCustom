@@ -446,7 +446,7 @@ export default function Tools({ surface, closeStats }: {surface:React.RefObject<
                       if (
                         !text ||
                         text.length > 512 ||
-                        /[\x00-\x1f\x7f]/.test(text)
+                        /[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(text)
                       )
                         return setMsg(
                           "Doğrudan yazma için en fazla 512 karakterlik tek satır kullan.",

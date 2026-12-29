@@ -237,7 +237,12 @@ export function bindSurface() {
     }
     if (zoomScale > 1) applyZoom(zoomScale, null, viewCenter);
   }
+  // Multiline text uses the ordered clipboard path. A Unicode key event for
+  // a control character can be interpreted as Return by the receiving app.
+  const unsafeKeystroke = /[\x00-\x1f\x7f-\x9f\u2028\u2029]/;
   function send(data:InputCommand) {
+    if ((data.kind === "text" || data.kind === "edit") && data.text && unsafeKeystroke.test(data.text))
+      return false;
     return live ? live.input(data) : false;
   }
   const prefs: Preferences = {
@@ -1114,8 +1119,6 @@ export function bindSurface() {
         if (m.receipt === "mismatch") traceKeyboard("paste_mismatch");
         if (m.receipt === "unavailable") {
           // Keep terminals and other controls without AX text support usable.
-          // Never submit an unconfirmed paste with a queued Enter.
-          pendingEdit.enter = false;
           traceKeyboard("paste_unavailable");
           feedback("Bu alanda metni Mac’ten kontrol et.");
         }
@@ -2185,6 +2188,10 @@ export function bindSurface() {
     physicalKeys.add(e.code||e.key);
     cancelFling();
     if (document.activeElement !== screenBox || document.hidden || keyboardOpen()) return;
+    if (e.key === "Enter" && (!explicitReturn(e) || pendingBoard || pendingEdit)) {
+      e.preventDefault();
+      return;
+    }
     if (e.shiftKey && e.key === "Escape") {
       e.preventDefault();
       cancelAll();
@@ -2898,7 +2905,7 @@ export function bindSurface() {
     refocus();
   };
   let pendingEdit: {
-    id: number; before: string; at: number; restore: boolean; timer: Timer; enter: boolean;
+    id: number; before: string; at: number; restore: boolean; timer: Timer;
     source: "edit"|"paste"|"clipboard"; queuedPaste: boolean; lookup: Timer|undefined;
     boardID?:number; largeDraft?:string;
     replacement?:boolean;
@@ -2945,7 +2952,6 @@ export function bindSurface() {
     // Keep the visible panel editor available for the next user gesture.
     autoKeyboard.clear();
     if (pendingEdit) {
-      pendingEdit.enter = false;
       pendingEdit.queuedPaste = false;
       // Clipboard abort restores large drafts in pasteTarget's completion.
       if (replacing && pendingEdit.source !== "clipboard") finishEdit(pendingEdit.id, false);
@@ -2967,7 +2973,7 @@ export function bindSurface() {
     nextEditID = nextEditID % 2147483647 + 1;
     const id = nextEditID;
     pendingEdit = {
-      id, before:prior?.before ?? shadowText, at:prior?.at ?? cursor, restore, enter:false, source, queuedPaste:false,
+      id, before:prior?.before ?? shadowText, at:prior?.at ?? cursor, restore, source, queuedPaste:false,
       lookup:source === "clipboard" ? undefined : setTimeout(() => {
         if (pendingEdit?.id === id && !typingPaused) live?.checkReceipt?.(source,id);
       },1800),
@@ -3028,8 +3034,6 @@ export function bindSurface() {
     if (composing) return;
     if (flushText(edit.queuedPaste,edit.replacement) === false) return;
     syncCaret();
-    if (edit.enter && keyboardOpen() && document.activeElement===editor && !document.hidden && !draftOnly)
-      special("Enter");
   }
   function keyboardOpen() {
     return !$("typing").hidden && autoKeyboard.state!=="pending";
@@ -3184,6 +3188,13 @@ export function bindSurface() {
     const move = shadow.length - tail - cursor,
       erase = shadow.length - tail - from;
     const insert = next.slice(from, next.length - tail).join("");
+    if (unsafeKeystroke.test(insert)) {
+      // A non-cancelable iOS edit can bypass beforeinput. Do not apply even
+      // the erase half of a replacement that contains an implicit Return.
+      if (!erase && /^[\r\n\u2028\u2029]+$/.test(insert))
+        return restoreUnsentText("Göndermek için paneldeki ↵ tuşuna dokun.");
+      return keepDraft();
+    }
     if (
       insert.length > 512 ||
       erase > 512 ||
@@ -3234,10 +3245,7 @@ export function bindSurface() {
   }
   function editSelection(backward:boolean) {
     if (composing || draftOnly || typingPaused || document.hidden) return;
-    if (pendingEdit) {
-      pendingEdit.enter = false;
-      if (!editor.value || editor.value === SENTINEL) return;
-    }
+    if (pendingEdit && (!editor.value || editor.value === SENTINEL)) return;
     if (!shadow.length && !pendingEdit) {
       send({ kind: "key", key: backward ? "Backspace" : "Delete" });
       resetTextBuffer();
@@ -3258,11 +3266,26 @@ export function bindSurface() {
   function backspace() {
     editSelection(true);
   }
+  function explicitReturn(e:KeyboardEvent) {
+    return e.isTrusted && e.key === "Enter" && !e.defaultPrevented && !e.repeat &&
+      !e.isComposing && !composing && e.keyCode !== 229 &&
+      (!e.code || e.code === "Enter" || e.code === "NumpadEnter");
+  }
+  // A submit is never queued. Only the keydown or the panel button's own
+  // activation may dispatch it, synchronously, into a settled editor.
+  function submitEditor() {
+    if (draftOnly || typingPaused || composing || document.hidden || !keyboardOpen()) return;
+    if (pendingEdit || pendingBoard || editor.value !== (shadowText || SENTINEL)) {
+      feedback("Metin henüz hazır değil. Kontrol edip tekrar ↵ tuşuna dokun.");
+      return;
+    }
+    if (send({kind:"key",key:"Enter"}) === true) toggleTyping(false);
+  }
   function special(key:string) {
+    if (key === "Enter") return;
     if (draftOnly || typingPaused || document.hidden) return;
     if (pendingEdit) {
-      if (key === "Enter") pendingEdit.enter = true;
-      else feedback("Düzenleme sürüyor. Tuşu tekrar dene.");
+      feedback("Düzenleme sürüyor. Tuşu tekrar dene.");
       return;
     }
     if ((key === "ArrowLeft" || key === "ArrowRight") && shadow.length) {
@@ -3280,12 +3303,6 @@ export function bindSurface() {
     }
     if (key === "Delete") {
       editSelection(false);
-      return;
-    }
-    if (key === "Enter") {
-      // Enter başarılı biçimde iletilince telefonun klavyesini kapat.
-      if (keyboardOpen() && send({ kind: "key", key }) !== false)
-        toggleTyping(false);
       return;
     }
     if (send({ kind: "key", key }) !== false) fieldChanged();
@@ -3329,7 +3346,8 @@ export function bindSurface() {
       e.inputType === "insertParagraph"
     ) {
       e.preventDefault();
-      special("Enter");
+      // Dictation and replacements can emit these without a Return key.
+      if (keyboardOpen()) feedback("Göndermek için paneldeki ↵ tuşuna dokun.");
     } else if (e.inputType?.startsWith("delete") && !shadow.length) {
       e.preventDefault();
       editSelection(!e.inputType.endsWith("Forward"));
@@ -3340,7 +3358,6 @@ export function bindSurface() {
     if (autoKeyboard.state==="pending") confirmAutoKeyboard(true);
     if (composing || e.isComposing || draftOnly) return;
     if (pendingEdit) {
-      pendingEdit.enter = false;
       pendingEdit.replacement = e.inputType === "insertReplacementText";
       return;
     }
@@ -3359,8 +3376,15 @@ export function bindSurface() {
   editor.addEventListener("keydown", (e) => {
     physicalKeys.add(e.code||e.key);
     if (composing || e.isComposing) return;
+    if (e.key === "Enter") {
+      const submit = explicitReturn(e) && document.activeElement === editor &&
+        !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey;
+      e.preventDefault();
+      if (submit) submitEditor();
+      return;
+    }
     if (
-      ["Enter", "Tab", "Escape", "ArrowUp", "ArrowDown"].includes(e.key) ||
+      ["Tab", "Escape", "ArrowUp", "ArrowDown"].includes(e.key) ||
       (!shadow.length && ["ArrowRight", "ArrowLeft", "Delete"].includes(e.key))
     ) {
       e.preventDefault();
@@ -3371,6 +3395,13 @@ export function bindSurface() {
   editor.addEventListener("blur",()=>physicalKeys.clear());
   resetTextBuffer();
   document.querySelectorAll<HTMLButtonElement>("[data-key]").forEach((b) => {
+    if (b.dataset.key === "Enter") {
+      b.onclick = e => {
+        if (e.isTrusted && !e.defaultPrevented && e.detail <= 1) submitEditor();
+        refocus();
+      };
+      return;
+    }
     if (b.dataset.key !== "Backspace") {
       b.onclick = () => {
         if (b.dataset.key) special(b.dataset.key);
@@ -3470,9 +3501,8 @@ export function bindSurface() {
           editor.setSelectionRange(text.length, text.length);
         }
         // If a deletion is awaiting confirmation, merge into the same draft.
-        // Never skip ahead of it, or submit an Enter queued for older text.
+        // Never skip ahead of it.
         if (pendingEdit) {
-          pendingEdit.enter = false;
           pendingEdit.queuedPaste = true;
         } else if (flushText(true) !== false) syncCaret();
         return "typed" as const;

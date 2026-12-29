@@ -339,6 +339,8 @@ async function test(page) {
   let actual = beforeClipboard+"Tno-range!";
   // The editor inserts once but AX still reports the old end of the field.
   assert.equal(await hold("late-caret"),"verified");
+  await page.keyboard.press("Enter");
+  await page.locator('[data-key="Enter"]').tap();
   await release();
   actual += "late-caret";
   await applied(actual);
@@ -379,6 +381,34 @@ async function test(page) {
   assert.equal(await value(),actual.slice(beforeClipboard.length));
   assert.equal(read().length,beforeDrop+4);
   assert.equal(await page.locator("#draftWarning").isVisible(),false);
+  const rows = read().length;
+  await field.evaluate(el=>{
+    for (const inputType of ["insertLineBreak","insertParagraph"]) {
+      el.dispatchEvent(new InputEvent("beforeinput",{inputType,bubbles:true,cancelable:true}));
+      el.setRangeText("\n",el.value.length,el.value.length,"end");
+      el.dispatchEvent(new InputEvent("input",{inputType,bubbles:true}));
+    }
+    el.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",code:"Enter",bubbles:true,cancelable:true}));
+    document.querySelector('[data-key="Enter"]').click();
+  });
+  assert.equal(await value(),actual.slice(beforeClipboard.length));
+  assert.equal(await field.isVisible(),true);
+  await send("x");
+  await applied(actual+"x");
+  assert.equal(read().length,rows+1);
+  assert.equal(read().at(-1).returns,0);
+  for (const count of [1,2]) {
+    if (count === 1) await page.keyboard.press("Enter");
+    else {
+      await button("keyboard");
+      await page.locator('[data-key="Enter"]').tap();
+    }
+    await field.waitFor({state:"hidden",timeout:2000});
+    for(let n=0;n<100 && read().at(-1).returns<count;n++) await wait(10);
+    assert.equal(read().at(-1).returns,count);
+  }
+  assert.equal(read().length,rows+3);
+  console.log("PASS",process.env.ENGINE,"no implicit or deferred Return, one native Return per explicit key or tap");
   assert.equal(clipboardCalls,3);
   assert.deepEqual(errors,[]);
   console.log("PASS",process.env.ENGINE,"first tap, ordered edits, queued paste, draft recovery, verified and ignored native paste, stale focus, background copy and 512 UTF-16 units");

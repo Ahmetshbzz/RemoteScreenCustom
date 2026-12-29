@@ -90,6 +90,7 @@ import AppKit
       reportEvent(["boardPasteSupported": true])
     }
     var deliveries = 0
+    var returns = 0
     var firstEvent: Double?
     var ignoreTyping = false, hasRange = true
     let input = Input(permissions: { true }, selectRange: { expected, offset in
@@ -119,6 +120,9 @@ import AppKit
         CFRange(location: start.location, length: start.length) : nil, priorCount: field.string.utf16.count)
     }, pasteboard: { board }, releaseModifiers: {}, postEditEvent: { event, _ in
       if ignoreTyping { return }
+      if event.type == .keyDown && event.getIntegerValueField(.keyboardEventKeycode) == 36 {
+        returns += 1
+      }
       if firstEvent == nil { firstEvent = Date().timeIntervalSince1970 * 1000 }
       if event.type == .keyDown, event.flags.contains(.maskCommand),
         event.getIntegerValueField(.keyboardEventKeycode) == 9 {
@@ -138,7 +142,7 @@ import AppKit
       hasRange = message["text"] as? String != "no-range"
       _ = await input.receive(line)
       let applied = Date().timeIntervalSince1970 * 1000
-      let row: [String: Any] = ["deliveries": deliveries, "received": received, "event": firstEvent ?? applied, "applied": applied, "value": field.string]
+      let row: [String: Any] = ["returns": returns, "deliveries": deliveries, "received": received, "event": firstEvent ?? applied, "applied": applied, "value": field.string]
       try log.write(contentsOf: JSONSerialization.data(withJSONObject: row) + Data([10]))
     }
   }

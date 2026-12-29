@@ -80,6 +80,13 @@ final class Input {
       return .accepted
     }
     if req["kind"] as? String != "fieldProbe" { unfinished = nil }
+    // Reject the whole edit before moving the caret, selecting or erasing.
+    // Only explicit key commands may issue Return. Clipboard text stays data.
+    if let kind = req["kind"] as? String, kind == "text" || kind == "edit",
+       let text = req["text"] as? String,
+       text.unicodeScalars.contains(where: {
+         $0.value < 32 || (127...159).contains($0.value) || $0.value == 0x2028 || $0.value == 0x2029
+       }) { return .rejected }
     if req["kind"] as? String == "boardPaste" || req["boardID"] != nil {
       guard req.count == 4, req["action"] as? String == "input", req["kind"] as? String == "boardPaste",
         let number = req["boardID"] as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),

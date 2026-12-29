@@ -49,6 +49,13 @@ import AppKit
         field.keyDown(with: key)
       }
     })
+    for control in ["x\n", "\r", "\t", "\u{3}", "\u{85}", "\u{2028}", "\u{2029}"] {
+      for kind in ["text", "edit"] {
+        let unsafe: [String: Any] = ["action":"input", "kind":kind, "move":0, "erase":1, "text":control]
+        let line = String(decoding: try! JSONSerialization.data(withJSONObject: unsafe), as: UTF8.self)
+        check(await bulk.receive(line) == .rejected && posted.isEmpty)
+      }
+    }
     let data = try! JSONSerialization.data(withJSONObject: [
       "action":"input", "kind":"edit", "move":0, "erase":text.count, "text":"", "expected":text
     ])

@@ -650,7 +650,8 @@ fn valid_input(v: &Value) -> bool {
     let text = || {
         v["text"]
             .as_str()
-            .is_some_and(|s| s.encode_utf16().count() <= 512)
+            .is_some_and(|s| s.encode_utf16().count() <= 512
+                && !s.chars().any(|ch| ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}')))
     };
     if v["kind"] == "boardPaste" || v.get("boardID").is_some() {
         return v["kind"] == "boardPaste" && bounded("boardID", 1, 2_147_483_647)
@@ -1729,6 +1730,16 @@ mod tests {
         }
     }
 
+    #[test]
+    fn text_edits_cannot_smuggle_return_or_control_keys() {
+        for text in ["a\n", "\r", "\t", "\u{3}", "\u{85}", "\u{2028}", "\u{2029}"] {
+            assert!(!valid_input(&json!({"kind":"text","text":text})));
+            assert!(!valid_input(&json!({"kind":"edit","move":0,"erase":1,"text":text})));
+        }
+        assert!(valid_input(&json!({"kind":"key","key":"Enter"})));
+        assert!(valid_input(&json!({"kind":"boardPaste","boardID":1,"text":"a\nb"})));
+        assert!(valid_input(&json!({"kind":"edit","move":0,"erase":3,"expected":"a\nb","text":"c"})));
+    }
     #[test]
     fn rejects_invalid_actions_without_touching_drag_state() {
         for v in [
