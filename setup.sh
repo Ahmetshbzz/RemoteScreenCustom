@@ -52,6 +52,16 @@ optional_install() {
   fi
 }
 
+# Uzak ekranın gerektirdiği kurulumlar dışındaki uygulamalar yalnızca istenirse kurulur.
+extras_enabled() {
+  [ "${RS_INSTALL_EXTRAS:-0}" = 1 ]
+}
+
+optional_extra_install() {
+  if ! extras_enabled; then return 0; fi
+  optional_install "$@"
+}
+
 first_login_preferences() {
   # Existing machines keep their language, keyboard and Dock settings.
   if [ -f "$SUPPORT/auth.secret" ] || [ -f "$SUPPORT/desktop-ready" ]; then return; fi
@@ -965,10 +975,11 @@ health_check() {
 }
 
 install_extras() {
+  # BlackHole mikrofon aktarımı için varsayılan olarak kurulur.
   optional_install "BlackHole 2ch" install_blackhole
-  optional_install "iTerm2" install_iterm2
-  optional_install "Antigravity CLI" install_antigravity_cli
-  optional_install "OpenCode" install_opencode
+  optional_extra_install "iTerm2" install_iterm2
+  optional_extra_install "Antigravity CLI" install_antigravity_cli
+  optional_extra_install "OpenCode" install_opencode
 }
 
 # Check the saved WebRTC configuration without displaying ICE credentials.
@@ -997,7 +1008,13 @@ PYICE
 
 verify_install() {
   local job file mode plist
-  for job in panel tunnel watchdog redbuttonquit; do
+  local login_jobs=(panel tunnel watchdog)
+  local agent_jobs=(watchdog)
+  if extras_enabled; then
+    login_jobs+=(redbuttonquit)
+    agent_jobs+=(redbuttonquit)
+  fi
+  for job in "${login_jobs[@]}"; do
     plist="$AGENTS/local.remotescreencustom.$job.plist"
     plutil -lint "$plist" >/dev/null 2>&1 &&
       [ "$(plutil -extract Label raw "$plist" 2>/dev/null)" = "local.remotescreencustom.$job" ] &&
@@ -1007,16 +1024,18 @@ verify_install() {
     running_pid "$job" >/dev/null || warnings+=("Inactive service $job")
   done
   # The watchdog is periodic and the login helper exits after opening the app.
-  for job in watchdog redbuttonquit; do
+  for job in "${agent_jobs[@]}"; do
     launchctl print "gui/$UID_NUM/local.remotescreencustom.$job" >/dev/null 2>&1 || warnings+=("LaunchAgent $job")
   done
-  pgrep -u "$UID_NUM" -x RedButtonQuit >/dev/null || warnings+=("RedButtonQuit")
-  [ -d /Applications/ChatGPT.app ] || warnings+=("ChatGPT")
-  [ -d /Applications/iTerm.app ] || [ -d "$HOME_DIR/Applications/iTerm.app" ] || warnings+=("iTerm2")
-  need agy || warnings+=("Antigravity CLI")
-  need opencode || warnings+=("OpenCode")
-  [ -s "$HOME_DIR/.config/opencode/opendesign.key" ] &&
-    python3 -c 'import json,sys; sys.exit(not json.load(open(sys.argv[1])).get("providers",{}).get("opendesign"))' "$HOME_DIR/.config/opencode/opencode.json" 2>/dev/null || warnings+=("Open Design")
+  if extras_enabled; then
+    pgrep -u "$UID_NUM" -x RedButtonQuit >/dev/null || warnings+=("RedButtonQuit")
+    [ -d /Applications/ChatGPT.app ] || warnings+=("ChatGPT")
+    [ -d /Applications/iTerm.app ] || [ -d "$HOME_DIR/Applications/iTerm.app" ] || warnings+=("iTerm2")
+    need agy || warnings+=("Antigravity CLI")
+    need opencode || warnings+=("OpenCode")
+    [ -s "$HOME_DIR/.config/opencode/opendesign.key" ] &&
+      python3 -c 'import json,sys; sys.exit(not json.load(open(sys.argv[1])).get("providers",{}).get("opendesign"))' "$HOME_DIR/.config/opencode/opencode.json" 2>/dev/null || warnings+=("Open Design")
+  fi
   system_profiler SPAudioDataType 2>/dev/null | grep -F "BlackHole 2ch" >/dev/null || warnings+=("BlackHole 2ch")
   for file in "$APP" "$SUPPORT"/{bin/remote-screen,capture,receiver,speaker,display-mode}; do
     codesign --verify --strict "$file" && codesign -dvvv "$file" 2>&1 | grep -Fx "Authority=$SIGN_IDENTITY" >/dev/null || warnings+=("Signature $file")
@@ -1043,8 +1062,8 @@ main() {
     --verify) verify_install; return ;;
     --repair-extras)
       check_session
-      optional_install "RedButtonQuit" install_redbuttonquit
-      optional_install "ChatGPT" install_chatgpt
+      optional_extra_install "RedButtonQuit" install_redbuttonquit
+      optional_extra_install "ChatGPT" install_chatgpt
       install_extras
       verify_install
       return ;;
@@ -1054,7 +1073,7 @@ main() {
   check_session
   check_tunnel_inputs
   # Run independently of the panel build and public tunnel.
-  optional_install "RedButtonQuit" install_redbuttonquit
+  optional_extra_install "RedButtonQuit" install_redbuttonquit
   ensure_xcode
   first_login_preferences
   set_login_password
@@ -1068,7 +1087,7 @@ main() {
   prepare_origin
   install_agents
   start_services
-  optional_install "ChatGPT" install_chatgpt
+  optional_extra_install "ChatGPT" install_chatgpt
   if ! panel_permissions_ready; then grant_permissions; fi
   install_extras
   verify_install

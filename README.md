@@ -20,6 +20,14 @@ Setup installs the required components, builds the panel, and starts a Cloudflar
 - Panel password: `~/Library/Application Support/RemoteScreenCustom/panel-password`
 - Check the installation without restarting services: `./setup.sh --verify`
 
+By default, setup installs only the components Remote Screen needs, including BlackHole 2ch for microphone audio. To also install ChatGPT, iTerm2, OpenCode, Google Antigravity CLI, and RedButtonQuit, run from the repository root:
+
+```sh
+RS_INSTALL_EXTRAS=1 ./setup.sh
+```
+
+Use the same flag with `--verify` or `--repair-extras` to check or repair these additional apps. Without the flag, they are neither installed nor checked; any previously installed apps are left unchanged.
+
 For a named Cloudflare tunnel, set `RS_PUBLIC_HOST` to your hostname. See the [detailed guide](realtime/README.md) (Turkish) for more options.
 
 **Security:** This app is for a single user. Always keep remote access behind the password-protected panel and an HTTPS tunnel, and never expose the server directly to the internet. The standalone local launcher (`./Start.command`) uses the fixed local password `808080`; do not expose that instance. Anyone with a valid session can control the Mac and read clipboard text. Use it only on devices you are authorized to control.
@@ -48,6 +56,14 @@ Depo zaten varsa güncel depo kökünde kendi kullanıcınızla çalıştırın.
 ./setup.sh
 ```
 
+Varsayılan kurulum, mikrofon sesi için gereken BlackHole 2ch dahil yalnızca Remote Screen'in ihtiyaç duyduğu bileşenleri kurar. ChatGPT, iTerm2, OpenCode, Google Antigravity CLI ve RedButtonQuit uygulamalarını da kurmak için depo kökünde şunu çalıştırın:
+
+```sh
+RS_INSTALL_EXTRAS=1 ./setup.sh
+```
+
+Bu ek uygulamaları denetlemek veya onarmak için `--verify` ya da `--repair-extras` ile aynı değişkeni kullanın. Değişken verilmezse bu uygulamalar kurulmaz ve denetlenmez; önceden kurulmuş olanlara dokunulmaz.
+
 **Kurulum sonucu.** Kurucu eksik bileşenleri listeleyip 2 koduyla çıkar. Panel çalışmaya devam edebilir. `./setup.sh --verify` servisleri yeniden başlatmadan durumu denetler. Yerel ve dış adresten indirilen JavaScript ve CSS dosyalarını derlemeyle karşılaştırır. Temiz bir klonda henüz derleme yoksa iki adresi kurulu panel sürümüne göre denetler. Panel ve tünelin çalıştığını, oturum açılış kayıtlarını ve 2048×1280 modunda 2× ölçeği kontrol eder. WebRTC için kayıtlı STUN veya TURN adreslerinin biçimini denetler. Telefonda bu adreslere erişilebildiğini ayrıca bağlantı sırasında görebilirsiniz. Panel, Ekran Kaydı ve Erişilebilirlik durumunu her denetimde yeniden okur. Yanıt vermeyen eski başlatıcılarda denetim eksik kalır. `./setup.sh --repair-extras` ek uygulama kurucularını yeniden çalıştırır ve doğrulamayı tekrarlar. Open Design yapılandırması yerel dosyalardan kontrol edilir. Hesap oturumları ve RedButtonQuit’in Erişilebilirlik onayı ayrıca gerekebilir.
 
 Yerel imza kimliği kullanılamazsa kurulum uygulamayı değiştirmeden durur. Mevcut imza için giriş anahtar zincirinin açık olması gerekir. Güncellemede ana uygulama ve beş yardımcı programın her biri önceki sürümün imza koşulunu sağlamalıdır. Program dosyalarını değiştirirken bir dosya işlemi hata verirse önceki dosyaları geri yüklemeyi dener. Bu koruma elektrik kesintisini veya servis başlatıldıktan sonraki hataları kapsamaz. Kurulum paneli derler, Cloudflare tünelini ve kullanıcı oturumunda çalışan servisleri başlatır. Yerel adresin ve tünelin yeni derlenen panel sürümünü sunduğunu doğrular. macOS yönetici onayı isterse sistem penceresinden onaylayın. **Sistem Ayarları → Gizlilik ve Güvenlik** bölümünde Remote Screen için Ekran Kaydı ve Erişilebilirlik izinlerini kontrol edin. İzin değişikliğinde macOS uygulamayı yeniden açmanızı isteyebilir.
@@ -56,10 +72,10 @@ Yerel imza kimliği kullanılamazsa kurulum uygulamayı değiştirmeden durur. M
 - **Mac giriş parolası** varsayılan olarak korunur. Kurulumun bunu değiştirmesini yalnızca açıkça istediğinizde `RS_MAC_PASSWORD` tanımlayın.
 - **Mevcut Cloudflare tüneli** için kurucu önce `~/Library/Application Support/RemoteScreenCustom/tunnel.token` dosyasını arar. Bu dosyayla çalışan tüneli yeniden başlatmaz. Yeni Mac’te aynı tüneli kullanmak için `RS_TUNNEL_TOKEN_FILE` ile depo dışındaki token dosyasını belirtin. Cloudflare tarafında alan adı önceden `http://127.0.0.1:8791` adresine yönlendirilmiş olmalıdır. Farklı bir alan adı için `RS_PUBLIC_HOST` kullanın. Aynı tüneli iki farklı masaüstüne eşzamanlı bağlamayın.
 - **Panel adresi** `~/Library/Application Support/RemoteScreenCustom/public-url` dosyasındadır. Adlandırılmış tünel kullanıyorsanız alan adını `RS_PUBLIC_HOST` ile belirtin; sonraki kurulumlar önceden kaydedilmiş özel alan adını korur. Diğer durumda geçici bir `trycloudflare.com` adresi kullanılır. Tünel yeniden başlatılınca adres değişebilir. Gözetim servisi yeni adresi algılar ve paneli bu adresle yeniden başlatır.
-- **RedButtonQuit** masaüstü oturumu doğrulanınca, panel derlenmeden önce kurulur ve her oturum açılışında başlar. İlk kullanımda Sistem Ayarları → Gizlilik ve Güvenlik → Erişilebilirlik bölümünden RedButtonQuit’e izin verin. Varsayılan ayarda kırmızı düğmeyle son pencereyi kapatınca uygulama sonlanır. Remote Screen kapsam dışıdır. Yalnız bu adımı tekrarlamak için depo kökünde `bash bootstrap/install-redbuttonquit.sh` çalıştırın.
-- **Ek uygulamalar** arasında ChatGPT, OpenCode, Google Antigravity CLI, BlackHole 2ch ve iTerm2 bulunur. Ek kurulumlardan biri başarısız olursa panel çalışmaya devam eder. BlackHole olmadan sanal ses aktarımı kullanılamayabilir. RedButtonQuit son pencere kapanınca uygulamayı kapatır. Remote Screen hariç tutulur. RedButtonQuit için Erişilebilirlik iznini kullanıcı verir.
+- **RedButtonQuit** yalnızca `RS_INSTALL_EXTRAS=1` ile, masaüstü oturumu doğrulanınca ve panel derlenmeden önce kurulur ve her oturum açılışında başlar. İlk kullanımda Sistem Ayarları → Gizlilik ve Güvenlik → Erişilebilirlik bölümünden RedButtonQuit’e izin verin. Varsayılan ayarda kırmızı düğmeyle son pencereyi kapatınca uygulama sonlanır. Remote Screen kapsam dışıdır. Yalnız bu adımı tekrarlamak için depo kökünde `bash bootstrap/install-redbuttonquit.sh` çalıştırın.
+- **BlackHole 2ch** ses aktarımı için varsayılan olarak kurulur. **Ek uygulamalar** yalnızca `RS_INSTALL_EXTRAS=1` ile kurulur; bunlar ChatGPT, OpenCode, Google Antigravity CLI ve iTerm2'dir. Ek kurulumlardan biri başarısız olursa panel çalışmaya devam eder. BlackHole olmadan sanal ses aktarımı kullanılamayabilir. RedButtonQuit son pencere kapanınca uygulamayı kapatır. Remote Screen hariç tutulur. RedButtonQuit için Erişilebilirlik iznini kullanıcı verir.
 
-Antigravity CLI ilk açılışta Google hesabıyla giriş ister. Mevcut OpenCode `AGENTS.md` dosyanız korunur. Open Design anahtarı için `OPENDESIGN_API_KEY` veya `OPENDESIGN_API_KEY_FILE` sağlayabilirsiniz. Bu değerler sağlanmazsa GitHub CLI, erişim yetkiniz varsa `REMOTE_SCREEN_OPENDESIGN_KEY` GitHub Actions depo değişkeninden anahtarı almayı dener. API anahtarlarını Actions depo değişkenlerinde saklamayın; kendi anahtarınızı depo dışındaki bir dosyada tutun.
+Ek uygulamaları kurduysanız Antigravity CLI ilk açılışta Google hesabıyla giriş ister. Mevcut OpenCode `AGENTS.md` dosyanız korunur. Open Design anahtarı için `OPENDESIGN_API_KEY` veya `OPENDESIGN_API_KEY_FILE` sağlayabilirsiniz. Bu değerler sağlanmazsa GitHub CLI, erişim yetkiniz varsa `REMOTE_SCREEN_OPENDESIGN_KEY` GitHub Actions depo değişkeninden anahtarı almayı dener. API anahtarlarını Actions depo değişkenlerinde saklamayın; kendi anahtarınızı depo dışındaki bir dosyada tutun.
 
 İlk kurulumda Xcode kontrolünden sonra oturumdaki kullanıcının dil listesinde Türkçe ilk sıraya alınır, Türkçe Q seçilir ve Dock otomatik gizleme kapatılır. Diğer diller ve klavyeler korunur. Dil değişikliğinin tamamlanması için oturumu kapatıp yeniden açın. Sonraki kurulumlar bu üç tercihi değiştirmez.
 

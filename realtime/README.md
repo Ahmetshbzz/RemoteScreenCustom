@@ -2,7 +2,7 @@
 
 ## Başlatma
 
-Sıfır bir Mac’te her şeyi tek seferde kurmak için depo kökünde `./setup.sh` çalıştırın. Kurulum paneli, tüneli, gözetim servisini, RedButtonQuit, iTerm2, ChatGPT, OpenCode, Google Antigravity CLI (agy) ve BlackHole 2ch uygulamalarını hazırlar. Varsayılan olarak Mac giriş parolası ve varsa panel parolası korunur.
+Sıfır bir Mac’te her şeyi tek seferde kurmak için depo kökünde `./setup.sh` çalıştırın. Varsayılan kurulum paneli, tüneli, gözetim servisini ve BlackHole 2ch uygulamasını hazırlar. RedButtonQuit, iTerm2, ChatGPT, OpenCode ve Google Antigravity CLI (agy) yalnızca `RS_INSTALL_EXTRAS=1 ./setup.sh` ile kurulur. Varsayılan olarak Mac giriş parolası ve varsa panel parolası korunur.
 
 Yalnızca paneli derleyip yerelde açmak için Swift ve ScreenCaptureKit içeren Xcode araçları, Rust 2024 araç zinciri, Node.js ve npm gerekir (TypeScript kaynak testleri için Node 24.12 veya üzeri). Depo kökünde çalıştırın.
 

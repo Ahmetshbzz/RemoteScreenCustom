@@ -23,6 +23,14 @@ ensure_xcode() {
   fi
   exit 0
 }
+# Varsayılan kurulum ek araçları yüklememeli.
+RESULT=0
+export RESULT
+unset RS_INSTALL_EXTRAS
+( main )
+diff -u <(printf '%s\n' session build) "$HOME/order"
+
+export RS_INSTALL_EXTRAS=1
 for RESULT in 0 1; do
   export RESULT
   ( main )
