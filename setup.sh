@@ -1,7 +1,7 @@
 #!/bin/bash
-# One-shot installer for a fresh Grok Build macOS cloud machine.
-# Installs the apps used on this Mac, builds Remote
-# Screen, and starts the panel, tunnel, and watchdog.
+# macOS için tek adımlı kurulum betiği.
+# Gerekli uygulamaları ve Remote Screen'i kurar;
+# paneli, tüneli ve gözetim servisini başlatır.
 set -euo pipefail
 
 ROOT=$(CDPATH= cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -18,7 +18,7 @@ PANEL_PORT=8791
 DISPLAY_MODE="${RS_DISPLAY_MODE:-2048x1280}"
 case "$DISPLAY_MODE" in 2048x1280|1920x1200|keep) ;; *) echo "RS_DISPLAY_MODE must be 2048x1280, 1920x1200 or keep." >&2; exit 1 ;; esac
 SIGN_IDENTITY="Remote Screen Local"
-PUBLIC_HOST="${RS_PUBLIC_HOST:-screen.example.com}"
+PUBLIC_HOST="${RS_PUBLIC_HOST:-}"
 UID_NUM=$(id -u)
 
 export PATH="/opt/homebrew/bin:/opt/homebrew/sbin:$HOME_DIR/.opencode/bin:$HOME_DIR/.local/bin:$HOME_DIR/.cargo/bin:$PATH"
@@ -249,16 +249,6 @@ install_opencode() {
   opencode --version
   mkdir -p "$HOME_DIR/.config/opencode"
   chmod 700 "$HOME_DIR/.config/opencode"
-  local agent_source="$ROOT/bootstrap/opencode/AGENTS.md"
-  local agent_dest="$HOME_DIR/.config/opencode/AGENTS.md"
-  if [ ! -f "$agent_dest" ]; then
-    install -m 600 "$agent_source" "$agent_dest"
-    echo "Lexa global OpenCode instructions installed."
-  elif cmp -s "$agent_source" "$agent_dest"; then
-    echo "Lexa global OpenCode instructions already installed."
-  else
-    echo "Existing custom OpenCode AGENTS.md preserved."
-  fi
   if [ -z "${OPENDESIGN_API_KEY:-}" ] && [ -n "${OPENDESIGN_API_KEY_FILE:-}" ]; then
     if [ ! -s "$OPENDESIGN_API_KEY_FILE" ]; then
       echo "Open Design key file is missing or empty." >&2
@@ -267,7 +257,7 @@ install_opencode() {
     install -m 600 "$OPENDESIGN_API_KEY_FILE" "$HOME_DIR/.config/opencode/opendesign.key"
   fi
   if [ -z "${OPENDESIGN_API_KEY:-}" ] && [ ! -s "$HOME_DIR/.config/opencode/opendesign.key" ]; then
-    log "Restoring Open Design key using the private GitHub repository"
+    log "Restoring Open Design key from the GitHub repository"
     if ! need gh; then
       brew_install formula gh
     fi
@@ -547,21 +537,34 @@ named_tunnel_ready() {
   ls "$HOME_DIR/.cloudflared/"*.json >/dev/null 2>&1
 }
 
+resolve_public_host() {
+  # Kayıtlı özel alan adını koru; geçici tünel adresini yeniden kullanma.
+  if [ -z "${RS_PUBLIC_HOST:-}" ] && [ -s "$SUPPORT/public-url" ]; then
+    local previous
+    previous=$(cat "$SUPPORT/public-url")
+    case "$previous" in
+      https://*.trycloudflare.com) ;;
+      https://*)
+        if [ -s "$SUPPORT/tunnel.token" ] || [ -n "${RS_TUNNEL_TOKEN_FILE:-}" ] || [ -z "$PUBLIC_HOST" ]; then
+          PUBLIC_HOST="${previous#https://}"
+        fi
+        ;;
+    esac
+  fi
+  if [ -z "$PUBLIC_HOST" ]; then
+    echo "Adlandırılmış Cloudflare tüneli için RS_PUBLIC_HOST ile alan adını belirtin." >&2
+    return 1
+  fi
+  [[ "$PUBLIC_HOST" =~ ^[a-zA-Z0-9.-]+$ ]] || return 1
+}
+
 write_named_tunnel_config() {
   local creds tunnel_id
   if [ -s "$SUPPORT/tunnel.token" ]; then
     if [ ! -e "$SUPPORT/config.yml" ]; then
       printf '{}\n' > "$SUPPORT/config.yml"
     fi
-    if [ -z "${RS_PUBLIC_HOST:-}" ] && [ -s "$SUPPORT/public-url" ]; then
-      local previous
-      previous=$(cat "$SUPPORT/public-url")
-      case "$previous" in
-        https://*.trycloudflare.com) ;;
-        https://*) PUBLIC_HOST="${previous#https://}" ;;
-      esac
-    fi
-    [[ "$PUBLIC_HOST" =~ ^[a-zA-Z0-9.-]+$ ]] || return 1
+    resolve_public_host || return 1
     printf 'https://%s\n' "$PUBLIC_HOST" > "$SUPPORT/public-url"
     cp "$SUPPORT/public-url" "$SUPPORT/origin"
     return
@@ -571,6 +574,7 @@ write_named_tunnel_config() {
     echo "Multiple Cloudflare credentials. Select a tunnel with RS_TUNNEL_TOKEN_FILE." >&2
     return 1
   fi
+  resolve_public_host || return 1
   creds="${files[0]}"
   tunnel_id=$(basename "$creds" .json)
   cat > "$SUPPORT/config.yml" <<EOF
@@ -584,6 +588,26 @@ EOF
   chmod 600 "$SUPPORT/config.yml"
   printf 'https://%s\n' "$PUBLIC_HOST" > "$SUPPORT/public-url"
   printf 'https://%s\n' "$PUBLIC_HOST" > "$SUPPORT/origin"
+}
+
+render_watchdog_plist() {
+  # Şablondaki ev dizinini geçerli kullanıcının diziniyle değiştir.
+  python3 - "$ROOT/realtime/service/local.remotescreencustom.watchdog.plist" "$HOME_DIR" <<'PYWATCHDOG'
+import plistlib, sys
+
+with open(sys.argv[1], "rb") as f:
+    data = plistlib.load(f)
+home = sys.argv[2]
+
+def substitute(value):
+    if isinstance(value, str):
+        return value.replace("/Users/__USER__", home)
+    if isinstance(value, list):
+        return [substitute(item) for item in value]
+    return value
+
+sys.stdout.buffer.write(plistlib.dumps({key: substitute(value) for key, value in data.items()}, sort_keys=False))
+PYWATCHDOG
 }
 
 install_agents() {
@@ -704,28 +728,7 @@ EOF
 EOF
   fi
 
-  write_plist "$AGENTS/local.remotescreencustom.watchdog.plist" <<EOF
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-	<key>Label</key>
-	<string>local.remotescreencustom.watchdog</string>
-	<key>ProgramArguments</key>
-	<array>
-		<string>$SUPPORT/watchdog.sh</string>
-	</array>
-	<key>RunAtLoad</key>
-	<true/>
-	<key>StartInterval</key>
-	<integer>15</integer>
-	<key>StandardErrorPath</key>
-	<string>$SUPPORT/watchdog.log</string>
-	<key>StandardOutPath</key>
-	<string>$SUPPORT/watchdog.log</string>
-</dict>
-</plist>
-EOF
+  render_watchdog_plist | write_plist "$AGENTS/local.remotescreencustom.watchdog.plist"
 }
 
 load_agent() {
@@ -767,7 +770,12 @@ wait_for_quick_tunnel() {
 
 check_tunnel_inputs() {
   local token="$SUPPORT/tunnel.token"
-  [[ "$PUBLIC_HOST" =~ ^[a-zA-Z0-9.-]+$ ]] || { echo "Invalid public host" >&2; return 1; }
+  if [ -n "$PUBLIC_HOST" ]; then
+    [[ "$PUBLIC_HOST" =~ ^[a-zA-Z0-9.-]+$ ]] || { echo "Invalid public host" >&2; return 1; }
+  fi
+  if [ -s "$token" ] || [ -n "${RS_TUNNEL_TOKEN_FILE:-}" ] || named_tunnel_ready; then
+    resolve_public_host || return 1
+  fi
   if [ -L "$token" ] || { [ -e "$token" ] && { [ ! -f "$token" ] || [ ! -s "$token" ]; }; }; then
     echo "Invalid tunnel.token" >&2
     return 1
@@ -1007,7 +1015,6 @@ verify_install() {
   [ -d /Applications/iTerm.app ] || [ -d "$HOME_DIR/Applications/iTerm.app" ] || warnings+=("iTerm2")
   need agy || warnings+=("Antigravity CLI")
   need opencode || warnings+=("OpenCode")
-  [ -s "$HOME_DIR/.config/opencode/AGENTS.md" ] || warnings+=("OpenCode AGENTS.md")
   [ -s "$HOME_DIR/.config/opencode/opendesign.key" ] &&
     python3 -c 'import json,sys; sys.exit(not json.load(open(sys.argv[1])).get("providers",{}).get("opendesign"))' "$HOME_DIR/.config/opencode/opencode.json" 2>/dev/null || warnings+=("Open Design")
   system_profiler SPAudioDataType 2>/dev/null | grep -F "BlackHole 2ch" >/dev/null || warnings+=("BlackHole 2ch")

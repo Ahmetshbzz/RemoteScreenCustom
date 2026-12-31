@@ -1,21 +1,45 @@
 # Remote Screen Custom
 
+## English
+
+Remote Screen Custom is a single-user, self-hosted remote screen tool for macOS. It lets you view and control any supported Mac from Safari on an iPhone.
+
+**Stack:** Swift captures and encodes the screen with ScreenCaptureKit and VideoToolbox (H.264, and hardware HEVC on supported WebRTC and WebSocket connections). Rust, Tokio, and Axum handle sessions, WebRTC, and binary WebSocket fallback. The panel is built with React and TypeScript.
+
+### Quick start
+
+On your Mac, sign in to a desktop session and make sure Xcode is installed. Run the following as your own user, without `sudo`:
+
+```sh
+git clone --branch main --depth 1 https://github.com/Ahmetshbzz/RemoteScreenCustom.git && ./RemoteScreenCustom/setup.sh
+```
+
+Setup installs the required components, builds the panel, and starts a Cloudflare tunnel and user services. By default, it creates a temporary `trycloudflare.com` address. Grant Remote Screen **Screen Recording** and **Accessibility** permissions in **System Settings → Privacy & Security**.
+
+- Panel address: `~/Library/Application Support/RemoteScreenCustom/public-url`
+- Panel password: `~/Library/Application Support/RemoteScreenCustom/panel-password`
+- Check the installation without restarting services: `./setup.sh --verify`
+
+For a named Cloudflare tunnel, set `RS_PUBLIC_HOST` to your hostname. See the [detailed guide](realtime/README.md) (Turkish) for more options.
+
+**Security:** This app is for a single user. Always keep remote access behind the password-protected panel and an HTTPS tunnel, and never expose the server directly to the internet. The standalone local launcher (`./Start.command`) uses the fixed local password `808080`; do not expose that instance. Anyone with a valid session can control the Mac and read clipboard text. Use it only on devices you are authorized to control.
+
+Licensed under the [MIT License](LICENSE).
+
+---
+
+## Türkçe
+
 Mac ekranını iPhone Safari’den görüntülemek ve kontrol etmek için tek kullanıcılı, kendi sunucunuzda çalışan bir uygulama.
 
 **Swift** ile ScreenCaptureKit ve VideoToolbox üzerinden H.264 ve desteklenen WebRTC ve WebSocket bağlantılarında donanımlı HEVC üretilir. **Rust**, Tokio ve Axum ile oturumları, WebRTC’yi ve ikili WebSocket yedeğini yönetir. **React + TypeScript** paneli sistem temasını izler; strict tip kontrolü derlemeye dahildir. Tarayıcı için JavaScript varlıkları derleme sırasında oluşturulur.
 
-## Grok Build ile Mac’i telefondan kullanma
-
-[Grok Build](https://x.ai/build) çalıştırdığınız Mac’e Remote Screen Custom’ı kurduğunuzda iPhone Safari’den aynı masaüstünü kontrol edebilirsiniz. Örneğin terminaldeki derlemeyi takip edebilir, bir test hatasını seçip telefonunuza kopyalayabilir ve Mac’te açık bir editörde kodu düzeltebilirsiniz.
-
-Sanal bir Mac kullanıyorsanız grafik oturumuna, uygulama kurma yetkisine, ekran kaydı ve erişilebilirlik izinlerine ihtiyacınız var. Makineyi ve uzak erişim izinlerini kullandığınız ortam sağlar. Proje bağımsızdır ve Grok hesabı gerektirmez.
-
 ## Hızlı başlangıç
 
-Grok Build macOS makinesinde masaüstü oturumunu açın. GitHub CLI özel depoya erişebiliyorsa ve Xcode kuruluysa yeni bir dizine indirip kurulumu tek komutla başlatabilirsiniz.
+Mac’inizde masaüstü oturumunu açın. Xcode kuruluysa depoyu yeni bir dizine indirip kurulumu tek komutla başlatabilirsiniz.
 
 ```sh
-gh repo clone Ahmetshbzz/RemoteScreenCustom RemoteScreenCustom -- --branch main --depth 1 && ./RemoteScreenCustom/setup.sh
+git clone --branch main --depth 1 https://github.com/Ahmetshbzz/RemoteScreenCustom.git && ./RemoteScreenCustom/setup.sh
 ```
 
 Depo zaten varsa güncel depo kökünde kendi kullanıcınızla çalıştırın. Komutun başına `sudo` eklemeyin.
@@ -31,11 +55,11 @@ Yerel imza kimliği kullanılamazsa kurulum uygulamayı değiştirmeden durur. M
 - **Panel parolası** ilk kurulumda rastgele üretilir ve yalnızca kullanıcının okuyabildiği `~/Library/Application Support/RemoteScreenCustom/panel-password` dosyasına kaydedilir. Güncelleme mevcut parolayı ve hatırlanan cihaz kaydını korur. İlk kurulum parola dosyasını yazdıktan sonra kesilirse sonraki çalıştırma aynı parolayla devam eder. Parola ve doğrulama kaydı uyuşmazsa kurucu program dosyalarını değiştirmeden durur. Yeni bir parola için kurulum ortamında `RS_PANEL_PASSWORD` belirleyin. Parola veya tünel adresi değişirse yeniden giriş gerekir.
 - **Mac giriş parolası** varsayılan olarak korunur. Kurulumun bunu değiştirmesini yalnızca açıkça istediğinizde `RS_MAC_PASSWORD` tanımlayın.
 - **Mevcut Cloudflare tüneli** için kurucu önce `~/Library/Application Support/RemoteScreenCustom/tunnel.token` dosyasını arar. Bu dosyayla çalışan tüneli yeniden başlatmaz. Yeni Mac’te aynı tüneli kullanmak için `RS_TUNNEL_TOKEN_FILE` ile depo dışındaki token dosyasını belirtin. Cloudflare tarafında alan adı önceden `http://127.0.0.1:8791` adresine yönlendirilmiş olmalıdır. Farklı bir alan adı için `RS_PUBLIC_HOST` kullanın. Aynı tüneli iki farklı masaüstüne eşzamanlı bağlamayın.
-- **Panel adresi** `~/Library/Application Support/RemoteScreenCustom/public-url` dosyasındadır. Adlandırılmış tünel kimlik bilgileri `~/.cloudflared` içindeyse varsayılan adres `screen.example.com` olur. Diğer durumda geçici bir `trycloudflare.com` adresi kullanılır. Tünel yeniden başlatılınca adres değişebilir. Gözetim servisi yeni adresi algılar ve paneli bu adresle yeniden başlatır.
+- **Panel adresi** `~/Library/Application Support/RemoteScreenCustom/public-url` dosyasındadır. Adlandırılmış tünel kullanıyorsanız alan adını `RS_PUBLIC_HOST` ile belirtin; sonraki kurulumlar önceden kaydedilmiş özel alan adını korur. Diğer durumda geçici bir `trycloudflare.com` adresi kullanılır. Tünel yeniden başlatılınca adres değişebilir. Gözetim servisi yeni adresi algılar ve paneli bu adresle yeniden başlatır.
 - **RedButtonQuit** masaüstü oturumu doğrulanınca, panel derlenmeden önce kurulur ve her oturum açılışında başlar. İlk kullanımda Sistem Ayarları → Gizlilik ve Güvenlik → Erişilebilirlik bölümünden RedButtonQuit’e izin verin. Varsayılan ayarda kırmızı düğmeyle son pencereyi kapatınca uygulama sonlanır. Remote Screen kapsam dışıdır. Yalnız bu adımı tekrarlamak için depo kökünde `bash bootstrap/install-redbuttonquit.sh` çalıştırın.
 - **Ek uygulamalar** arasında ChatGPT, OpenCode, Google Antigravity CLI, BlackHole 2ch ve iTerm2 bulunur. Ek kurulumlardan biri başarısız olursa panel çalışmaya devam eder. BlackHole olmadan sanal ses aktarımı kullanılamayabilir. RedButtonQuit son pencere kapanınca uygulamayı kapatır. Remote Screen hariç tutulur. RedButtonQuit için Erişilebilirlik iznini kullanıcı verir.
 
-Antigravity CLI ilk açılışta Google hesabıyla giriş ister. OpenCode için Lexa global AGENTS.md dosyası kurulur, mevcut özel dosya korunur. Open Design anahtarı GitHub CLI ile özel depodaki `REMOTE_SCREEN_OPENDESIGN_KEY` değişkeninden alınır. GitHub hesabı bu değeri okuyabilmelidir. Depo değişkeni erişimi olan kişilerce okunabildiğinden depo erişimini sınırlayın. Alternatif olarak `OPENDESIGN_API_KEY` veya `OPENDESIGN_API_KEY_FILE` sağlayabilirsiniz.
+Antigravity CLI ilk açılışta Google hesabıyla giriş ister. Mevcut OpenCode `AGENTS.md` dosyanız korunur. Open Design anahtarı için `OPENDESIGN_API_KEY` veya `OPENDESIGN_API_KEY_FILE` sağlayabilirsiniz. Bu değerler sağlanmazsa GitHub CLI, erişim yetkiniz varsa `REMOTE_SCREEN_OPENDESIGN_KEY` GitHub Actions depo değişkeninden anahtarı almayı dener. API anahtarlarını Actions depo değişkenlerinde saklamayın; kendi anahtarınızı depo dışındaki bir dosyada tutun.
 
 İlk kurulumda Xcode kontrolünden sonra oturumdaki kullanıcının dil listesinde Türkçe ilk sıraya alınır, Türkçe Q seçilir ve Dock otomatik gizleme kapatılır. Diğer diller ve klavyeler korunur. Dil değişikliğinin tamamlanması için oturumu kapatıp yeniden açın. Sonraki kurulumlar bu üç tercihi değiştirmez.
 
