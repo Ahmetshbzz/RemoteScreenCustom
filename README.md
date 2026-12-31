@@ -6,6 +6,24 @@ Remote Screen Custom is a single-user, self-hosted remote screen tool for macOS.
 
 **Stack:** Swift captures and encodes the screen with ScreenCaptureKit and VideoToolbox (H.264, and hardware HEVC on supported WebRTC and WebSocket connections). Rust, Tokio, and Axum handle sessions, WebRTC, and binary WebSocket fallback. The panel is built with React and TypeScript.
 
+### Demo
+
+A real local session: Safari on an iPhone Simulator connects to the Mac, shows the live desktop, and types into Terminal.
+
+![Connecting from iPhone Safari, controlling the Mac, and typing in Terminal](docs/media/demo.gif)
+
+[Watch the MP4 demo](docs/media/demo.mp4)
+
+| Connect | Live desktop | Type from the phone |
+| :---: | :---: | :---: |
+| ![Login screen on iPhone Safari](docs/media/01-login.png) | ![Live Mac desktop on iPhone](docs/media/02-iphone-live.png) | ![Typing into Mac Terminal from the phone keyboard](docs/media/03-iphone-typing.png) |
+
+| Quality | Clipboard | File upload |
+| :---: | :---: | :---: |
+| ![Performance and quality settings](docs/media/04-iphone-metrics.png) | ![Clipboard and trackpad tools](docs/media/05-iphone-clipboard.png) | ![File upload picker](docs/media/06-iphone-file-picker.png) |
+
+![Mac desktop beside the iPhone Simulator](docs/media/07-desktop-and-iphone.png)
+
 ### Quick start
 
 On your Mac, sign in to a desktop session and make sure Xcode is installed. Run the following as your own user, without `sudo`:
@@ -45,6 +63,24 @@ Licensed under the [MIT License](LICENSE).
 Mac ekranını iPhone Safari’den görüntülemek ve kontrol etmek için tek kullanıcılı, kendi sunucunuzda çalışan bir uygulama.
 
 **Swift** ile ScreenCaptureKit ve VideoToolbox üzerinden H.264 ve desteklenen WebRTC ve WebSocket bağlantılarında donanımlı HEVC üretilir. **Rust**, Tokio ve Axum ile oturumları, WebRTC’yi ve ikili WebSocket yedeğini yönetir. **React + TypeScript** paneli sistem temasını izler; strict tip kontrolü derlemeye dahildir. Tarayıcı için JavaScript varlıkları derleme sırasında oluşturulur.
+
+## Demo
+
+Gerçek bir yerel oturum: iPhone Simulator’daki Safari Mac’e bağlanır, canlı masaüstünü gösterir ve Terminal’e yazar.
+
+![iPhone Safari’den bağlanma, Mac’i kontrol etme ve Terminal’e yazma](docs/media/demo.gif)
+
+[MP4 demoyu izle](docs/media/demo.mp4)
+
+| Bağlan | Canlı masaüstü | Telefondan yaz |
+| :---: | :---: | :---: |
+| ![iPhone Safari giriş ekranı](docs/media/01-login.png) | ![iPhone’da canlı Mac masaüstü](docs/media/02-iphone-live.png) | ![Telefon klavyesinden Mac Terminal’e yazma](docs/media/03-iphone-typing.png) |
+
+| Kalite | Pano | Dosya yükleme |
+| :---: | :---: | :---: |
+| ![Performans ve kalite ayarları](docs/media/04-iphone-metrics.png) | ![Pano ve trackpad araçları](docs/media/05-iphone-clipboard.png) | ![Dosya yükleme seçici](docs/media/06-iphone-file-picker.png) |
+
+![Mac masaüstü ve yanında iPhone Simulator](docs/media/07-desktop-and-iphone.png)
 
 ## Hızlı başlangıç
 
