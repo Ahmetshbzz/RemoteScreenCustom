@@ -32,6 +32,10 @@ For a named Cloudflare tunnel, set `RS_PUBLIC_HOST` to your hostname. See the [d
 
 **Security:** This app is for a single user. Always keep remote access behind the password-protected panel and an HTTPS tunnel, and never expose the server directly to the internet. The standalone local launcher (`./Start.command`) uses the fixed local password `808080`; do not expose that instance. Anyone with a valid session can control the Mac and read clipboard text. Use it only on devices you are authorized to control.
 
+### Usage notice
+
+This is an unofficial project and is not affiliated with any cloud provider. Use it only on Macs you own or are authorized to control. A password is required. Prefer a private network, or place Cloudflare Access in front of the tunnel.
+
 Licensed under the [MIT License](LICENSE).
 
 ---
@@ -119,5 +123,9 @@ Panel parolası `808080` olur. Aynı Mac’te [yerel paneli](http://127.0.0.1:87
 - **Mikrofon** isteğe bağlı olarak telefondan Mac’teki BlackHole 2ch girişine ses gönderir. Tanınan dikte düğmelerinde otomatik açmayı panelden etkinleştirebilirsiniz. Hoparlör ve mikrofon için elle yaptığınız seçimler bu tarayıcıda ayrı ayrı saklanır. Mikrofonu açık bırakırsanız, panel yeniden bağlandığında tarayıcı izni varsa ses iletimi otomatik başlayabilir. Arka planda iletim durur.
 
 Yalnızca kontrol etmeye yetkili olduğunuz cihazlarda kullanın. Oturum sahibi Mac’i kontrol edebilir ve pano metnini okuyabilir.
+
+### Kullanım notu
+
+Bu, resmi olmayan bir projedir ve hiçbir bulut sağlayıcısıyla bağlantısı yoktur. Yalnızca sahibi olduğunuz veya kontrol etmeye yetkili olduğunuz Mac bilgisayarlarda kullanın. Parola zorunludur. Özel bir ağ kullanın ya da tünelin önüne Cloudflare Access ekleyin.
 
 [Kurulum ve ölçüm rehberi](realtime/README.md) · [MIT lisansı](LICENSE)
